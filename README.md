@@ -267,7 +267,7 @@ records. Each integration's README gives the exact path.
   keeps the seed-phrase `ct recall` at session start.**
 - **OpenClaw's session start gets the company-only brief** (no project
   folder at session start).
-- DeepSeek: <TBD by Task 11 e2e>
+- DeepSeek: repo-scoped when the host passes the session folder to the prompt section, otherwise company-only (not yet verified on a live host)
 - **Autonomous-work delivery is on Hermes, DeepSeek Harness, Docker Agent,
   OpenCode, OpenClaw and Claude Code only so far.** On the other hosts,
   an agent working autonomously between messages gets no new facts until
