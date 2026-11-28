@@ -202,6 +202,12 @@ export class BootstrapMemo {
     return n >= MAX_ATTEMPTS ? this.settle(key, EMPTY) : undefined;
   }
 
+  /** Discovery is invalidated, so the next locate() may be another binary: probe it afresh. */
+  private spawnFailed(): void {
+    this.briefCapable = null;
+    this.deps.onSpawnFailure?.();
+  }
+
   private async render(key: string): Promise<BootstrapRecord | undefined> {
     if (this.breaker.isOpen()) return undefined;
     let path: string | null;
@@ -214,7 +220,7 @@ export class BootstrapMemo {
     if (this.briefCapable === null) {
       const probe = await this.deps.spawnFn({ command: path, args: [...BRIEF_PROBE_ARGS], timeoutMs: BRIEF_PROBE_TIMEOUT_MS });
       if (probe.spawnError) {
-        this.deps.onSpawnFailure?.();
+        this.spawnFailed();
         return this.fail(key);
       }
       if (probe.timedOut || probe.code === null) return this.fail(key);
@@ -224,7 +230,7 @@ export class BootstrapMemo {
       // cwd stays home (core spawnFn default): OpenClaw has no project folder at session start.
       const b = await this.deps.spawnFn({ command: path, args: [...BRIEF_ARGS], timeoutMs: BRIEF_TIMEOUT_MS });
       if (b.spawnError) {
-        this.deps.onSpawnFailure?.();
+        this.spawnFailed();
         return this.fail(key);
       }
       if (b.timedOut || b.code !== 0) return this.fail(key);
@@ -244,7 +250,7 @@ export class BootstrapMemo {
       timeoutMs: RECALL_TIMEOUT_MS,
     });
     if (r.spawnError) {
-      this.deps.onSpawnFailure?.();
+      this.spawnFailed();
       return this.fail(key);
     }
     if (r.timedOut || r.code !== 0) return this.fail(key);

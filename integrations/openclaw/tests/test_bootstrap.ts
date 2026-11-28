@@ -219,6 +219,34 @@ describe('BootstrapMemo from the brief', () => {
     let resets = 0;
     expect(await new BootstrapMemo({ locate, spawnFn: e2.fn, onSpawnFailure: () => resets++ }).ensure('s')).toBeUndefined();
     expect(recallCalls(e2.calls)).toHaveLength(0);
+    expect(resets).toBe(1);
+  });
+
+  it('a brief spawn error resets discovery and the next ensure probes again', async () => {
+    const r = router({ brief: spawnErr });
+    let resets = 0;
+    const memo = new BootstrapMemo({ locate, spawnFn: r.fn, onSpawnFailure: () => resets++ });
+    expect(await memo.ensure('s')).toBeUndefined();
+    expect(resets).toBe(1);
+    expect(recallCalls(r.calls)).toHaveLength(0);
+    await memo.ensure('s2');
+    expect(r.calls.filter((c) => c.args.join(' ') === BRIEF_PROBE_ARGS.join(' '))).toHaveLength(2);
+  });
+
+  it('capable + empty statements (index only) settles empty and never calls recall', async () => {
+    const r = router({ brief: ok(briefJson([], 'Areas: x')), recall: ok(recallJson([{ id: 'r1', title: 'T', text: 'x' }])) });
+    expect(await new BootstrapMemo({ locate, spawnFn: r.fn }).ensure('s')).toEqual({ block: '', ids: [] });
+    expect(recallCalls(r.calls)).toHaveLength(0);
+  });
+
+  it('a probe killed by a signal is transient and not memoized', async () => {
+    const killed: SpawnOutcome = { code: null, stdout: '', stderr: '', spawnError: false, timedOut: false };
+    const r = router({ probe: killed });
+    const memo = new BootstrapMemo({ locate, spawnFn: r.fn });
+    expect(await memo.ensure('s')).toBeUndefined();
+    expect(recallCalls(r.calls)).toHaveLength(0);
+    await memo.ensure('s2');
+    expect(r.calls.filter((c) => c.args.join(' ') === BRIEF_PROBE_ARGS.join(' '))).toHaveLength(2);
   });
 
   it('concurrent ensure → one brief spawn, same bytes', async () => {
@@ -226,6 +254,7 @@ describe('BootstrapMemo from the brief', () => {
     const memo = new BootstrapMemo({ locate, spawnFn: fn });
     const [a, b] = await Promise.all([memo.ensure('k'), memo.ensure('k')]);
     expect(briefCalls(calls)).toHaveLength(1);
+    expect(calls).toHaveLength(2); // one probe, one brief
     expect(a?.block).toBe(b?.block);
     expect(a?.block).toContain('(kind: trap)');
   });
@@ -292,7 +321,7 @@ describe('BootstrapMemo', () => {
     const { fn, calls } = recallOnly([ok(recallJson([{ id: 'w1', title: 'T', text: 'x' }]))]);
     const memo = new BootstrapMemo({ locate, spawnFn: fn });
     const [a, b] = await Promise.all([memo.ensure('k'), memo.ensure('k')]);
-    expect(recallCalls(calls)).toHaveLength(1);
+    expect(calls).toHaveLength(2); // probe, recall
     expect(a).toEqual(b);
   });
 });
