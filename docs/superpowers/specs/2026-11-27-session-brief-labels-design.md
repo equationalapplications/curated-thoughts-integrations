@@ -1,7 +1,7 @@
 # Session-start brief + provenance/kind labels (CTI PR A)
 
 **Date:** 2026-11-27
-**Status:** Draft (rev 2: folds Fable 5.2 design review, REQUEST CHANGES, 5 MAJOR / 7 MINOR / nits, 2026-11-27)
+**Status:** Draft (rev 3: owner ruling A on rule 6; rev 2: folds Fable 5.2 design review, REQUEST CHANGES, 5 MAJOR / 7 MINOR / nits, 2026-11-27)
 **Depends on:** curated-thoughts #404 (`ct recall` eligibility + provenance + `kind`) and #405 (`ct wisdom brief`). PR A is tested against a `ct` built from CT `main` once both merge; until then, against `feat/wisdom-brief`.
 **Followed by:** CTI PR B (real `--path=`/`--command=`/`--pattern=` activity delivery, `wisdom match` spawned in the project root).
 
@@ -45,7 +45,7 @@ CT now has `ct wisdom brief`: the project's standing statements (repo hub + comp
 
 - **Serves:** rule 1 (exactly-once: brief ids join the bootstrap ledger like recall ids), rule 3 (no superseded fact: CT's eligibility arms), rule 4 (nothing to say → nothing), rule 5 (provenance on every delivered fact, now including session start and TS live), rule 8 (CT orders and fits; CTI renders), rule 9 (no path in argv or prompt), rule 10 (an unconfigured brain keeps today's behaviour).
 - **Departure, rule 7** (`INTENT.md:175-183` [V]): rule 7 lists only `ct recall` and `ct wisdom match` as the commands CTI reads through, and calls them read-only. This PR adds `ct wisdom brief`, and CT now appends delivery audit rows (ids only) for brief and match. Human approval: owner ruling CT OR-4 (CT spec §8, 2026-11-27 [V]: "the later CTI PR amends CTI's glossary and rule 7"). The amendment text is in 6.6.
-- **Departure, rule 6** (`INTENT.md:164-170` [V]): "fixed limits on size and count". Today's start count is k=3; the brief is bounded by size (CT `--max-chars` 2200 inside the host's 2500 cap) with no count. **Needs an owner ruling (pending, 7).**
+- **Departure, rule 6** (`INTENT.md:164-170` [V]): "fixed limits on size and count". Today's start count is k=3; the brief is bounded by size (CT `--max-chars` 2200 inside the host's 2500 cap) with no count. **Owner ruling A (2026-11-27): size only.** Standing rules and traps are not similarity guesses; a count cap would drop short, high-value rules while budget remains. Rule 6 is amended in this PR (6.6); the `ct recall` fallback keeps its k=3 count.
 
 ## 6. Design
 
@@ -150,13 +150,14 @@ CT now has `ct wisdom brief`: the project's standing statements (repo hub + comp
 ### 6.6 Docs
 
 - INTENT rule 7 (`INTENT.md:175-183` [V]): add `ct wisdom brief` to the read-only commands, and note that CT records deliveries of `ct wisdom brief` and `ct wisdom match` in its own audit log (ids only) — CTI still never writes to the brain (CT OR-4 [V]). Glossary (`:80-82` [V]): session start uses `ct wisdom brief`, falling back to `ct recall` on an older CT.
+- INTENT rule 6 (`:164-170` [V]): reword the first sentence so the session-start limit reads as a fixed size limit (for Hermes: 2500 chars), with a count limit only on the `ct recall` fallback (3 facts) and on each live delivery (unchanged: at most 2 facts and 1200 chars). Keep "Never raise a limit to make up for weak matching" and the *Why* unchanged. This is an owner-made intent change (AGENTS.md rule 3).
 - CTI PR #101 also edits rule 7. Whichever merges second rebases; PR A's edit is a separate sentence to keep the conflict trivial.
 - README "Known limits": remove the session-start provenance/superseded limit (closed when CT ≥ the release containing #404/#405 is installed; say so, since an older CT still uses the recall fallback); add "OpenClaw's session start gets the company-only brief (no project folder at session start)" and, if the e2e finds it, the DeepSeek equivalent; "a CT without `ct wisdom brief`, or a brain with no hubs configured, keeps the seed-phrase recall at session start"; fix the autonomous-work host list (add OpenClaw).
 - Release hygiene (CONTRIBUTING step 7): each touched integration gets a version bump, CHANGELOG entry, README row.
 
 ## 7. Owner rulings (2026-11-27; do not re-ask)
 
-- **PENDING — rule 6 count limit** (section 5).
+- Rule 6: session start from `ct wisdom brief` is bounded by size only (CT `--max-chars` inside the host cap, no count); the `ct recall` fallback keeps k=3. INTENT rule 6 amended in this PR (6.6).
 
 - Two PRs: A (this) then B (activity flags + match cwd).
 - A2 (supersedes the earlier ruling A once the builder check showed OpenClaw has no project folder at session start): `packages/ct-wisdom-core/src/spawn.ts` untouched in PR A; OpenClaw gets the company-only brief until PR B.
