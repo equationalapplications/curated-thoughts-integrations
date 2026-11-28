@@ -464,6 +464,17 @@ class CtCacheTests(AdapterTestCase):
         cc.write_ct_miss(self.wdir, self.view, "discovery_miss")
         self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
 
+    def test_spawn_failure_after_a_learned_probe_does_not_recreate_the_cache(self):
+        # The probe answers but `ct wisdom brief` fails to start, twice (the
+        # cache drop and rediscovery do not help): ct.json must stay gone, or
+        # the next session spends one more failed spawn on that binary.
+        self.discovered = (self.ct, None)
+        self.brief_capable = True
+        self.brief_result = (None, "spawn")
+        self.assertEqual(self.start(boot=["a"]), "")
+        self.assertEqual(len(self.brief_calls), 2)
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+
     def test_flag_learned_from_a_replaced_binary_is_not_stored(self):
         # ct is upgraded in place while the old binary answers the probe:
         # its "no brief" must not be stored under the new binary's signature.

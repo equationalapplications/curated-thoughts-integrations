@@ -13,6 +13,8 @@ All notable changes to this integration. Versions follow SemVer; tags are
 - Fixed: a session store read that fails for a moment (on Windows, a concurrent replace or a file scanner) is retried briefly instead of being read as "no session", which let a `curated_recall_context` result reach the model with facts it already had.
 - Fixed: a brief capability learned while `ct` was replaced in place is no longer cached under the new binary's signature.
 - Internal: shared `ct_wisdom.py` re-synced with Hermes 0.7.3 (memo fix on a path Docker Agent does not use). No behavior change from it here.
+- Fixed: when the brief probe answers but `ct wisdom brief` fails to start, `ct.json` is no longer written back, so the next call rediscovers `ct` instead of reusing the binary that failed.
+- Fixed: on a session's first prompt, a brief statement the session-start block leaves out (the block stops at the first statement that does not fit) is no longer counted as delivered, so the live match can still deliver it.
 
 ## 0.1.3 — 2026-10-17
 

@@ -308,6 +308,32 @@ class BriefBootstrapTests(unittest.TestCase):
         self.assertTrue(da.read_ct_cache(self.e.wdir, self.e.env)["brief"])
         self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief_probe"]), 1)
 
+    def test_spawn_failure_after_a_learned_probe_does_not_recreate_the_cache(self):
+        # The probe answers, then `ct wisdom brief` fails to start: the spawn
+        # handler drops ct.json, and nothing may write it back (the next
+        # find_ct would return the binary that failed instead of rediscovering).
+        self.fake = FakeCT(recall=[fact("r1")], brief=self.brief, brief_fail="spawn")
+        self.h(llm("s1"))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief_probe"]), 1)
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief"]), 1)
+        self.assertFalse(os.path.exists(da._ct_cache_path(self.e.wdir)))
+
+    def test_first_prompt_keeps_brief_entries_the_block_omits_eligible(self):
+        # The brief block stops at the first statement that does not fit, so
+        # b3 never reaches the model; the first prompt's live match must still
+        # be able to deliver it.
+        big = ("Big rule", "x" * 3000, "b3", "user_stated", "rule")
+        self.fake.brief = ct_wisdom.Brief("repo", self.entries + [big], "Covers: x")
+        self.fake.match = {"q": [fact("b3")]}
+        prime_brief(self.e, True)
+        self.h(prompt("s1", "q"))
+        store = self.e.store("s1")
+        self.assertEqual([e[2] for e in store["boot_entries"]], ["b1", "b2", "b3"])
+        self.assertEqual(self.fake.calls[-1][3][:2], ["b1", "b2"])  # match excluded the carried ids
+        self.assertNotIn("b3", self.fake.calls[-1][3])
+        self.assertIsNotNone(store["pending_live"], "b3 was treated as delivered")
+        self.assertEqual([e["id"] for e in store["pending_live"]["result"]["entries"]], ["b3"])
+
     def test_flag_learned_from_a_replaced_binary_is_not_stored(self):
         # ct is upgraded in place while the old binary answers the probe.
         self.addCleanup(lambda: open(FAKE_CT, "w").close())

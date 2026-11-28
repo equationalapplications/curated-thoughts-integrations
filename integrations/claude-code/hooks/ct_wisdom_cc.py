@@ -372,7 +372,10 @@ def render_bootstrap(view, cwd, ddir=None):
                     drop_ct_cache(wdir)
                 continue
             break
-        if wdir and brief_capable is None and result.brief is not None:  # learned in this call
+        # Learned in this call. Not after a spawn failure: the cache was just
+        # dropped, and rewriting it would send the next session to the
+        # binary that failed to start (one more failed spawn) first.
+        if wdir and brief_capable is None and result.brief is not None and result.failure != "spawn":
             write_ct_cache(wdir, view, path, brief=result.brief, sig=sig)
         if result.failure is not None or not result.entries:
             return ""

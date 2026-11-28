@@ -513,8 +513,11 @@ def recall_bootstrap(view, wdir, cwd, *, deadline=None, may_probe=True,
             _after_ct_failure(wdir, result.failure, breaker)
         elif result.failure in (None, "parse_error"):
             breaker.record_success()
-        if brief_capable is None and result.brief is not None:
-            write_ct_cache(wdir, view, path, brief=result.brief, sig=sig)  # learned in this call
+        # Learned in this call. Not after a spawn failure: its handler just
+        # dropped ct.json, and rewriting it would point the next find_ct at
+        # the binary that failed to start instead of rediscovering.
+        if brief_capable is None and result.brief is not None and result.failure != "spawn":
+            write_ct_cache(wdir, view, path, brief=result.brief, sig=sig)
         return result
     except Exception:
         logger.debug("wisdom-da: bootstrap fetch failed", exc_info=True)
@@ -529,6 +532,16 @@ def render_bootstrap(entries, exclude, index="", source="recall"):
         return ""
     brief = source == "brief"
     return ct_wisdom.render_block(kept, index if brief else "", whole_only=brief)
+
+
+def boot_carried_ids(store):
+    """Ids the pending session's bootstrap block will actually carry. The
+    brief renders whole statements only and stops at the first that misses,
+    so a stored entry past that point never reaches the model and must stay
+    eligible for live delivery."""
+    return ct_ledger.scan_ids(render_bootstrap(
+        store["boot_entries"] or [], set(exclude_of(store)), store["boot_index"],
+        store["boot_source"]))
 
 
 def ensure_boot_entries(view, wdir, sid, cwd, *, deadline=None, may_probe=True,
@@ -782,8 +795,7 @@ def user_prompt_submit(payload, view):
             entries, store = ensure_boot_entries(
                 view, wdir, sid, payload.get("cwd"), deadline=deadline,
                 may_probe=False, recall_on_none=False)
-        boot = ct_ledger.scan_ids(render_bootstrap(
-            entries or [], set(exclude), store["boot_index"], store["boot_source"]))
+        boot = boot_carried_ids(dict(store, boot_entries=entries))
         exclude = (boot + exclude)[: ct_wisdom_live.EXCLUDE_MAX]
     if deadline - _clock() < ct_wisdom_live.LIVE_TIMEOUT:
         breaker.record_failure()
@@ -799,7 +811,7 @@ def user_prompt_submit(payload, view):
         cur = load_store(wdir, sid)
         if cur is None or cur["state"] == "off":
             return _skip(view, sid, "store_changed", channel=channel, record=True)
-        ledger = ledger_of(cur) | {e[2] for e in cur["boot_entries"] or []}
+        ledger = ledger_of(cur) | set(boot_carried_ids(cur))
         if transient and cur["state"] == "on":
             block, delivered = ct_wisdom_live.render_live_block(
                 result["entries"], result["corrections"], ledger)

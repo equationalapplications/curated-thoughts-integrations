@@ -13,6 +13,7 @@ heading format below is load-bearing: `## <version> — <date>`.
 - Security: the sanitizer now strips the `ct-fact:` token and the Hermes frame marker to a joint fixpoint, so a fact can no longer splice a forged ledger id.
 - Fixed: a brief capability learned while `ct` was replaced in place is no longer cached under the new binary's signature, so an upgraded `ct` is probed again instead of staying on `ct recall` for a day.
 - Internal: shared `ct_wisdom.py` re-synced with Hermes 0.7.3 (memo fix on a path Claude Code does not use). No behavior change from it here.
+- Fixed: when the brief probe answers but `ct wisdom brief` fails to start, `ct.json` is no longer written back, so the next session does not spend a failed spawn on that binary first.
 
 ## 0.4.4 — 2026-11-15
 
