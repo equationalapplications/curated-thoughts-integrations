@@ -41,7 +41,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections import OrderedDict
+import time
+from collections import OrderedDict, namedtuple
 from collections.abc import Mapping
 
 import ct_ledger
@@ -339,20 +340,35 @@ _ELLIPSIS = "\u2026"
 def render_block(entries, index_text="", whole_only=False):
     """Render sanitized wiki entries into the bounded wisdom block.
 
-    Structure: the block heading, then per entry `**{title}**\n{text}`,
-    joined with blank lines. The hard cap is MAX_BLOCK_CHARS on the final
-    STRIPPED length (the host measures stripped text and DROPS over-length
-    sections -- it never truncates). Entries that fit are included whole; the
-    first entry that does not fit whole is TRUNCATED to the remaining budget
-    (title kept -- spec cycle: every kept entry retains its title line); any
-    further entries are dropped. Entries with no content are skipped. A block
-    whose heading alone exceeds the cap renders as "".
+    Entries are 2-, 3- or 5-tuples `(title, text[, id[, provenance, kind]])`.
+    Structure: the block heading, then per entry
+    `**{title}** <marker> (provenance: P)[ (kind: K)]\n{text}` (the marker only
+    for a valid id; the label per `label_suffix`), joined with blank lines.
+    The hard cap is MAX_BLOCK_CHARS on the final STRIPPED length (the host
+    measures stripped text and DROPS over-length sections -- it never
+    truncates). Entries with no content are skipped. A block whose heading
+    alone exceeds the cap renders as "".
+
+    Default mode: entries that fit are included whole; the first entry that
+    does not fit whole is TRUNCATED to the remaining budget (title kept) and
+    further entries are dropped.
+
+    `whole_only=True` (the brief): statements are added whole only, stopping
+    at the first that does not fit; nothing is ever truncated.
+
+    `index_text` (the brief's coverage index): sanitized and collapsed to one
+    line, `len(line) + 2` chars are reserved inside the cap before any entry
+    is added, and the line is appended after a blank line only when at least
+    one entry rendered.
     """
     if not entries:
         return ""
     heading = _sanitize(BLOCK_HEADING)
     parts = []
+    index_line = " ".join(_sanitize(index_text).split()) if index_text else ""
     used = len(heading) + 2  # heading + canonical blank-line separator
+    if index_line:
+        used += len(index_line) + 2  # reserved first; appended only if parts
     for entry in entries:
         title, text = entry[0], entry[1]
         fact_id = entry[2] if len(entry) > 2 else None
@@ -369,6 +385,12 @@ def render_block(entries, index_text="", whole_only=False):
         body = title_line + "\n" + clean_text
         sep = 2 if parts else 0  # canonical blank-line separator
         remaining = MAX_BLOCK_CHARS - used - sep
+        if whole_only:
+            if len(body) > remaining:
+                break  # whole statements only: stop at the first that misses
+            parts.append(body)
+            used += sep + len(body)
+            continue
         if remaining <= len(title_line) + 1:  # title alone cannot fit: skip
             continue
         if len(body) <= remaining:
@@ -385,7 +407,182 @@ def render_block(entries, index_text="", whole_only=False):
         break  # budget exhausted after a truncated entry
     if not parts:
         return ""
-    return heading + "\n\n" + "\n\n".join(parts)
+    block = heading + "\n\n" + "\n\n".join(parts)
+    if index_line:
+        block += "\n\n" + index_line
+    return block
+
+
+# ---------------------------------------------------------------------------
+# session brief (`ct wisdom brief --json`) + bootstrap orchestration
+# ---------------------------------------------------------------------------
+
+BRIEF_SCHEMA = 1
+BRIEF_TIMEOUT = 5  # seconds, same as RECALL_TIMEOUT
+BRAIN_PATH_VARS = ("CURATED_BRAIN_DIR", "CURATED_BRAIN_DB", "CURATED_BRAIN_CONFIG")
+
+Brief = namedtuple("Brief", "scope entries index")
+BootResult = namedtuple("BootResult", "entries index source failure brief scope_none")
+
+_brief_capability = {}
+_brief_lock = threading.Lock()
+
+
+def reset_brief_capability_cache():
+    """TEST-ONLY hook: clear the per-path brief capability memo."""
+    with _brief_lock:
+        _brief_capability.clear()
+
+
+def has_brief_capability(ct_path):
+    """Does this `ct` know `wisdom brief`? (`ct wisdom brief --help`.)
+
+    True (exit 0) / False (positive exit) are memoized per path; timeout,
+    OSError or a negative exit (killed by signal) -> None, not memoized.
+    """
+    with _brief_lock:
+        if ct_path in _brief_capability:
+            return _brief_capability[ct_path]
+    try:
+        proc = subprocess.run(
+            [ct_path, "wisdom", "brief", "--help"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=PROBE_TIMEOUT,
+            cwd=os.path.expanduser("~"),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode < 0:
+        return None
+    result = proc.returncode == 0
+    with _brief_lock:
+        _brief_capability[ct_path] = result
+    return result
+
+
+def brief_cwd(session_cwd, ct_path, env):
+    """The folder to spawn `ct wisdom brief` in: the session folder only when
+    it is an absolute existing directory, `ct_path` is absolute and no brain
+    path variable in `env` is a non-empty relative path; else home."""
+    home = os.path.expanduser("~")
+    if not isinstance(session_cwd, str) or not session_cwd:
+        return home
+    if not os.path.isabs(session_cwd) or not os.path.isdir(session_cwd):
+        return home
+    if not isinstance(ct_path, str) or not os.path.isabs(ct_path):
+        return home
+    for name in BRAIN_PATH_VARS:
+        value = (env or {}).get(name)
+        if isinstance(value, str) and value and not os.path.isabs(value):
+            return home
+    return session_cwd
+
+
+def run_brief(ct_path, cwd):
+    """Run `ct wisdom brief --json` in `cwd`.
+
+    Returns (Brief | None, failure_class | None): (None, None) on a parse
+    error or schema mismatch; "timeout" / "exit" / "spawn" as in recall_wiki,
+    except an OSError while `cwd` is not a directory is "exit" (transient).
+    Never logs `cwd` or stderr.
+    """
+    try:
+        proc = subprocess.run(
+            [ct_path, "wisdom", "brief", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=BRIEF_TIMEOUT,
+            cwd=cwd,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except OSError:
+        if not os.path.isdir(cwd):
+            return None, "exit"
+        return None, "spawn"
+    if proc.returncode != 0:
+        logger.debug("wisdom: ct wisdom brief exited %s", proc.returncode)
+        return None, "exit"
+    try:
+        data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
+    except (ValueError, UnicodeDecodeError):
+        return None, None
+    if not isinstance(data, dict) or data.get("schema") != BRIEF_SCHEMA:
+        return None, None
+    statements = data.get("statements")
+    if not isinstance(statements, list):
+        return None, None
+    scope = data.get("scope") if isinstance(data.get("scope"), str) else "none"
+    entries = []
+    for st in statements:
+        if not isinstance(st, dict):
+            continue
+        fact_id = st.get("id")
+        if not ct_ledger.valid_id(fact_id):
+            continue
+        title = st.get("title") if isinstance(st.get("title"), str) else ""
+        text = st.get("text") if isinstance(st.get("text"), str) else ""
+        if not title.strip() and not text.strip():
+            continue
+        entries.append((
+            title, text, fact_id,
+            st.get("source_type") if isinstance(st.get("source_type"), str) else None,
+            st.get("kind") if isinstance(st.get("kind"), str) else None,
+        ))
+    index = data.get("index")
+    index_text = index.get("text") if isinstance(index, dict) else None
+    return Brief(scope, entries, index_text if isinstance(index_text, str) else ""), None
+
+
+def fetch_bootstrap(ct_path, session_cwd, *, env=None, deadline=None,
+                    brief_capable=None, may_probe=True, scope_none=False,
+                    recall_on_none=True):
+    """Get the session-start entries: the brief when `ct` supports it, else
+    (or on scope "none") the seed recall. `deadline` is a time.monotonic()
+    value (None = no limit); a step starts only if its timeout fits."""
+    env = os.environ if env is None else env
+
+    def fits(timeout):
+        return deadline is None or time.monotonic() + timeout <= deadline
+
+    def not_started(capable, none=False):
+        return BootResult(None, "", None, "not_started", capable, none)
+
+    def recall():
+        if not fits(RECALL_TIMEOUT):
+            return None
+        return recall_wiki(ct_path, query_for({"cwd": session_cwd}))
+
+    capable = brief_capable
+    if capable is None:
+        if not may_probe or not fits(PROBE_TIMEOUT):
+            return not_started(None)
+        capable = has_brief_capability(ct_path)
+        if capable is None:
+            return BootResult(None, "", None, "probe_timeout", None, False)
+    if capable and not scope_none:
+        if not fits(BRIEF_TIMEOUT):
+            return not_started(capable)
+        brief, cls = run_brief(ct_path, brief_cwd(session_cwd, ct_path, env))
+        if cls is not None:
+            return BootResult(None, "", None, cls, capable, False)
+        if brief is None:
+            return BootResult(None, "", None, "parse_error", capable, False)
+        if brief.scope != "none":
+            return BootResult(brief.entries, brief.index, "brief", None, capable, False)
+        scope_none = True
+    if capable and scope_none and not recall_on_none:
+        return not_started(capable, True)
+    got = recall()
+    if got is None:
+        return not_started(capable, scope_none)
+    entries, cls = got
+    if cls is not None:
+        return BootResult(None, "", None, cls, capable, scope_none)
+    if entries is None:
+        return BootResult(None, "", None, "parse_error", capable, scope_none)
+    return BootResult(entries, "", "recall", None, capable, scope_none)
 
 
 # ---------------------------------------------------------------------------
@@ -544,19 +741,26 @@ class _RecallOutcome:
                 return "", False
             self.failure_class = "discovery_miss"
             return "", True  # memoized: deterministic miss for this machine
-        entries, rclass = recall_wiki(path, query_for(_session_info))
-        if rclass is not None:
+        cwd = _session_info.get("cwd") if isinstance(_session_info, Mapping) else None
+        boot = fetch_bootstrap(path, cwd if isinstance(cwd, str) else "", deadline=None)
+        rclass = boot.failure
+        if rclass in ("not_started", "probe_timeout"):
+            self.failure_class = rclass
+            return "", False  # no hook limit makes these rare; retry next render
+        if rclass in ("timeout", "exit", "spawn"):
             if rclass == "spawn":
                 reset_discovery_cache()  # cached path is bad; re-discover next time
             self.failure_class = rclass
             return "", False  # timeout/exit/spawn: not memoized, retry next render
-        if entries is None:
+        if rclass == "parse_error":
             self.failure_class = "parse_error"
             return "", True  # memoized: a parse error is deterministic for these bytes
-        if not entries:
+        if not boot.entries:
             self.failure_class = "zero_hits"
             return "", True  # memoized: zero hits for this brain are deterministic
-        return render_block(entries), True
+        if boot.source == "brief":
+            return render_block(boot.entries, boot.index, whole_only=True), True
+        return render_block(boot.entries), True
 
     def memo_state(self):
         return "miss" if self.called else "hit"

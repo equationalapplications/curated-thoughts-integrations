@@ -78,9 +78,12 @@ class TestExactlyOnce(unittest.TestCase):
 
     def test_no_fact_twice_in_current_context(self):
         rng = random.Random(20261006)
-        orig_recall = ct_wisdom.recall_wiki
+        orig_brief = ct_wisdom.run_brief
+        orig_cap = ct_wisdom.has_brief_capability
+        ct_wisdom.has_brief_capability = lambda p: True
+        self.addCleanup(setattr, ct_wisdom, "has_brief_capability", orig_cap)
         orig_match = ct_wisdom_live.match_wisdom
-        self.addCleanup(setattr, ct_wisdom, "recall_wiki", orig_recall)
+        self.addCleanup(setattr, ct_wisdom, "run_brief", orig_brief)
         self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig_match)
 
         def fake_match(path, text, max_n, exclude):
@@ -96,8 +99,9 @@ class TestExactlyOnce(unittest.TestCase):
         for s in range(SESSIONS):
             sid = "prop-%d" % s
             boot = rng.sample(UNIVERSE, rng.randint(0, 3))
-            ct_wisdom.recall_wiki = lambda p, q, b=boot: (
-                [("T" + f, "body " + f, f) for f in b], None)
+            brief = ct_wisdom.Brief("repo", [("T" + f, "body " + f, f, None, None) for f in boot],
+                                    "Covered: x")
+            ct_wisdom.run_brief = lambda p, cwd, br=brief: (br, None)
             system_block = ct_wisdom._render_wisdom({"session_id": sid})
             history = []
             for turn in range(rng.randint(1, 12)):
@@ -256,8 +260,9 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
         for s in range(self.SESSIONS):
             sid = "act-%d" % s
             boot = rng.sample(UNIVERSE, rng.randint(0, 3))
-            ct_wisdom.recall_wiki = lambda p, q, b=boot: (
-                [("T" + f, "body " + f, f) for f in b], None)
+            brief = ct_wisdom.Brief("repo", [("T" + f, "body " + f, f, None, None) for f in boot],
+                                    "Covered: x")
+            ct_wisdom.run_brief = lambda p, cwd, br=brief: (br, None)
             system_block = ct_wisdom._render_wisdom({"session_id": sid})
             history = []
             for turn in range(rng.randint(1, 6)):

@@ -146,6 +146,11 @@ class TestLabels(unittest.TestCase):
         self.assertEqual(ct_wisdom_live._title_line(item, ["o1"]),
             "**T** <!-- ct-fact:c1 --> (provenance: librarian_inferred) (kind: lesson) \u2014 supersedes ct-fact:o1")
 
+    def test_title_line_marker_first_has_kind_label(self):
+        item = {"id": "c1", "title": "T", "provenance": "user_stated", "kind": "trap"}
+        self.assertEqual(ct_wisdom_live._title_line(item, [], marker_first=True),
+            "<!-- ct-fact:c1 --> **T** (provenance: user_stated) (kind: trap)")
+
     def test_normalize_item_kind_allowlist(self):
         self.assertEqual(ct_wisdom_live._normalize_item({"id": "a", "kind": "rule"})["kind"], "rule")
         self.assertIsNone(ct_wisdom_live._normalize_item({"id": "a", "kind": "fact"})["kind"])

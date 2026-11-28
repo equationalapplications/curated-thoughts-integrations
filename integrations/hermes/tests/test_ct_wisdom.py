@@ -512,8 +512,16 @@ class TestLabels(unittest.TestCase, SubprocessPatchMixin):
         # CT budgets title + text + id + 80 (UTF-16 units); markup = item minus title, text, id
         u16 = lambda s: len(s.encode("utf-16-le")) // 2
         title, text, fid = "t", "x", "i"
-        item = ct_wisdom.render_block([(title, text, fid, "immutable_document", "decision")]).split("\n\n", 1)[1]
-        self.assertLessEqual(u16(item) + 2 - u16(title) - u16(text) - u16(fid), 80)  # +2: separator
+        for prov in ct_wisdom.PROVENANCE_VOCAB:
+            for kind in ct_wisdom.FACT_KINDS:
+                with self.subTest(provenance=prov, kind=kind):
+                    block = ct_wisdom.render_block([(title, text, fid, prov, kind)])
+                    item = block.split("\n\n", 1)[1]
+                    self.assertLessEqual(u16(item) + 2 - u16(title) - u16(text) - u16(fid), 80)  # +2: separator
+
+    def test_label_value_with_newline_collapses(self):
+        self.assertEqual(ct_wisdom.label_suffix("user_stated\n", "rule\n"),
+                         " (provenance: user_stated) (kind: rule)")
 
     def test_forged_marker_in_label_is_stripped(self):
         self.assertNotIn("ct-fact:", ct_wisdom.label_suffix("ct-fact:x", None))
@@ -942,6 +950,9 @@ class TestWisdomMemo(unittest.TestCase):
 class TestRenderWisdomOrchestrator(unittest.TestCase):
     def setUp(self):
         ct_wisdom.reset_discovery_cache()
+        orig_cap = ct_wisdom.has_brief_capability
+        ct_wisdom.has_brief_capability = lambda path: False  # recall-path tests
+        self.addCleanup(setattr, ct_wisdom, "has_brief_capability", orig_cap)
         self._orig_memo = ct_wisdom._MODULE_MEMO
         ct_wisdom._MODULE_MEMO = ct_wisdom.WisdomMemo()
         self.addCleanup(setattr, ct_wisdom, "_MODULE_MEMO", self._orig_memo)
@@ -1187,6 +1198,9 @@ class TestPluginWiring(unittest.TestCase):
 
     def setUp(self):
         ct_wisdom.reset_discovery_cache()
+        orig_cap = ct_wisdom.has_brief_capability
+        ct_wisdom.has_brief_capability = lambda path: False  # recall-path tests
+        self.addCleanup(setattr, ct_wisdom, "has_brief_capability", orig_cap)
 
     @staticmethod
     def _sections():
@@ -1325,6 +1339,277 @@ class TestPluginWiring(unittest.TestCase):
             sorted(s for s, _f, _m in ctx.sections),
             ["curated-thoughts", "curated-thoughts-wisdom"],
         )
+
+# ---------------------------------------------------------------------------
+# session brief client + bootstrap orchestration
+# ---------------------------------------------------------------------------
+
+import shutil  # noqa: E402
+import time  # noqa: E402
+
+import ct_ledger  # noqa: E402
+
+
+def _stmt(fid, title="T", text="body", **extra):
+    d = {"id": fid, "entity_id": "e", "title": title, "text": text,
+         "source_ref": "r", "confidence": 1, "band": "core"}
+    d.update(extra)
+    return d
+
+
+def _brief(statements=(), scope="repo+org", index_text="", schema=1):
+    return {"schema": schema, "scope": scope, "scope_reason": None,
+            "budget": {"max_chars": 2200, "used_chars": 0},
+            "statements": list(statements),
+            "index": {"text": index_text, "areas": [], "counts": {"repo": 0, "org": 0}},
+            "omitted": {}}
+
+
+@unittest.skipIf(IS_WINDOWS, "POSIX shell fake ct")
+class TestBrief(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.log = os.path.join(self.tmp, "calls.log")
+        self.proj = os.path.join(self.tmp, "proj dir \u00e9")
+        os.makedirs(self.proj)
+        ct_wisdom.reset_brief_capability_cache()
+        ct_wisdom.reset_discovery_cache()
+        self.addCleanup(ct_wisdom.reset_brief_capability_cache)
+
+    def _ct(self, probe="exit 0", brief=None, brief_exit=0, recall=None):
+        """Real fake ct recording `pwd|argv` per call to self.log."""
+        bfile = os.path.join(self.tmp, "brief.json")
+        rfile = os.path.join(self.tmp, "recall.json")
+        Path(bfile).write_text(json.dumps(brief if brief is not None else _brief()))
+        Path(rfile).write_text(json.dumps(recall if recall is not None else {"wiki": []}))
+        body = (
+            "#!/bin/sh\n"
+            'echo "$(pwd -P)|$*" >> "%s"\n'
+            'case "$*" in\n'
+            '  "wisdom brief --help") %s ;;\n'
+            '  "wisdom brief --json") cat "%s"; exit %d ;;\n'
+            '  recall*) cat "%s" ;;\n'
+            "esac\n"
+        ) % (self.log, probe, bfile, brief_exit, rfile)
+        return _make_exe(self.tmp, "ct", body)
+
+    def _calls(self):
+        if not os.path.exists(self.log):
+            return []
+        return [ln.split("|", 1) for ln in Path(self.log).read_text().splitlines()]
+
+    def _argvs(self):
+        return [c[1] for c in self._calls()]
+
+    def test_probe_memo(self):
+        ct = self._ct(probe="exit 0")
+        self.assertIs(ct_wisdom.has_brief_capability(ct), True)
+        self.assertIs(ct_wisdom.has_brief_capability(ct), True)
+        self.assertEqual(self._argvs().count("wisdom brief --help"), 1)
+
+        ct_wisdom.reset_brief_capability_cache()
+        ct2 = self._ct(probe="exit 2")
+        self.assertIs(ct_wisdom.has_brief_capability(ct2), False)
+        n = len(self._calls())
+        self.assertIs(ct_wisdom.has_brief_capability(ct2), False)
+        self.assertEqual(len(self._calls()), n)
+
+    def test_probe_timeout_and_kill_not_memoized(self):
+        orig = ct_wisdom.PROBE_TIMEOUT
+        ct_wisdom.PROBE_TIMEOUT = 0.3
+        self.addCleanup(setattr, ct_wisdom, "PROBE_TIMEOUT", orig)
+        ct = self._ct(probe="sleep 5")
+        self.assertIsNone(ct_wisdom.has_brief_capability(ct))
+        self.assertIsNone(ct_wisdom.has_brief_capability(ct))
+        self.assertEqual(self._argvs().count("wisdom brief --help"), 2)
+
+        ct_wisdom.reset_brief_capability_cache()
+        ct2 = self._ct(probe="kill -9 $$")
+        self.assertIsNone(ct_wisdom.has_brief_capability(ct2))
+        n = len(self._calls())
+        self.assertIsNone(ct_wisdom.has_brief_capability(ct2))
+        self.assertEqual(len(self._calls()), n + 1)
+
+    def test_brief_argv_and_cwd(self):
+        ct = self._ct(brief=_brief([_stmt("f1")]))
+        real = os.path.realpath
+        res = ct_wisdom.fetch_bootstrap(ct, self.proj, env={}, brief_capable=True)
+        self.assertEqual(res.source, "brief")
+        cwd, argv = self._calls()[-1]
+        self.assertEqual(argv.split(), ["wisdom", "brief", "--json"])
+        self.assertEqual(cwd, real(self.proj))  # space and e-acute used as-is
+        self.assertNotIn(self.proj, argv)
+
+        home = real(os.path.expanduser("~"))
+        ct_wisdom.fetch_bootstrap(ct, self.proj, env={"CURATED_BRAIN_DB": "rel.db"},
+                                  brief_capable=True)
+        self.assertEqual(self._calls()[-1][0], home)
+
+        ct_wisdom.fetch_bootstrap(ct, self.proj, env={"CURATED_BRAIN_DB": "/abs/x.db"},
+                                  brief_capable=True)
+        self.assertEqual(self._calls()[-1][0], real(self.proj))
+
+        # relative ct_path -> home (unit check; no spawn needed)
+        self.assertEqual(ct_wisdom.brief_cwd(self.proj, "ct", {}), os.path.expanduser("~"))
+        self.assertEqual(ct_wisdom.brief_cwd("rel/dir", ct, {}), os.path.expanduser("~"))
+        self.assertEqual(ct_wisdom.brief_cwd(os.path.join(self.tmp, "nope"), ct, {}),
+                         os.path.expanduser("~"))
+
+    def test_decision_table(self):
+        fb = ct_wisdom.fetch_bootstrap
+        # statements -> brief, labelled entries
+        ct = self._ct(brief=_brief([_stmt("f1", source_type="user_stated", kind="rule")],
+                                   index_text="Covered: a"))
+        r = fb(ct, self.proj, env={}, brief_capable=True)
+        self.assertEqual((r.source, r.failure, r.index), ("brief", None, "Covered: a"))
+        self.assertEqual(r.entries, [("T", "body", "f1", "user_stated", "rule")])
+
+        # empty statements, non-empty index -> [] and no recall spawn
+        ct = self._ct(brief=_brief([], index_text="Covered: a"))
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, brief_capable=True)
+        self.assertEqual((r.entries, r.source), ([], "brief"))
+        self.assertFalse(any(a.startswith("recall") for a in self._argvs()))
+
+        # scope none -> recall in ~
+        ct = self._ct(brief=_brief([], scope="none"),
+                      recall={"wiki": [{"id": "w1", "title": "W", "text": "x"}]})
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, brief_capable=True)
+        self.assertEqual((r.source, r.scope_none), ("recall", True))
+        self.assertEqual(r.entries[0][2], "w1")
+        cwd, argv = self._calls()[-1]
+        self.assertTrue(argv.startswith("recall"))
+        self.assertEqual(cwd, os.path.realpath(os.path.expanduser("~")))
+
+        # scope none, recall_on_none=False -> not_started + scope_none
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, brief_capable=True, recall_on_none=False)
+        self.assertEqual((r.failure, r.scope_none, r.entries), ("not_started", True, None))
+        self.assertFalse(any(a.startswith("recall") for a in self._argvs()))
+
+        # told scope_none=True: no brief spawn
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, brief_capable=True, scope_none=True)
+        self.assertEqual(r.source, "recall")
+        self.assertNotIn("wisdom brief --json", self._argvs())
+
+        # schema 2 -> parse_error
+        ct = self._ct(brief=_brief([_stmt("f1")], schema=2))
+        r = fb(ct, self.proj, env={}, brief_capable=True)
+        self.assertEqual((r.failure, r.entries), ("parse_error", None))
+
+        # exit 1 -> exit, no recall spawn
+        ct = self._ct(brief_exit=1)
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, brief_capable=True)
+        self.assertEqual(r.failure, "exit")
+        self.assertFalse(any(a.startswith("recall") for a in self._argvs()))
+
+        # not capable -> recall
+        ct = self._ct(recall={"wiki": [{"id": "w2", "title": "W", "text": "x"}]})
+        r = fb(ct, self.proj, env={}, brief_capable=False)
+        self.assertEqual((r.source, r.entries[0][2], r.brief), ("recall", "w2", False))
+
+        # unknown capability + may_probe=False -> not_started, no spawn
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, may_probe=False)
+        self.assertEqual((r.failure, r.brief), ("not_started", None))
+        self.assertEqual(self._calls(), [])
+
+        # probe performed and learned when unknown
+        r = fb(ct, self.proj, env={})
+        self.assertIs(r.brief, True)
+
+        # deadline 4 s away: brief (5 s) does not fit
+        os.remove(self.log)
+        r = fb(ct, self.proj, env={}, brief_capable=True, deadline=time.monotonic() + 4)
+        self.assertEqual((r.failure, r.brief), ("not_started", True))
+        self.assertEqual(self._calls(), [])
+
+    def test_vanished_cwd_is_transient_not_spawn(self):
+        ct = self._ct(brief=_brief([_stmt("f1")]))
+        gone = tempfile.mkdtemp()
+        self.assertEqual(ct_wisdom.brief_cwd(gone, ct, {}), gone)
+        shutil.rmtree(gone)
+        ct_wisdom._accepted_ct_path = ct
+        self.addCleanup(ct_wisdom.reset_discovery_cache)
+        brief, cls = ct_wisdom.run_brief(ct, gone)
+        self.assertEqual((brief, cls), (None, "exit"))
+        self.assertEqual(ct_wisdom._accepted_ct_path, ct)
+
+    def test_brief_skips_invalid_and_empty_statements(self):
+        stmts = [_stmt("ok1"), _stmt("bad id!"), _stmt("e1", title="", text="  "),
+                 "junk", _stmt("ok2", title="", text="only text")]
+        ct = self._ct(brief=_brief(stmts))
+        brief, cls = ct_wisdom.run_brief(ct, self.proj)
+        self.assertIsNone(cls)
+        self.assertEqual([e[2] for e in brief.entries], ["ok1", "ok2"])
+        b1 = ct_wisdom.render_block(brief.entries, brief.index, whole_only=True)
+        b2 = ct_wisdom.render_block(brief.entries, brief.index, whole_only=True)
+        self.assertEqual(b1, b2)
+
+    def test_brief_render_whole_only_and_index(self):
+        entries = [("T%d" % i, "x" * 200, "f%02d" % i, "user_stated", "rule") for i in range(30)]
+        index = "Covered: areas a, b ct-fact:zz more"
+        block = ct_wisdom.render_block(entries, index, whole_only=True)
+        self.assertLessEqual(len(block), 2500)
+        self.assertEqual(block.split("\n")[-1], "Covered: areas a, b zz more")
+        self.assertNotIn("ct-fact:zz", block)
+        self.assertNotIn(ct_wisdom._ELLIPSIS, block)
+        self.assertTrue(block.count("**") >= 2)
+        # multi-line index collapses to one line
+        b = ct_wisdom.render_block(entries[:1], "a\n\nb", whole_only=True)
+        self.assertEqual(b.split("\n")[-1], "a b")
+
+    def test_brief_renders_exactly_ct_ids(self):
+        ids = ["f3", "f1", "f2"]
+        ct = self._ct(brief=_brief([_stmt(i) for i in ids], index_text="Covered: x"),
+                      recall={"wiki": [{"id": i, "title": "T", "text": "x"} for i in ids]})
+        r = ct_wisdom.fetch_bootstrap(ct, self.proj, env={}, brief_capable=True)
+        block = ct_wisdom.render_block(r.entries, r.index, whole_only=True)
+        self.assertEqual(ct_ledger.scan_ids(block), ids)
+        r = ct_wisdom.fetch_bootstrap(ct, self.proj, env={}, brief_capable=False)
+        self.assertEqual(ct_ledger.scan_ids(ct_wisdom.render_block(r.entries)), ids)
+
+    def test_all_dropped_renders_nothing(self):
+        self.assertEqual(ct_wisdom.render_block([], "Covered: x", whole_only=True), "")
+        big = [("T", "x" * 3000, "f1", None, None)]
+        self.assertEqual(ct_wisdom.render_block(big, "Covered: x", whole_only=True), "")
+
+    def test_hermes_memo_concurrent_first_render(self):
+        ct = self._ct(brief=_brief([_stmt("f1")], index_text="Covered: x"))
+        orig = ct_wisdom.discover_ct
+        ct_wisdom.discover_ct = lambda env=None: (ct, None)
+        self.addCleanup(setattr, ct_wisdom, "discover_ct", orig)
+        orig_memo = ct_wisdom._MODULE_MEMO
+        ct_wisdom._MODULE_MEMO = ct_wisdom.WisdomMemo()
+        self.addCleanup(setattr, ct_wisdom, "_MODULE_MEMO", orig_memo)
+        si = {"session_id": "conc", "cwd": self.proj}
+        out = []
+        barrier = threading.Barrier(2)
+
+        def work():
+            barrier.wait()
+            out.append(ct_wisdom._render_wisdom(si))
+
+        ts = [threading.Thread(target=work) for _ in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(out[0], out[1])
+        self.assertIn("ct-fact:f1", out[0])
+        self.assertIn("Covered: x", out[0])
+        # NOTE: both threads may race to spawn before the memo is written; the
+        # memo guarantees equal bytes (first writer wins). Spawn count is
+        # checked on the serial path below.
+        n = self._argvs().count("wisdom brief --json")
+        self.assertIn(n, (1, 2))
+        ct_wisdom._render_wisdom(si)
+        self.assertEqual(self._argvs().count("wisdom brief --json"), n)
+
 
 
 if __name__ == "__main__":
