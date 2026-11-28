@@ -35,7 +35,21 @@ untyped `f-plain` (librarian_inferred), superseded `f-old` with successor `f-new
 | index line (`Covered: repo Repo Hub (4 statements, 4 shown); org Org Hub ...`) present | PASS |
 | `ct.json` has `"brief": true` | PASS |
 | store (`$CLAUDE_PLUGIN_DATA`) and HOME contain no checkout path | PASS |
-| verbose log (`CT_WISDOM_VERBOSE=1`) contains no checkout path | PASS (vacuous: session start wrote no verbose log at all) |
+| verbose log (`CT_WISDOM_VERBOSE=1`) contains no checkout path | PASS (see re-run below) |
+
+### Step 4 re-run: verbose log (fresh scratch setup, same brain shape)
+
+Verbose mode is `CT_WISDOM_VERBOSE=1`; the log is `${CLAUDE_PLUGIN_DATA}/wisdom/ct-wisdom-verbose.jsonl`. It records live-delivery
+decisions only, so `SessionStart` itself writes no entry (by design). The run was: `SessionStart` (startup, cwd = `<tmp>/checkout`),
+then a `UserPromptSubmit` for the same session id and cwd, both with verbose on.
+
+| Assertion | Result |
+|---|---|
+| verbose log exists and is non-empty (161 bytes, mode 0600) | PASS |
+| contains this session's entry (`channel: UserPromptSubmit`, `session_id: e2e-2`, `event: skip`, `reason: provenance`) | PASS |
+| no `<tmp>/checkout` path (or the word `checkout`) in the log; none in the store or HOME | PASS |
+
+Note: the `skip`/`provenance` reason is the prompt hook's normal outcome for this fixture and is not part of this assertion.
 
 ## Step 5: OpenClaw e2e (real `ct`)
 
