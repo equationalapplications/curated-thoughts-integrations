@@ -11,6 +11,7 @@ format below is load-bearing: `## <version> — <date>`.
 - Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain.
 - Changed: the session-start block is now labelled with provenance, and kind labels are added to session-start, live and activity blocks. Provenance outside CT's vocabulary renders `unlabeled`.
 - Security: the sanitizer now strips the `ct-fact:` token and the Hermes frame marker to a joint fixpoint, so a fact can no longer splice a forged ledger id.
+- Fixed: when two first renders of one session overlap, both now return the same memoized session-start block, and later reads agree with it.
 
 ## 0.7.2 — 2026-10-17
 

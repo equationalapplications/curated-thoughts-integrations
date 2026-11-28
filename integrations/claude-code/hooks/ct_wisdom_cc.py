@@ -361,6 +361,7 @@ def render_bootstrap(view, cwd, ddir=None):
                 brief_capable = None
                 if path is None:
                     return ""
+            sig = _file_sig(path)  # before the probe: the flag belongs to this binary
             # The child inherits os.environ, so that is what the cwd-safety
             # check must see.
             result = ct_wisdom.fetch_bootstrap(
@@ -372,7 +373,7 @@ def render_bootstrap(view, cwd, ddir=None):
                 continue
             break
         if wdir and brief_capable is None and result.brief is not None:  # learned in this call
-            write_ct_cache(wdir, view, path, brief=result.brief)
+            write_ct_cache(wdir, view, path, brief=result.brief, sig=sig)
         if result.failure is not None or not result.entries:
             return ""
         return ct_wisdom.render_block(result.entries, result.index, whole_only=(result.source == "brief"))
@@ -746,12 +747,17 @@ def read_ct_cache(wdir, view, now=None):
             "brief": data["brief"] if isinstance(data.get("brief"), bool) else None}
 
 
-def write_ct_cache(wdir, view, path, capable=None, brief=None):
+def write_ct_cache(wdir, view, path, capable=None, brief=None, sig=None):
     """Record what is known about `path`, merging into an unexpired record
-    with the same path, sig and view; anything else replaces the record."""
-    sig = _file_sig(path)
-    if sig is None:
+    with the same path, sig and view; anything else replaces the record.
+
+    `sig`, when given, is the binary's signature taken BEFORE the probe that
+    learned `capable`/`brief`: if the binary was replaced since, nothing is
+    written, so a flag is only ever stored under the binary that reported it."""
+    current = _file_sig(path)
+    if current is None or (sig is not None and sig != current):
         return
+    sig = current
     now = time.time()
     record = {"path": path, "sig": sig, "at": now, "view": discovery_key(view)}
     old = _read_ct_record(wdir, view, now)

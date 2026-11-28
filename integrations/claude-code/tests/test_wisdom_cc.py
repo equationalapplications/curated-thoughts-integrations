@@ -464,6 +464,26 @@ class CtCacheTests(AdapterTestCase):
         cc.write_ct_miss(self.wdir, self.view, "discovery_miss")
         self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
 
+    def test_flag_learned_from_a_replaced_binary_is_not_stored(self):
+        # ct is upgraded in place while the old binary answers the probe:
+        # its "no brief" must not be stored under the new binary's signature.
+        self.discovered = (self.ct, None)
+
+        def probe(path):
+            self.probe_calls.append(path)
+            Path(self.ct).write_text("#!/bin/sh\n# upgraded in place\nexit 0\n", encoding="utf-8")
+            return False
+
+        self._patch(ct_wisdom, "has_brief_capability", probe)
+        self.start(boot=["a"])
+        self.assertEqual(self.probe_calls, [self.ct])
+        cached = cc.read_ct_cache(self.wdir, self.view)
+        self.assertTrue(cached is None or cached["brief"] is None, cached)
+
+    def test_write_with_the_current_sig_is_stored(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, brief=False, sig=cc._file_sig(self.ct))
+        self.assertIs(cc.read_ct_cache(self.wdir, self.view)["brief"], False)
+
     def test_sig_change_drops_both(self):
         cc.write_ct_cache(self.wdir, self.view, self.ct, capable=True, brief=True)
         Path(self.ct).write_text("#!/bin/sh\n# changed\nexit 0\n", encoding="utf-8")

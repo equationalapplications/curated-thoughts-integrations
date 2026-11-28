@@ -308,6 +308,20 @@ class BriefBootstrapTests(unittest.TestCase):
         self.assertTrue(da.read_ct_cache(self.e.wdir, self.e.env)["brief"])
         self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief_probe"]), 1)
 
+    def test_flag_learned_from_a_replaced_binary_is_not_stored(self):
+        # ct is upgraded in place while the old binary answers the probe.
+        self.addCleanup(lambda: open(FAKE_CT, "w").close())
+
+        def probe(path):
+            with open(FAKE_CT, "a", encoding="utf-8") as handle:
+                handle.write("# upgraded in place\n")
+            return False
+
+        self.fake.has_brief_capability = probe
+        self.h(llm("s1"))
+        cached = da.read_ct_cache(self.e.wdir, self.e.env)
+        self.assertTrue(cached is None or cached["brief"] is None, cached)
+
     def test_known_brief_capability_does_not_rewrite_cache(self):
         # A spawn failure removes ct.json; with the capability already known
         # nothing may write it back (an unconditional write would resurrect

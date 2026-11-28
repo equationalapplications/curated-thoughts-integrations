@@ -684,7 +684,14 @@ class WisdomMemo:
             block = ""
         if memoize:
             with self._lock:
-                self._store.setdefault(sid, block)
+                # A concurrent first render may have memoized first: return
+                # the winner, so every caller and bootstrap_block agree. A
+                # non-str (corrupt) slot is no winner: it is replaced.
+                winner = self._store.get(sid)
+                if isinstance(winner, str):
+                    block = winner
+                else:
+                    self._store[sid] = block
                 self._store.move_to_end(sid)
                 while len(self._store) > self._max:
                     self._store.popitem(last=False)

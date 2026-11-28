@@ -124,7 +124,11 @@ printf '{"schema":1,"scope":"repo","statements":[{"id":"b1","title":"T","text":"
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'ct-wisdom-brief-')));
     const ct = makeScript(dir, 'ct', script);
     expect(hasBriefCapability(ct)).toBe(true);
-    const r = runBrief(ct, { cwd: dir, env: process.env });
+    // A brain-path override in the caller's env (even "") sends ct home;
+    // the dedicated fallback tests cover that, so drop them here.
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith('CURATED_BRAIN_')) delete env[k];
+    const r = runBrief(ct, { cwd: dir, env });
     expect(r.failure).toBeNull();
     expect(r.brief?.entries[0]?.text).toBe(`cwd=${dir}`);
     expect(r.brief?.index).toBe('idx');

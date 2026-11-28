@@ -123,7 +123,7 @@ def test_out_of_vocab_provenance_renders_unlabeled(self):  # behaviour change (s
   - `BRIEF_SCHEMA = 1` and `BRIEF_TIMEOUT = 5`.
   - `BRAIN_PATH_VARS = ("CURATED_BRAIN_DIR", "CURATED_BRAIN_DB", "CURATED_BRAIN_CONFIG")`.
   - `has_brief_capability(ct_path) -> bool | None`. Memoized per path in process: exit 0 → `True`, positive exit → `False`; timeout, OSError or negative exit → `None`, not memoized. `reset_brief_capability_cache()`.
-  - `brief_cwd(session_cwd, ct_path, env) -> str`. Returns `session_cwd` only when all three hold: it is an absolute existing directory, `ct_path` is absolute, and no `BRAIN_PATH_VARS` value in `env` is a non-empty relative path. Otherwise it returns `os.path.expanduser("~")`.
+  - `brief_cwd(session_cwd, ct_path, env) -> str`. Returns `session_cwd` only when all three hold: it is an absolute existing directory, `ct_path` is absolute, and every `BRAIN_PATH_VARS` variable present in `env` is an absolute path (a relative value or the empty string `""` sends `ct` home; an absent variable does not). Otherwise it returns `os.path.expanduser("~")`.
   - `run_brief(ct_path, cwd) -> (Brief | None, failure_class | None)`. `Brief = namedtuple("Brief", "scope entries index")`, where `entries` is a list of 5-tuples. A parse error or `schema != 1` gives `(None, None)`. `"timeout"` / `"exit"` / `"spawn"` mean what they do in `recall_wiki`, except that an OSError while the cwd is not a directory is classed `"exit"`.
   - `fetch_bootstrap(ct_path, session_cwd, *, env=None, deadline=None, brief_capable=None, may_probe=True, scope_none=False, recall_on_none=True) -> BootResult`.
 - `BootResult = namedtuple("BootResult", "entries index source failure brief scope_none")`:

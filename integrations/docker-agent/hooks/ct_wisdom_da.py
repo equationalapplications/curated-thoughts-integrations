@@ -254,13 +254,31 @@ def _valid_store(data, session_id):
     )
 
 
+_READ_TRIES = 5
+_READ_RETRY_WAIT = 0.02  # seconds between tries
+
+
 def load_store(wdir, session_id):
-    """The session's store, or None when missing, unreadable or invalid."""
-    try:
-        with open(session_path(wdir, session_id), encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return None
+    """The session's store, or None when missing, unreadable or invalid.
+
+    A read that fails while the file exists is retried briefly: on Windows
+    a concurrent os.replace or a file scanner makes open() fail for a moment,
+    and reading that as "no store" fails open (a recall result would reach
+    the model un-deduped). A missing file or bad JSON is final at once."""
+    path = session_path(wdir, session_id)
+    for attempt in range(_READ_TRIES):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            break
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return None
+        except OSError:
+            if attempt == _READ_TRIES - 1:
+                return None
+            time.sleep(_READ_RETRY_WAIT)
     if not _valid_store(data, session_id):
         return None
     data.setdefault("boot_source", "recall")
@@ -347,13 +365,18 @@ def read_ct_cache(wdir, view, now=None):
             "brief": data["brief"] if isinstance(data.get("brief"), bool) else None}
 
 
-def write_ct_cache(wdir, view, path, capable=None, brief=None):
+def write_ct_cache(wdir, view, path, capable=None, brief=None, sig=None):
     """Record what is known about `path`, merging into an unexpired record
     with the same path, sig and view (the old `at` is kept); anything else
-    replaces the record."""
-    sig = _file_sig(path)
-    if sig is None:
+    replaces the record.
+
+    `sig`, when given, is the binary's signature taken BEFORE the probe that
+    learned `capable`/`brief`: if the binary was replaced since, nothing is
+    written, so a flag is only ever stored under the binary that reported it."""
+    current = _file_sig(path)
+    if current is None or (sig is not None and sig != current):
         return
+    sig = current
     now = time.time()
     record = {"path": path, "sig": sig, "at": now, "view": discovery_key(view)}
     old = _read_ct_record(wdir, view, now)
@@ -479,6 +502,7 @@ def recall_bootstrap(view, wdir, cwd, *, deadline=None, may_probe=True,
             return _NOT_STARTED._replace(failure="discovery_miss", scope_none=scope_none)
         cached = read_ct_cache(wdir, view)
         brief_capable = cached["brief"] if cached is not None and cached["path"] == path else None
+        sig = _file_sig(path)  # before the probe: the flag belongs to this binary
         # The child inherits os.environ, so that is what the cwd-safety
         # check must see.
         result = ct_wisdom.fetch_bootstrap(
@@ -490,7 +514,7 @@ def recall_bootstrap(view, wdir, cwd, *, deadline=None, may_probe=True,
         elif result.failure in (None, "parse_error"):
             breaker.record_success()
         if brief_capable is None and result.brief is not None:
-            write_ct_cache(wdir, view, path, brief=result.brief)  # learned in this call
+            write_ct_cache(wdir, view, path, brief=result.brief, sig=sig)  # learned in this call
         return result
     except Exception:
         logger.debug("wisdom-da: bootstrap fetch failed", exc_info=True)

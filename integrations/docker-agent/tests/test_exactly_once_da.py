@@ -28,8 +28,11 @@ import ct_wisdom_da as da
 import ct_wisdom_live
 
 MARKER_RE = re.compile(r"<!-- ct-fact:([A-Za-z0-9._:-]{1,128}) -->")
-# A bootstrap fact line: marker, then the provenance label on the title line.
-LABELLED_RE = re.compile(r"<!-- ct-fact:[A-Za-z0-9._:-]{1,128} --> \(provenance: ")
+# A bootstrap title line's labels, by source: the brief carries CT's
+# provenance and kind; the seed recall carries neither (FakeCT recall rows are
+# title/text/id only), so it renders "unlabeled" and no kind.
+BRIEF_LINE = "<!-- ct-fact:%s --> (provenance: user_stated) (kind: rule)"
+RECALL_LINE = "<!-- ct-fact:%s --> (provenance: unlabeled)\n"
 UNIVERSE = ["f%02d" % i for i in range(14)]
 PATHS = ["src/a.py", "src/b.py", "README.md", "docs/x.md", "Makefile"]
 COMMANDS = ["pnpm test", "make build", "git status", "pytest tests"]
@@ -112,13 +115,24 @@ def fresh_process():
 class ExactlyOnceTests(unittest.TestCase):
     SESSIONS = 40
 
+    def count_boot_source(self, messages, boot, from_brief):
+        system = "\n".join(m.get("content") or "" for m in messages
+                           if m.get("role") == "system" and m.get("turn_scoped"))
+        if from_brief:
+            if any(BRIEF_LINE % x in system for x in boot):
+                self.from_brief += 1
+        elif any(RECALL_LINE % x in system for x in boot) and "(kind: " not in system:
+            self.from_recall += 1
+
     def test_randomized_sessions(self):
-        self.labelled = 0  # sessions whose bootstrap block carried a labelled fact
+        # Requests whose bootstrap system block carried a boot fact, by source.
+        self.from_brief = self.from_recall = 0
         for seed in range(self.SESSIONS):
             with self.subTest(seed=seed):
                 self.run_session(seed)
-        # Guard: the property is vacuous if no session ever rendered a block.
-        self.assertGreater(self.labelled, 0)
+        # Guard: the property is vacuous unless both sources actually rendered.
+        self.assertGreater(self.from_brief, 0)
+        self.assertGreater(self.from_recall, 0)
 
     def run_session(self, seed):
         rng = random.Random(seed)
@@ -157,8 +171,7 @@ class ExactlyOnceTests(unittest.TestCase):
                         if rng.random() < 0.8:
                             history.extend(host.batch(sid, rng.randint(1, 4)))
                     final = host.request(sid, history, 99)
-                    if any(LABELLED_RE.search(m.get("content") or "") for m in final):
-                        self.labelled += 1
+                    self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
         finally:

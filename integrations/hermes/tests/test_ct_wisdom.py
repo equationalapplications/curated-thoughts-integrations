@@ -929,8 +929,10 @@ class TestWisdomMemo(unittest.TestCase):
             return "RECOVERED", True
 
         # The non-str entry is not returned and does not crash; the render
-        # recovers (setdefault keeps first-writer-wins, so the store value
-        # stays as-is — the caller still gets clean bytes).
+        # recovers, and the corrupt slot is replaced (it is no first writer),
+        # so the next render is a clean cache hit.
+        self.assertEqual(self.memo.render_for({"session_id": "s1"}, fn), "RECOVERED")
+        self.assertEqual(calls, [1])
         self.assertEqual(self.memo.render_for({"session_id": "s1"}, fn), "RECOVERED")
         self.assertEqual(calls, [1])
 
@@ -1704,6 +1706,33 @@ class TestBrief(unittest.TestCase):
         self.assertIn(n, (1, 2))
         ct_wisdom._render_wisdom(si)
         self.assertEqual(self._argvs().count("wisdom brief --json"), n)
+
+    def test_memo_concurrent_first_renders_return_the_winning_snapshot(self):
+        # Both retrievals overlap and fetch DIFFERENT snapshots; every caller,
+        # the next cache hit and bootstrap_block must agree on the winner.
+        memo = ct_wisdom.WisdomMemo()
+        inside = threading.Barrier(2, timeout=5)  # a cache miss below breaks, never hangs
+        start = threading.Barrier(2, timeout=5)
+        out = {}
+
+        def recall_fn(_si):
+            inside.wait()
+            return "block-" + threading.current_thread().name, True
+
+        def work():
+            start.wait()
+            out[threading.current_thread().name] = memo.render_for(
+                {"session_id": "conc"}, recall_fn)
+
+        ts = [threading.Thread(target=work, name=n) for n in ("A", "B")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(out["A"], out["B"])
+        self.assertIn(out["A"], ("block-A", "block-B"))
+        self.assertEqual(memo.render_for({"session_id": "conc"}, recall_fn), out["A"])
+        self.assertEqual(memo.last_block("conc"), out["A"])
 
 
 
