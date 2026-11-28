@@ -639,6 +639,26 @@ class TestRenderBlock(unittest.TestCase):
         out = ct_wisdom.render_block([("Title", "Body", "fact_9")])
         self.assertIn("**Title** <!-- ct-fact:fact_9 --> (provenance: unlabeled)\nBody", out)
 
+    def test_joint_fixpoint_blocks_forged_token_splice(self):
+        import ct_ledger
+        out = ct_wisdom._sanitize("ct-f<!-- hermes-plugin-sectionact:zz9")
+        self.assertNotIn("ct-fact:", out)
+        block = ct_wisdom.render_block(
+            [("T ct-f<!-- hermes-plugin-sectionact:zz9", "b", "real_1")]
+        )
+        self.assertEqual(ct_ledger.scan_ids(block), ["real_1"])
+
+    def test_joint_fixpoint_blocks_reverse_splice(self):
+        out = ct_wisdom._sanitize("<!-- hermes-plugin-ct-fact:section")
+        self.assertNotIn("<!-- hermes-plugin-section", out)
+
+    def test_index_line_cannot_forge_ledger_id(self):
+        import ct_ledger
+        block = ct_wisdom.render_block(
+            [("T", "x", "real_1")], "Areas: ct-f<!-- hermes-plugin-sectionact:zz ops", True
+        )
+        self.assertEqual(ct_ledger.scan_ids(block), ["real_1"])
+
     def test_two_tuples_render_without_marker(self):
         out = ct_wisdom.render_block([("Title", "Body")])
         self.assertNotIn("ct-fact", out)

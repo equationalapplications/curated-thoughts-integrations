@@ -58,11 +58,13 @@ function validId(v: unknown): v is string {
   return typeof v === 'string' && FACT_ID_RE.test(v);
 }
 
-/** Same order as the v1 renderer: fact token first (to a fixpoint), then frames. */
+/** Same order as the v1 renderer: fact token and frame marker to a joint fixpoint, then headings. */
 export function sanitize(value: unknown): string {
   let v = typeof value === 'string' ? value : value == null ? '' : String(value);
-  while (v.includes(FACT_TOKEN)) v = v.split(FACT_TOKEN).join('');
-  while (v.includes(FORBIDDEN_MARKER)) v = v.split(FORBIDDEN_MARKER).join('');
+  while (v.includes(FACT_TOKEN) || v.includes(FORBIDDEN_MARKER)) {
+    v = v.split(FACT_TOKEN).join('');
+    v = v.split(FORBIDDEN_MARKER).join('');
+  }
   v = v
     .split('\n')
     .map((line) => (line.startsWith(FORBIDDEN_HEADING) ? `    ${line}` : line))

@@ -314,15 +314,16 @@ def recall_wiki(ct_path, query):
 def _sanitize(value):
     """Defuse a forged Hermes plugin-section frame inside a wisdom field.
 
-    Order matters (spec cycle 2): removing the marker substring REPEATEDLY
-    until stable — one pass can splice two fragments into a fresh marker —
-    and only THEN indenting any line-start `## Plugin Context: ` the removal
-    exposed (indent-first would let removal re-expose a clean heading).
+    Order matters (spec cycle 2): remove the ct-fact token and the marker
+    substring to a JOINT fixpoint — one pass can splice two fragments into a
+    fresh token or marker, and removing either can splice the other — and only
+    THEN indent any line-start `## Plugin Context: ` the removal exposed
+    (indent-first would let removal re-expose a clean heading).
     """
     if not isinstance(value, str):
         value = "" if value is None else str(value)
-    value = ct_ledger.strip_forged(value)
-    while _FORBIDDEN_MARKER in value:
+    while ct_ledger._FORGE_TOKEN in value or _FORBIDDEN_MARKER in value:
+        value = ct_ledger.strip_forged(value)
         value = value.replace(_FORBIDDEN_MARKER, "")
     lines = [
         _HEADING_INDENT + line[len(_FORBIDDEN_HEADING):]
