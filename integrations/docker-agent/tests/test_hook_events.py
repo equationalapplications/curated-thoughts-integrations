@@ -7,9 +7,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
-from _support import (BASE_MESSAGES, HOOKS, Env, FakeCT, fact, llm, patched, prime_brief,
+from _support import (FAKE_CT, BASE_MESSAGES, HOOKS, Env, FakeCT, fact, llm, patched, prime_brief,
                       prompt, tool, updated_messages)
 
 import ct_wisdom
@@ -308,8 +309,28 @@ class BriefBootstrapTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief_probe"]), 1)
 
     def test_known_brief_capability_does_not_rewrite_cache(self):
-        self.h(llm("s1"))
+        # A spawn failure removes ct.json; with the capability already known
+        # nothing may write it back (an unconditional write would resurrect
+        # {brief: True}).
+        prime_brief(self.e, brief=True)
         path = da._ct_cache_path(self.e.wdir)
-        before = open(path, encoding="utf-8").read()
-        self.h(llm("s2"))
-        self.assertEqual(open(path, encoding="utf-8").read(), before)
+        self.assertTrue(os.path.exists(path))
+        self.fake = FakeCT(recall=[fact("r1")], brief=self.brief, brief_fail="spawn")
+        self.h(llm("s1"))
+        self.assertFalse(os.path.exists(path))
+
+    def test_cache_merge_keeps_the_old_timestamp(self):
+        da.write_ct_cache(self.e.wdir, self.e.env, FAKE_CT, capable=True)
+        path = da._ct_cache_path(self.e.wdir)
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        old_at = time.time() - 100
+        record["at"] = old_at
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        da.write_ct_cache(self.e.wdir, self.e.env, FAKE_CT, brief=True)
+        with open(path, encoding="utf-8") as handle:
+            merged = json.load(handle)
+        self.assertEqual(merged["at"], old_at)
+        self.assertIs(merged["capable"], True)
+        self.assertIs(merged["brief"], True)

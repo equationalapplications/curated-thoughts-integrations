@@ -164,6 +164,24 @@ class HostContractTests(unittest.TestCase):
         self.assertIn("how do I deploy", queries)
         self.assertIn("src/a.py", queries)  # the bare target
 
+    def test_brief_starts_the_session_with_labels_and_the_index(self):
+        facts = dict(FACTS, brief={
+            "scope": "repo", "index": "Covers: testing, networking",
+            "statements": [
+                {"id": "br1", "title": "Run tests first", "text": "Always run them.",
+                 "source_type": "user_confirmed", "kind": "rule"},
+                {"id": "br2", "title": "Use the pool", "text": "No raw sockets."}]})
+        facts_path = self.root / "facts-brief.json"
+        facts_path.write_text(json.dumps(facts), encoding="utf-8")
+        bodies, _ = self.drive("brief", [{"text": "hi"}], "sess-brief", ["hello"],
+                               extra_env={"FAKE_CT_FACTS": str(facts_path)},
+                               data=self.root / "data-brief")
+        system = bodies[0]["messages"][0]["content"]
+        self.assertEqual(MARKER_RE.findall(system), ["br1", "br2"])
+        self.assertIn("<!-- ct-fact:br1 --> (provenance: user_confirmed) (kind: rule)", system)
+        self.assertIn("<!-- ct-fact:br2 --> (provenance: unlabeled)", system)
+        self.assertTrue(system.rstrip().endswith("Covers: testing, networking"))
+
     def test_streamed_shell_output_keeps_the_block_in_the_final_result(self):
         # The shell tool runs tool_response_transform on each streamed chunk
         # and then on the final result (spec P16): the block claimed on the
