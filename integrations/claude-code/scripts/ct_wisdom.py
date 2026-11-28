@@ -71,6 +71,22 @@ _HEADING_INDENT = "    " + _FORBIDDEN_HEADING  # 4-space indent defeats the fram
 
 _PROBE_IDENTITY = "Curated Thoughts"
 
+PROVENANCE_VOCAB = ("librarian_inferred", "user_stated", "user_confirmed", "immutable_document")
+FACT_KINDS = ("rule", "decision", "lesson", "trap")
+
+
+def label_suffix(provenance, kind):
+    """` (provenance: P)` + (` (kind: K)` if K valid); out-of-vocab -> unlabeled."""
+    def clean(v):
+        return " ".join(_sanitize(v).split()) if isinstance(v, str) else ""
+    p = clean(provenance)
+    k = clean(kind)
+    out = " (provenance: %s)" % (p if p in PROVENANCE_VOCAB else "unlabeled")
+    if k in FACT_KINDS:
+        out += " (kind: %s)" % k
+    return out
+
+
 # ---------------------------------------------------------------------------
 # discovery + identity probe
 # ---------------------------------------------------------------------------
@@ -235,8 +251,9 @@ def recall_wiki(ct_path, query):
     """Run `ct recall <query> --json --k 3` and return wiki entries.
 
     Returns (entries | None, failure_class | None):
-      ([(title, text, fact_id), ...], None) — success (items without a valid
-                                              id dropped)
+      ([(title, text, fact_id, provenance | None, kind | None), ...], None)
+                                   — success (items without a valid id
+                                     dropped; provenance from `source_type`)
       ([], None)                   — zero hits (memoized by the orchestrator)
       (None, None)                 — JSON parse error (memoized)
       (None, "timeout")            — subprocess timeout (NOT memoized)
@@ -281,6 +298,8 @@ def recall_wiki(ct_path, query):
                 title if isinstance(title, str) else "",
                 text if isinstance(text, str) else "",
                 fact_id,
+                item.get("source_type") if isinstance(item.get("source_type"), str) else None,
+                item.get("kind") if isinstance(item.get("kind"), str) else None,
             )
         )
     return entries, None
@@ -317,7 +336,7 @@ BLOCK_HEADING = "## Curated Thoughts \u2014 relevant memory"
 _ELLIPSIS = "\u2026"
 
 
-def render_block(entries):
+def render_block(entries, index_text="", whole_only=False):
     """Render sanitized wiki entries into the bounded wisdom block.
 
     Structure: the block heading, then per entry `**{title}**\n{text}`,
@@ -337,6 +356,8 @@ def render_block(entries):
     for entry in entries:
         title, text = entry[0], entry[1]
         fact_id = entry[2] if len(entry) > 2 else None
+        provenance = entry[3] if len(entry) > 3 else None
+        kind = entry[4] if len(entry) > 4 else None
         clean_title = _sanitize(title).strip()
         clean_text = _sanitize(text)
         if not clean_title and not clean_text.strip():
@@ -344,6 +365,7 @@ def render_block(entries):
         title_line = "**%s**" % clean_title
         if ct_ledger.valid_id(fact_id):
             title_line += " " + ct_ledger.marker(fact_id)
+        title_line += label_suffix(provenance, kind)
         body = title_line + "\n" + clean_text
         sep = 2 if parts else 0  # canonical blank-line separator
         remaining = MAX_BLOCK_CHARS - used - sep

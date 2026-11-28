@@ -28,7 +28,7 @@ import ct_wisdom_live  # noqa: E402
 CT = "/fake/ct"
 
 
-def _item(fid, title="T", text="x", supersedes=None, provenance="human-verified"):
+def _item(fid, title="T", text="x", supersedes=None, provenance="user_stated"):
     return {"id": fid, "title": title, "text": text, "score": 0.9,
             "supersedes": supersedes or [], "provenance": provenance}
 
@@ -109,7 +109,7 @@ class TestMatchWisdom(unittest.TestCase, RunPatch):
         self.assertEqual([i["id"] for i in result["entries"]], ["e1", "e2"])
         self.assertEqual(result["entries"][1],
                          {"id": "e2", "title": "", "text": "", "supersedes": ["ok"],
-                          "provenance": None})
+                          "provenance": None, "kind": None})
         self.assertEqual(result["corrections"][0]["supersedes"], ["e0"])
 
     def test_missing_lists_default_empty(self):
@@ -138,6 +138,21 @@ class TestMatchWisdom(unittest.TestCase, RunPatch):
             result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
             self.assertIsNone(result)
             self.assertEqual(cls, expected)
+
+
+class TestLabels(unittest.TestCase):
+    def test_title_line_kind_before_supersedes(self):
+        item = {"id": "c1", "title": "T", "provenance": "librarian_inferred", "kind": "lesson"}
+        self.assertEqual(ct_wisdom_live._title_line(item, ["o1"]),
+            "**T** <!-- ct-fact:c1 --> (provenance: librarian_inferred) (kind: lesson) \u2014 supersedes ct-fact:o1")
+
+    def test_normalize_item_kind_allowlist(self):
+        self.assertEqual(ct_wisdom_live._normalize_item({"id": "a", "kind": "rule"})["kind"], "rule")
+        self.assertIsNone(ct_wisdom_live._normalize_item({"id": "a", "kind": "fact"})["kind"])
+
+    def test_out_of_vocab_provenance_renders_unlabeled(self):
+        self.assertIn("(provenance: unlabeled)",
+                      ct_wisdom_live._title_line({"id": "a", "title": "T", "provenance": "stated"}, []))
 
 
 class TestBreaker(unittest.TestCase):
@@ -241,7 +256,7 @@ class TestRenderLiveBlock(unittest.TestCase):
             [_item("e1", "Deploy", "use make deploy")], [], set()
         )
         self.assertTrue(block.startswith(ct_wisdom_live.LIVE_HEADING + "\n\n"))
-        self.assertIn("**Deploy** <!-- ct-fact:e1 --> (provenance: human-verified)\nuse make deploy", block)
+        self.assertIn("**Deploy** <!-- ct-fact:e1 --> (provenance: user_stated)\nuse make deploy", block)
         self.assertEqual(ids, ["e1"])
 
     def test_marker_first_layout_keeps_the_budget_and_ids(self):
@@ -249,7 +264,7 @@ class TestRenderLiveBlock(unittest.TestCase):
         default, ids = ct_wisdom_live.render_live_block(entries, [], set())
         first, ids_first = ct_wisdom_live.render_live_block(entries, [], set(), marker_first=True)
         self.assertEqual(ids, ids_first)
-        self.assertIn("<!-- ct-fact:e1 --> **Deploy** (provenance: human-verified)\nuse make deploy",
+        self.assertIn("<!-- ct-fact:e1 --> **Deploy** (provenance: user_stated)\nuse make deploy",
                       first)
         self.assertEqual(len(first), len(default))
         self.assertLessEqual(len(first), ct_wisdom_live.LIVE_MAX_BLOCK_CHARS)

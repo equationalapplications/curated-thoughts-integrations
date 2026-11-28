@@ -39,7 +39,7 @@ for _rel in ("src/a.py", "src/b.py", "src/billing/invoice.py", "README.md", "REA
     open(os.path.join(PROJECT, _rel), "a").close()
 
 
-def fact(fid, title=None, text=None, provenance="stated", supersedes=None, score=0.8):
+def fact(fid, title=None, text=None, provenance="user_stated", supersedes=None, score=0.8):
     return {"id": fid, "title": title or ("Title " + fid), "text": text or ("Text of " + fid),
             "provenance": provenance, "supersedes": list(supersedes or []), "score": score}
 

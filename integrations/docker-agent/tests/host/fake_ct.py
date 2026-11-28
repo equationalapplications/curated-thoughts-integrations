@@ -35,7 +35,7 @@ def main(argv):
     if argv[:2] == ["wisdom", "match"]:
         query = argv[argv.index("--") + 1] if "--" in argv else ""
         exclude = {a.split("=", 1)[1] for a in argv if a.startswith("--exclude=")}
-        entries = [dict(f, provenance=f.get("provenance", "stated"), score=0.8)
+        entries = [dict(f, provenance=f.get("provenance", "user_stated"), score=0.8)
                    for f in facts.get("match", {}).get(query, []) if f["id"] not in exclude]
         print(json.dumps({"entries": entries, "corrections": [], "gate": "semantic-v1:fake"}))
         return 0

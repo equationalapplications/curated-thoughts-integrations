@@ -222,5 +222,11 @@ class TestNonDelivery(Harness):
         self.assertIn("= a", self.notices[-1])
 
 
+
+class TestVerboseKindUnchanged(unittest.TestCase):
+    def test_verbose_kind_still_entry_or_correction(self):
+        rec = V._matched({"entries": [{"id": "a", "kind": "rule"}], "corrections": []}, set(), set())
+        self.assertEqual(rec[0]["kind"], "entry")
+
 if __name__ == "__main__":
     unittest.main()

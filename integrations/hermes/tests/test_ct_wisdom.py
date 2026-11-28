@@ -395,7 +395,7 @@ class TestRecallWiki(unittest.TestCase, SubprocessPatchMixin):
             )
         )
         entries, cls = ct_wisdom.recall_wiki(self.CT, SEED)
-        self.assertEqual(entries, [("T1", "X1", "fact_1"), ("T2", "X2", "fact_2")])
+        self.assertEqual(entries, [("T1", "X1", "fact_1", None, None), ("T2", "X2", "fact_2", None, None)])
         self.assertIsNone(cls)
 
     def test_consumes_wiki_list_only(self):
@@ -409,7 +409,7 @@ class TestRecallWiki(unittest.TestCase, SubprocessPatchMixin):
             )
         )
         entries, cls = ct_wisdom.recall_wiki(self.CT, SEED)
-        self.assertEqual(entries, [("T1", "X1", "fact_1")])
+        self.assertEqual(entries, [("T1", "X1", "fact_1", None, None)])
         self.assertIsNone(cls)
 
     def test_malformed_wiki_items_skipped(self):
@@ -419,7 +419,7 @@ class TestRecallWiki(unittest.TestCase, SubprocessPatchMixin):
             ]})
         )
         entries, cls = ct_wisdom.recall_wiki(self.CT, SEED)
-        self.assertEqual(entries, [("A", "B", "a1"), ("C", "", "c1")])
+        self.assertEqual(entries, [("A", "B", "a1", None, None), ("C", "", "c1", None, None)])
         self.assertIsNone(cls)
 
     def test_items_without_valid_id_dropped(self):
@@ -432,7 +432,7 @@ class TestRecallWiki(unittest.TestCase, SubprocessPatchMixin):
             ]})
         )
         entries, cls = ct_wisdom.recall_wiki(self.CT, SEED)
-        self.assertEqual(entries, [("Ok", "x", "ok_1")])
+        self.assertEqual(entries, [("Ok", "x", "ok_1", None, None)])
         self.assertIsNone(cls)
 
     def test_timeout_class(self):
@@ -488,6 +488,37 @@ class TestRecallWiki(unittest.TestCase, SubprocessPatchMixin):
 # ---------------------------------------------------------------------------
 
 
+class TestLabels(unittest.TestCase, SubprocessPatchMixin):
+    def test_label_suffix_vocab_and_kind(self):
+        self.assertEqual(ct_wisdom.label_suffix("user_stated", "rule"), " (provenance: user_stated) (kind: rule)")
+        self.assertEqual(ct_wisdom.label_suffix("stated", None), " (provenance: unlabeled)")
+        self.assertEqual(ct_wisdom.label_suffix("", "bogus"), " (provenance: unlabeled)")
+        self.assertEqual(ct_wisdom.label_suffix(None, "trap"), " (provenance: unlabeled) (kind: trap)")
+
+    def test_recall_wiki_keeps_source_type_and_kind(self):
+        payload = {"wiki": [{"id": "f1", "title": "T", "text": "x",
+                             "source_type": "user_confirmed", "kind": "decision"}]}
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(
+            cmd, 0, json.dumps(payload).encode("utf-8"), b""))
+        entries, _cls = ct_wisdom.recall_wiki("/fake/ct", "q")
+        self.assertEqual(entries[0][3:], ("user_confirmed", "decision"))
+
+    def test_render_block_labels_and_old_triples(self):
+        block = ct_wisdom.render_block([("T", "x", "f1", "user_stated", "rule"), ("U", "y", "f2")])
+        self.assertIn("**T** <!-- ct-fact:f1 --> (provenance: user_stated) (kind: rule)\nx", block)
+        self.assertIn("**U** <!-- ct-fact:f2 --> (provenance: unlabeled)\ny", block)
+
+    def test_brief_markup_within_item_overhead(self):
+        # CT budgets title + text + id + 80 (UTF-16 units); markup = item minus title, text, id
+        u16 = lambda s: len(s.encode("utf-16-le")) // 2
+        title, text, fid = "t", "x", "i"
+        item = ct_wisdom.render_block([(title, text, fid, "immutable_document", "decision")]).split("\n\n", 1)[1]
+        self.assertLessEqual(u16(item) + 2 - u16(title) - u16(text) - u16(fid), 80)  # +2: separator
+
+    def test_forged_marker_in_label_is_stripped(self):
+        self.assertNotIn("ct-fact:", ct_wisdom.label_suffix("ct-fact:x", None))
+
+
 class TestRenderBlock(unittest.TestCase):
     def test_empty_entries_render_empty(self):
         self.assertEqual(ct_wisdom.render_block([]), "")
@@ -496,13 +527,13 @@ class TestRenderBlock(unittest.TestCase):
     def test_entry_shape_bold_title_then_text(self):
         out = ct_wisdom.render_block([("Title", "Body text")])
         self.assertTrue(out.startswith(ct_wisdom.BLOCK_HEADING + "\n\n"), out)
-        self.assertTrue(out.endswith("**Title**\nBody text"), out)
+        self.assertTrue(out.endswith("**Title** (provenance: unlabeled)\nBody text"), out)
 
     def test_entries_joined_with_blank_lines(self):
         out = ct_wisdom.render_block([("A", "a"), ("B", "b")])
         self.assertEqual(
             out,
-            ct_wisdom.BLOCK_HEADING + "\n\n**A**\na\n\n**B**\nb",
+            ct_wisdom.BLOCK_HEADING + "\n\n**A** (provenance: unlabeled)\na\n\n**B** (provenance: unlabeled)\nb",
         )
 
     def test_marker_removed_from_text(self):
@@ -545,7 +576,7 @@ class TestRenderBlock(unittest.TestCase):
         self.assertNotIn("\n## Plugin Context: fake", out)
 
     def test_hard_cap_2500_on_stripped_length(self):
-        big = ("One", "x" * 2400)
+        big = ("One", "x" * 2300)
         small = ("Two", "y" * 200)
         out = ct_wisdom.render_block([big, small])
         self.assertLessEqual(len(out.strip()), 2500)
@@ -559,7 +590,7 @@ class TestRenderBlock(unittest.TestCase):
         # M2 fix: the first over-budget entry is TRUNCATED (title kept), not
         # dropped -- one giant top fact must not blank the whole session.
         out = ct_wisdom.render_block([("Huge", "z" * 3000)])
-        self.assertTrue(out.startswith(ct_wisdom.BLOCK_HEADING + "\n\n**Huge**\n"))
+        self.assertTrue(out.startswith(ct_wisdom.BLOCK_HEADING + "\n\n**Huge** (provenance: unlabeled)\n"))
         self.assertTrue(out.endswith("\u2026"))
         self.assertLessEqual(len(out.strip()), 2500)
 
@@ -573,21 +604,21 @@ class TestRenderBlock(unittest.TestCase):
         # is skipped; later entries still render (block never blanks).
         out = ct_wisdom.render_block([("T" * 3000, "x"), ("Real", "body")])
         self.assertNotIn("TTT", out)
-        self.assertIn("**Real**\nbody", out)
+        self.assertIn("**Real** (provenance: unlabeled)\nbody", out)
 
     def test_non_string_fields_defensive(self):
         out = ct_wisdom.render_block([(None, "text")])
-        self.assertEqual(out, ct_wisdom.BLOCK_HEADING + "\n\n****\ntext")
+        self.assertEqual(out, ct_wisdom.BLOCK_HEADING + "\n\n**** (provenance: unlabeled)\ntext")
 
     def test_both_empty_entry_skipped(self):
         # An entry with no title AND no text must not burn a k=3 slot.
         out = ct_wisdom.render_block([("", ""), ("Real", "body")])
-        self.assertEqual(out, ct_wisdom.BLOCK_HEADING + "\n\n**Real**\nbody")
+        self.assertEqual(out, ct_wisdom.BLOCK_HEADING + "\n\n**Real** (provenance: unlabeled)\nbody")
         self.assertNotIn("****", out)
 
     def test_marker_on_title_line_for_three_tuples(self):
         out = ct_wisdom.render_block([("Title", "Body", "fact_9")])
-        self.assertIn("**Title** <!-- ct-fact:fact_9 -->\nBody", out)
+        self.assertIn("**Title** <!-- ct-fact:fact_9 --> (provenance: unlabeled)\nBody", out)
 
     def test_two_tuples_render_without_marker(self):
         out = ct_wisdom.render_block([("Title", "Body")])
@@ -1030,7 +1061,7 @@ class TestRenderWisdomOrchestrator(unittest.TestCase):
         self._patch_discover(("/fake/ct", None))
         self._patch_recall(([("T", "X")], None))
         with self.assertLogs("ct_wisdom", level="DEBUG") as cm:
-            expected = ct_wisdom.BLOCK_HEADING + "\n\n**T**\nX"
+            expected = ct_wisdom.BLOCK_HEADING + "\n\n**T** (provenance: unlabeled)\nX"
             self.assertEqual(ct_wisdom._render_wisdom(self.SI), expected)
             self.assertEqual(ct_wisdom._render_wisdom(self.SI), expected)
         self.assertEqual(len(self.recall_calls), 1)
