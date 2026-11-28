@@ -78,6 +78,7 @@ AGENTS_MAX = 128          # agents (main thread "" + subagents) tracked per sess
 EVICTED_MAX = 1024        # subagent ids whose tracking was evicted (stub-everything rule)
 RECENT_KEYS_MAX = ct_wisdom_activity.RECENT_KEYS_MAX
 CT_CACHE_MAX_AGE = 86400
+SESSION_START_BUDGET = 14.0  # seconds of ct time at SessionStart, from render_bootstrap entry
 CT_MISS_TTL = 300         # a discovery miss is remembered (and reported) once per 5 min
 MISS_CACHED = "discovery_miss_cached"
 _USE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -340,21 +341,41 @@ def _skip(session_id, failure_class, env=None, **detail):
 # ---------------------------------------------------------------------------
 
 
-def render_bootstrap(view, cwd):
-    """The v1 bootstrap block (Hermes render_block, `ct-fact:` markers on
-    titles) for this session, or "" on any failure class."""
+def render_bootstrap(view, cwd, ddir=None):
+    """The bootstrap block for this session (the `ct wisdom brief`, else the
+    seed recall; `ct-fact:` markers on titles), or "" on any failure class.
+    The `ct` path and the learned brief capability come from the `ct.json`
+    cache when `ddir` is set. A missing or unspawnable cached binary is
+    dropped and re-resolved once."""
     try:
-        path, _dclass = ct_wisdom.discover_ct(env=view)
-        if path is None:
+        deadline = _clock() + SESSION_START_BUDGET
+        wdir = _wdir(ddir) if ddir else None
+        session_cwd = cwd if isinstance(cwd, str) else ""
+        result = path = None
+        for attempt in (0, 1):
+            cached = read_ct_cache(wdir, view) if wdir else None
+            if cached is not None:
+                path, brief_capable = cached["path"], cached["brief"]
+            else:
+                path, _dclass = ct_wisdom.discover_ct(env=view)
+                brief_capable = None
+                if path is None:
+                    return ""
+            # The child inherits os.environ, so that is what the cwd-safety
+            # check must see.
+            result = ct_wisdom.fetch_bootstrap(
+                path, session_cwd, env=os.environ, deadline=deadline, brief_capable=brief_capable)
+            if result.failure == "spawn" and attempt == 0:
+                ct_wisdom.reset_discovery_cache()
+                if wdir:
+                    drop_ct_cache(wdir)
+                continue
+            break
+        if result.brief is not None and wdir:
+            write_ct_cache(wdir, view, path, brief=result.brief)
+        if result.failure is not None or not result.entries:
             return ""
-        entries, rclass = ct_wisdom.recall_wiki(
-            path, ct_wisdom.query_for({"cwd": cwd if isinstance(cwd, str) else ""})
-        )
-        if rclass == "spawn":
-            ct_wisdom.reset_discovery_cache()
-        if rclass is not None or not entries:
-            return ""
-        return ct_wisdom.render_block(entries)
+        return ct_wisdom.render_block(result.entries, result.index, whole_only=(result.source == "brief"))
     except Exception:
         logger.debug("wisdom-cc: bootstrap render failed", exc_info=True)
         return ""
@@ -379,15 +400,15 @@ def _session_start(payload, env, render):
     view = ct_env.merged_env(env)
     source = payload.get("source")
     rendered = []
+    ddir = data_dir(view)
 
     def block():
         if not rendered:
-            fn = render or (lambda: render_bootstrap(view, payload.get("cwd")))
+            fn = render or (lambda: render_bootstrap(view, payload.get("cwd"), ddir))
             text = fn()
             rendered.append(text if isinstance(text, str) else "")
         return rendered[0]
 
-    ddir = data_dir(view)
     if ddir is None:
         # No store: the block still renders; live delivery stays off because
         # every later trigger finds no store.
@@ -691,10 +712,9 @@ def discovery_key(view):
     return hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
-def read_ct_cache(wdir, view, now=None):
-    """(path, capable) from a fresh cache written under this view whose
-    binary still exists unchanged, else None."""
-    now = time.time() if now is None else now
+def _read_ct_record(wdir, view, now):
+    """The raw cache record when valid (path, sig, at, view) and unexpired,
+    else None. The binary is not stat-checked here."""
     try:
         with open(_ct_cache_path(wdir), encoding="utf-8") as handle:
             data = json.load(handle)
@@ -702,24 +722,49 @@ def read_ct_cache(wdir, view, now=None):
         return None
     if not isinstance(data, dict):
         return None
-    path, sig, capable, at = data.get("path"), data.get("sig"), data.get("capable"), data.get("at")
-    if not isinstance(path, str) or not isinstance(capable, bool) or not isinstance(at, (int, float)):
+    path, sig, at = data.get("path"), data.get("sig"), data.get("at")
+    if not isinstance(path, str) or not isinstance(sig, list) or not isinstance(at, (int, float)):
         return None
     if data.get("view") != discovery_key(view) or now - at > CT_CACHE_MAX_AGE:
         return None
-    current = _file_sig(path)
-    if current is None or sig != current:
+    return data
+
+
+def read_ct_cache(wdir, view, now=None):
+    """{"path", "capable", "brief"} from a fresh cache written under this
+    view whose binary still exists unchanged, else None. `capable` (`wisdom
+    match`) and `brief` are each True/False, or None when not yet learned."""
+    now = time.time() if now is None else now
+    data = _read_ct_record(wdir, view, now)
+    if data is None:
         return None
-    return path, capable
+    current = _file_sig(data["path"])
+    if current is None or data["sig"] != current:
+        return None
+    return {"path": data["path"],
+            "capable": data["capable"] if isinstance(data.get("capable"), bool) else None,
+            "brief": data["brief"] if isinstance(data.get("brief"), bool) else None}
 
 
-def write_ct_cache(wdir, view, path, capable):
+def write_ct_cache(wdir, view, path, capable=None, brief=None):
+    """Record what is known about `path`, merging into an unexpired record
+    with the same path, sig and view; anything else replaces the record."""
     sig = _file_sig(path)
     if sig is None:
         return
+    now = time.time()
+    record = {"path": path, "sig": sig, "at": now, "view": discovery_key(view)}
+    old = _read_ct_record(wdir, view, now)
+    if old is not None and old["path"] == path and old["sig"] == sig:
+        for key in ("capable", "brief"):
+            if isinstance(old.get(key), bool):
+                record[key] = old[key]
+    if capable is not None:
+        record["capable"] = bool(capable)
+    if brief is not None:
+        record["brief"] = bool(brief)
     try:
-        _atomic_write(_ct_cache_path(wdir), {"path": path, "sig": sig, "capable": bool(capable),
-                                             "at": time.time(), "view": discovery_key(view)})
+        _atomic_write(_ct_cache_path(wdir), record)
     except OSError:
         pass
 
@@ -761,17 +806,20 @@ def find_ct(wdir, view, deadline):
     discovered and probed (each probe started only while it fits before
     `deadline`)."""
     cached = read_ct_cache(wdir, view)
-    if cached is not None:
-        return (cached[0], None) if cached[1] else (None, "capability_missing")
-    if read_ct_miss(wdir, view) is not None:
+    if cached is not None and cached["capable"] is not None:
+        return (cached["path"], None) if cached["capable"] else (None, "capability_missing")
+    if cached is None and read_ct_miss(wdir, view) is not None:
         # A recent miss: no probe and no second notice until the TTL ends.
         return None, MISS_CACHED
     if deadline - _clock() < ct_wisdom.PROBE_TIMEOUT:
         return None, "budget"
-    path, dclass = ct_wisdom.discover_ct(env=view)
-    if path is None:
-        write_ct_miss(wdir, view, dclass or "discovery_miss")
-        return None, dclass or "discovery_miss"
+    if cached is not None:
+        path = cached["path"]  # capability unknown (only the brief was recorded)
+    else:
+        path, dclass = ct_wisdom.discover_ct(env=view)
+        if path is None:
+            write_ct_miss(wdir, view, dclass or "discovery_miss")
+            return None, dclass or "discovery_miss"
     if deadline - _clock() < ct_wisdom.PROBE_TIMEOUT:
         return None, "budget"
     capable = ct_wisdom_live.has_match_capability(path)

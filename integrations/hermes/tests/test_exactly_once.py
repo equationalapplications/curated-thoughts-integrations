@@ -42,7 +42,7 @@ def item(fid, supersedes=None):
 def present_counts(system_block, history):
     counts = Counter()
     for fid in ct_ledger.scan_ids(system_block):
-        counts[fid] += system_block.count(ct_ledger.marker(fid) + "\n")
+        counts[fid] += system_block.count(ct_ledger.marker(fid) + " (provenance:")
     for msg in history:
         if msg["role"] == "user":
             text = msg.get("api_content") or msg["content"]
@@ -155,7 +155,7 @@ def activity_counts(text):
 def visible_counts(system_block, history):
     counts = Counter()
     for fid in ct_ledger.scan_ids(system_block):
-        counts[fid] += system_block.count(ct_ledger.marker(fid) + "\n")
+        counts[fid] += system_block.count(ct_ledger.marker(fid) + " (provenance:")
     for msg in history:
         if msg["role"] == "user":
             text = msg.get("api_content") or msg["content"]

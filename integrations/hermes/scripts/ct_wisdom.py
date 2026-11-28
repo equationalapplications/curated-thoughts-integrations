@@ -440,6 +440,9 @@ def has_brief_capability(ct_path):
 
     True (exit 0) / False (positive exit) are memoized per path; timeout,
     OSError or a negative exit (killed by signal) -> None, not memoized.
+    Marker: on an OSError the per-thread `_probe_local.failure` is set to
+    "spawn" (None otherwise); fetch_bootstrap reads it to tell a missing
+    binary from a timeout.
     """
     _probe_local.failure = None
     with _brief_lock:
@@ -566,6 +569,7 @@ def fetch_bootstrap(ct_path, session_cwd, *, env=None, deadline=None,
     if capable is None:
         if not may_probe or not fits(PROBE_TIMEOUT):
             return not_started(None)
+        _probe_local.failure = None
         capable = has_brief_capability(ct_path)
         if capable is None:
             failure = "spawn" if getattr(_probe_local, "failure", None) == "spawn" else "probe_timeout"
