@@ -5,7 +5,11 @@ Answers the identity probe (`--help` names Curated Thoughts), the capability
 probe (`wisdom match --help`), `recall … --json` and `wisdom match --json …`
 from the JSON file named by $FAKE_CT_FACTS:
 
-  {"recall": [{"id", "title", "text"}], "match": {"<query>": [{"id", ...}]}}
+  {"recall": [{"id", "title", "text"}], "match": {"<query>": [{"id", ...}]},
+   "brief": {"scope": "repo", "statements": [{"id", "title", "text", ...}], "index": "text"}}
+
+`wisdom brief` exists only when the file has a "brief" key (--help exits 2
+otherwise, as an older `ct` does).
 
 Every invocation's argv is appended to $FAKE_CT_LOG (JSON Lines). Test
 infrastructure only; never shipped behavior.
@@ -29,6 +33,17 @@ def main(argv):
         return 0
     with open(os.environ["FAKE_CT_FACTS"], encoding="utf-8") as handle:
         facts = json.load(handle)
+    if argv[:2] == ["wisdom", "brief"]:
+        brief = facts.get("brief")
+        if brief is None:
+            return 2
+        if argv[2:3] == ["--help"]:
+            print("usage: ct wisdom brief")
+            return 0
+        print(json.dumps({"schema": 1, "scope": brief.get("scope", "repo"),
+                          "statements": brief.get("statements", []),
+                          "index": {"text": brief.get("index", "")}}))
+        return 0
     if argv[:1] == ["recall"]:
         print(json.dumps({"wiki": facts.get("recall", [])}))
         return 0

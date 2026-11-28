@@ -6,7 +6,7 @@ import json
 import os
 import unittest
 
-from _support import (Env, FakeCT, fact, llm, patched, prompt, tool,
+from _support import (prime_brief, Env, FakeCT, fact, llm, patched, prompt, tool,
                       updated_messages, updated_response)
 
 import ct_hook_store
@@ -99,6 +99,7 @@ class FirstMessageExcludesTheBootstrap(Base):
     """Item 3: the first message's match runs before the first model call."""
 
     def test_first_prompt_excludes_bootstrap_recall_and_recalls_once(self):
+        prime_brief(self.e)
         self.h(prompt("s1", "q"))
         match = [c for c in self.fake.calls if c[0] == "match"][0]
         self.assertEqual(sorted(match[3]), ["boot1", "boot2"])

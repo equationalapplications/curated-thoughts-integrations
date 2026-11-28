@@ -28,6 +28,8 @@ import ct_wisdom_da as da
 import ct_wisdom_live
 
 MARKER_RE = re.compile(r"<!-- ct-fact:([A-Za-z0-9._:-]{1,128}) -->")
+# A bootstrap fact line: marker, then the provenance label on the title line.
+LABELLED_RE = re.compile(r"<!-- ct-fact:[A-Za-z0-9._:-]{1,128} --> \(provenance: ")
 UNIVERSE = ["f%02d" % i for i in range(14)]
 PATHS = ["src/a.py", "src/b.py", "README.md", "docs/x.md", "Makefile"]
 COMMANDS = ["pnpm test", "make build", "git status", "pytest tests"]
@@ -111,9 +113,12 @@ class ExactlyOnceTests(unittest.TestCase):
     SESSIONS = 40
 
     def test_randomized_sessions(self):
+        self.labelled = 0  # sessions whose bootstrap block carried a labelled fact
         for seed in range(self.SESSIONS):
             with self.subTest(seed=seed):
                 self.run_session(seed)
+        # Guard: the property is vacuous if no session ever rendered a block.
+        self.assertGreater(self.labelled, 0)
 
     def run_session(self, seed):
         rng = random.Random(seed)
@@ -122,7 +127,13 @@ class ExactlyOnceTests(unittest.TestCase):
             def match(query):
                 return [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
 
-            fake = FakeCT(recall=[fact(x) for x in rng.sample(UNIVERSE, 3)], match=match,
+            boot = rng.sample(UNIVERSE, 3)
+            brief = None
+            if seed % 2:  # odd seeds start from a labelled brief, even ones from the recall
+                brief = ct_wisdom.Brief(
+                    "repo", [("T " + x, "text " + x, x, "user_stated", "rule") for x in boot],
+                    "Covers: things")
+            fake = FakeCT(recall=[fact(x) for x in boot], match=match, brief=brief,
                           honor_exclude=rng.random() < 0.5)
             host = Host(self, e.env, rng)
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
@@ -146,6 +157,8 @@ class ExactlyOnceTests(unittest.TestCase):
                         if rng.random() < 0.8:
                             history.extend(host.batch(sid, rng.randint(1, 4)))
                     final = host.request(sid, history, 99)
+                    if any(LABELLED_RE.search(m.get("content") or "") for m in final):
+                        self.labelled += 1
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
         finally:
