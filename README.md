@@ -28,12 +28,12 @@ Curated Thoughts installed yet, start there.
 
 | Harness | Directory | Status | Version |
 |---------|-----------|--------|---------|
-| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.7.2](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
-| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.6.11](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
-| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.4.11](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
-| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.3.7](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
-| Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.4.4](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
-| [Docker Agent](https://github.com/docker/docker-agent) | [`integrations/docker-agent/`](integrations/docker-agent/) | implemented | [0.1.3](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=docker-agent) |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.7.3](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
+| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.6.12](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
+| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.4.12](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
+| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.3.8](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
+| Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.4.5](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
+| [Docker Agent](https://github.com/docker/docker-agent) | [`integrations/docker-agent/`](integrations/docker-agent/) | implemented | [0.1.4](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=docker-agent) |
 
 Each version links to that integration's releases.
 
@@ -260,12 +260,16 @@ records. Each integration's README gives the exact path.
   and corrections for superseded facts stay empty until CT's Librarian
   applies supersessions. Both are CT-side; the integrations are ready for
   them.
-- **The session-start block has no provenance labels and may include a
-  superseded fact,** because `ct recall` returns neither provenance nor
-  supersession status. Live delivery (`ct wisdom match`) has both. Closing
-  this needs a CT change first.
+- **The session-start block needs CT with `ct wisdom brief` for
+  provenance labels and superseded-fact filtering.** An older CT keeps the
+  `ct recall` fallback, which returns neither.
+- **A CT without `ct wisdom brief`, or a brain with no hubs configured,
+  keeps the seed-phrase `ct recall` at session start.**
+- **OpenClaw's session start gets the company-only brief** (no project
+  folder at session start).
+- DeepSeek: <TBD by Task 11 e2e>
 - **Autonomous-work delivery is on Hermes, DeepSeek Harness, Docker Agent,
-  OpenCode and Claude Code only so far.** On the other hosts,
+  OpenCode, OpenClaw and Claude Code only so far.** On the other hosts,
   an agent working autonomously between messages gets no new facts until
   the next message (see [INTENT.md](INTENT.md) for the end state).
 - **Concept rules reached only via paths need CT activity mode.** From a

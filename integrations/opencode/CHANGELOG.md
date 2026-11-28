@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.12 — 2026-11-28
+
+- Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain.
+- Changed: provenance and kind labels now appear in session-start, live and activity blocks. Provenance outside CT's vocabulary renders `unlabeled`.
+- Security: the sanitizer now strips the `ct-fact:` token and the Hermes frame marker to a joint fixpoint, so a fact can no longer splice a forged ledger id.
+
 ## 0.4.11 — 2026-11-09
 
 - Internal: enforce the 14-day dependency release-age gate (pnpm minimumReleaseAge) in this integration's project config; no behavior change.

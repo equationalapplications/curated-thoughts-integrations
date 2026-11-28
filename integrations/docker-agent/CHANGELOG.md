@@ -5,6 +5,12 @@ All notable changes to this integration. Versions follow SemVer; tags are
 
 ## Unreleased
 
+## 0.1.4 — 2026-11-28
+
+- Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain.
+- Changed: provenance and kind labels now appear in session-start, live and activity blocks. Provenance outside CT's vocabulary renders `unlabeled`.
+- Security: the sanitizer now strips the `ct-fact:` token and the Hermes frame marker to a joint fixpoint, so a fact can no longer splice a forged ledger id.
+
 ## 0.1.3 — 2026-10-17
 
 - Internal: the shared `ct_wisdom_activity.py` no longer carries the Hermes-only

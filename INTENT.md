@@ -77,8 +77,9 @@ where each question goes (rule 13). The pattern should suit a household, a
 - **System One** — CT's small, fast judging models. They live in CT only;
   they are not the escalation ladder's models (rule 13), which this repo
   chooses and runs.
-- **`ct recall`** / **`ct wisdom match`** — CT's read-only commands.
-  Session-start injection uses `recall`. Live delivery uses `wisdom match`,
+- **`ct recall`** / **`ct wisdom match`** / **`ct wisdom brief`** — CT's
+  read-only commands. Session-start injection uses `ct wisdom brief`,
+  falling back to `ct recall` on an older CT. Live delivery uses `wisdom match`,
   which applies CT's relevance cutoff.
 - **Team** — the agents working on one product, with their own memory.
 - **Executive agent** — manages the teams and talks to the CEO; the
@@ -164,8 +165,9 @@ facts are never presented as verified.
 
 ### 6. Keep it small
 
-The session-start block and each live delivery have fixed limits on size and
-count (for Hermes: 2500 chars at start; per turn, at most 2 facts and 1200
+The session-start block has a fixed size limit (for Hermes: 2500 chars), with
+a count limit (3 facts) only on the `ct recall` fallback. Each live delivery
+has fixed limits on size and count (per turn, at most 2 facts and 1200
 chars). The per-turn limits keep each delivery small; there is no
 session-wide cap, so a fact that becomes relevant late in a session still
 arrives. Never raise a limit to make up for weak matching.
@@ -175,10 +177,12 @@ arrives. Never raise a limit to make up for weak matching.
 ### 7. Integrations never write to the brain, and only use CT's commands
 
 Integration code never writes to the brain and never opens its database
-directly. It reads only through `ct recall`, `ct wisdom match`, and CT's
-read-only sidecar tools. It never reads vault files that CT hasn't ingested
+directly. It reads only through `ct recall`, `ct wisdom match`, `ct wisdom brief`,
+and CT's read-only sidecar tools. It never reads vault files that CT hasn't ingested
 yet. Agents running *inside* the harness may still deposit knowledge through
-CT's own deposit tools; that's CT's write path, not ours. A role pack may
+CT's own deposit tools; that's CT's write path, not ours. CT records
+deliveries of `ct wisdom brief` and `ct wisdom match` in its own audit log
+(fact ids only); integrations still never write to the brain. A role pack may
 set CT's settings at install, through CT's own commands. It configures the
 Librarian; it never replaces or bypasses it.
 
