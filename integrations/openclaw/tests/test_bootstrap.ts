@@ -222,6 +222,16 @@ describe('BootstrapMemo from the brief', () => {
     expect(resets).toBe(1);
   });
 
+  it('re-probes when locate() returns a different ct path, with no spawn error in between', async () => {
+    const paths = ['/a/ct', '/b/ct'];
+    const r = router({ probe: probeNo, recall: ok(recallJson([{ id: 'r1', title: 'T', text: 'x' }])) });
+    const memo = new BootstrapMemo({ locate: async () => paths.shift() ?? '/b/ct', spawnFn: r.fn });
+    await memo.ensure('s1');
+    await memo.ensure('s2');
+    const probes = r.calls.filter((c) => c.args.join(' ') === BRIEF_PROBE_ARGS.join(' '));
+    expect(probes.map((c) => c.command)).toEqual(['/a/ct', '/b/ct']);
+  });
+
   it('a brief spawn error resets discovery and the next ensure probes again', async () => {
     const r = router({ brief: spawnErr });
     let resets = 0;

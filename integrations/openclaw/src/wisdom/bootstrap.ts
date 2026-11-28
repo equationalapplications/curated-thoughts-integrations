@@ -155,8 +155,8 @@ export class BootstrapMemo {
   private readonly attempts = new Map<string, number>();
   private readonly inflight = new Map<string, Promise<BootstrapRecord | undefined>>();
   private readonly breaker: Breaker;
-  /** null until probed; a definite false is a property of the ct build (no breaker tick). */
-  private briefCapable: boolean | null = null;
+  /** per resolved ct path (spec 6.1), absent until probed; a definite false is a property of the ct build (no breaker tick). */
+  private readonly briefCapable = new Map<string, boolean>();
 
   constructor(private readonly deps: BootstrapDeps) {
     this.breaker = deps.breaker ?? new Breaker();
@@ -204,7 +204,7 @@ export class BootstrapMemo {
 
   /** Discovery is invalidated, so the next locate() may be another binary: probe it afresh. */
   private spawnFailed(): void {
-    this.briefCapable = null;
+    this.briefCapable.clear();
     this.deps.onSpawnFailure?.();
   }
 
@@ -217,16 +217,18 @@ export class BootstrapMemo {
       return this.fail(key);
     }
     if (path === null) return this.settle(key, EMPTY); // discovery miss: a property of the machine
-    if (this.briefCapable === null) {
+    let capable = this.briefCapable.get(path);
+    if (capable === undefined) {
       const probe = await this.deps.spawnFn({ command: path, args: [...BRIEF_PROBE_ARGS], timeoutMs: BRIEF_PROBE_TIMEOUT_MS });
       if (probe.spawnError) {
         this.spawnFailed();
         return this.fail(key);
       }
       if (probe.timedOut || probe.code === null) return this.fail(key);
-      this.briefCapable = probe.code === 0;
+      capable = probe.code === 0;
+      this.briefCapable.set(path, capable); // keyed by the probed path: a stale probe cannot mark another binary
     }
-    if (this.briefCapable) {
+    if (capable) {
       // cwd stays home (core spawnFn default): OpenClaw has no project folder at session start.
       const b = await this.deps.spawnFn({ command: path, args: [...BRIEF_ARGS], timeoutMs: BRIEF_TIMEOUT_MS });
       if (b.spawnError) {
