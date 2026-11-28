@@ -183,8 +183,9 @@ yet. Agents running *inside* the harness may still deposit knowledge through
 CT's own deposit tools; that's CT's write path, not ours. A role pack may
 set CT's settings at install, through CT's own commands. It configures the
 Librarian; it never replaces or bypasses it.
-It also reads through `ct wisdom brief`. CT records deliveries of `ct wisdom
-brief` and `ct wisdom match` in its own audit log (fact ids only); integrations still never write to the brain.
+Integration code also reads through `ct wisdom brief`. CT records deliveries
+of `ct wisdom brief` and `ct wisdom match` in its own audit log (fact ids
+only); integrations still never write to the brain.
 
 *Why:* CT's Librarian is the single gatekeeper for what becomes a fact.
 Settings are not the brain: a pack installing its choices through CT's own

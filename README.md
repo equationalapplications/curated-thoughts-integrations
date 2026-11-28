@@ -261,17 +261,30 @@ records. Each integration's README gives the exact path.
   applies supersessions. Both are CT-side; the integrations are ready for
   them.
 - **The session-start block needs CT with `ct wisdom brief` for
-  provenance labels and superseded-fact filtering.** An older CT keeps the
-  `ct recall` fallback, which returns neither.
+  provenance labels and superseded-fact filtering.** A CT without
+  `ct wisdom brief`, or a brain that is not configured for it, falls back
+  to `ct recall`. There, provenance and supersession depend on what that
+  CT's `ct recall` returns (curated-thoughts#404 added them); without
+  that, the block shows `unlabeled` facts and does not filter superseded
+  ones.
 - **A CT without `ct wisdom brief`, or a brain with no hubs configured,
   keeps the seed-phrase `ct recall` at session start.**
 - **OpenClaw's session start gets the company-only brief** (no project
   folder at session start).
-- DeepSeek: repo-scoped when the host passes the session folder to the prompt section, otherwise company-only (not yet verified on a live host)
-- **Autonomous-work delivery is on Hermes, DeepSeek Harness, Docker Agent,
-  OpenCode, OpenClaw and Claude Code only so far.** On the other hosts,
-  an agent working autonomously between messages gets no new facts until
-  the next message (see [INTENT.md](INTENT.md) for the end state).
+- **DeepSeek Harness is repo-scoped when the host passes the session
+  folder to the prompt section, and company-only otherwise.** This is not
+  yet verified on a live host.
+- **Autonomous-work delivery runs on all six hosts** (Hermes, DeepSeek
+  Harness, Docker Agent, OpenCode, OpenClaw and Claude Code). See
+  [INTENT.md](INTENT.md) for the end state.
+- **`ct` now runs in the session folder at session start** to read the
+  brief, falling back to your home folder when the folder is missing or a
+  brain path variable (`CURATED_BRAIN_DIR`, `CURATED_BRAIN_DB` or
+  `CURATED_BRAIN_CONFIG`) is set to a relative or empty value.
+- **Long-lived hosts (Hermes, DeepSeek Harness, OpenCode and OpenClaw)
+  remember whether a `ct` path supports `ct wisdom brief`** until the host
+  restarts or discovery resets. After an in-place CT upgrade, restart the
+  host to move from the `ct recall` fallback to the brief.
 - **Concept rules reached only via paths need CT activity mode.** From a
   bare path, CT's gate reaches facts about that file or command, but not a
   concept-level rule the path only implies (for example a migration rule
