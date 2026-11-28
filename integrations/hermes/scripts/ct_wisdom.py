@@ -365,7 +365,7 @@ def render_block(entries, index_text="", whole_only=False):
         return ""
     heading = _sanitize(BLOCK_HEADING)
     parts = []
-    index_line = " ".join(_sanitize(index_text).split()) if index_text else ""
+    index_line = _sanitize(" ".join(index_text.split())) if index_text else ""
     used = len(heading) + 2  # heading + canonical blank-line separator
     if index_line:
         used += len(index_line) + 2  # reserved first; appended only if parts

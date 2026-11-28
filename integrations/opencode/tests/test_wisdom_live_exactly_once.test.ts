@@ -34,7 +34,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ACTIVITY_HEADING } from '@equational-applications/ct-wisdom-core';
+import { ACTIVITY_HEADING, parseBrief } from '@equational-applications/ct-wisdom-core';
 import type { SpawnFn, SpawnOutcome } from '@equational-applications/ct-wisdom-core';
 import { createWisdomHooks, type WisdomHooks } from '../src/wisdom-live/hooks.js';
 import { BOOT_MARKER, LIVE_MARKER } from '../src/wisdom-live/adapter.js';
@@ -131,13 +131,18 @@ function makeSim(seed: number): Sim {
       discover: () => ({ path: '/bin/ct', failure: null }),
       fetchHistory: async (id) => structuredClone(rows[id] ?? []),
       fetchSession: async (id) => (id in parents ? { parentID: parents[id], directory: WORK } : null),
-      // the real session-start renderer, as a brief would feed it
-      renderBootstrap: () =>
-        renderBlock(
-          sample(2).map((id) => ({ id, title: `t ${id}`, text: `body ${id}`, source_type: 'user_confirmed', kind: 'rule' })),
-          'Areas: a, b',
-          true,
-        ),
+      // brief-sourced facts: a `ct wisdom brief --json` payload through the real parser and renderer
+      renderBootstrap: () => {
+        const brief = parseBrief(
+          JSON.stringify({
+            schema: 1,
+            scope: 'repo',
+            statements: sample(2).map((id) => ({ id, title: `t ${id}`, text: `body ${id}`, source_type: 'user_confirmed', kind: 'rule' })),
+            index: { text: 'Areas: a, b' },
+          }),
+        );
+        return renderBlock(brief!.entries, brief!.index, true);
+      },
     }).hooks;
   let hooks = fresh();
 

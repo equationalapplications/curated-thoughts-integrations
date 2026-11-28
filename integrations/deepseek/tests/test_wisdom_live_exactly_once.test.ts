@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { onToolResult, onUserTurn, Breaker, marker } from '@equational-applications/ct-wisdom-core';
+import { onToolResult, onUserTurn, Breaker, marker, parseBrief } from '@equational-applications/ct-wisdom-core';
 import type {
   Ledger,
   SpawnFn,
@@ -460,12 +460,17 @@ describe('exactly-once across randomized sessions (DSH binding)', () => {
       // the ledger — exactly what bootstrapMemo encodes.
       const bootIds = sample(rand, UNIVERSE, Math.floor(rand() * 4));
       if (bootIds.length > 0) {
-        // the real session-start renderer: labelled brief statements
-        const block = renderBootstrapBlock(
-          bootIds.map((f) => ({ id: f, title: 'T' + f, text: 'body ' + f, source_type: 'user_confirmed', kind: 'rule' })),
-          'Areas: a, b',
-          true,
+        // brief-sourced facts: a `ct wisdom brief --json` payload through the real parser and renderer
+        const brief = parseBrief(
+          JSON.stringify({
+            schema: 1,
+            scope: 'repo',
+            statements: bootIds.map((f) => ({ id: f, title: 'T' + f, text: 'body ' + f, source_type: 'user_confirmed', kind: 'rule' })),
+            index: { text: 'Areas: a, b' },
+          }),
         );
+        expect(brief).not.toBeNull();
+        const block = renderBootstrapBlock(brief!.entries, brief!.index, true);
         sim.adapter.bootstrapMemo[sim.id] = { block, ids: bootIds };
         if (block !== '') bootstraps++;
         briefFacts += block.split('(kind: rule)').length - 1;

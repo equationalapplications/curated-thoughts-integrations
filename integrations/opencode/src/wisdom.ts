@@ -75,7 +75,7 @@ export function renderBlock(entries: WikiEntry[], indexText = '', wholeOnly = fa
   if (!entries.length) return '';
   const heading = sanitize(BLOCK_HEADING);
   const parts: string[] = [];
-  const indexLine = indexText ? sanitize(indexText).split(/\s+/).filter(Boolean).join(' ') : '';
+  const indexLine = indexText ? sanitize(indexText.split(/\s+/).filter(Boolean).join(' ')) : '';
   let used = heading.length + 2;
   if (indexLine) used += indexLine.length + 2; // reserved first; appended only if parts
   for (const { title, text, id, source_type, kind } of entries) {

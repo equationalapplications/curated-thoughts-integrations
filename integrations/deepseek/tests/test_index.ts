@@ -381,6 +381,17 @@ describe('wisdom section', () => {
     expect(out).toBe('');
   });
 
+  it('passes the session header cwd to renderWisdom (null when absent or ctx is null)', () => {
+    apply(m.ctx as unknown as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1]);
+    const cwdOf = (i: number) => (vi.mocked(renderWisdom).mock.calls[i]![1] as { cwd?: string | null }).cwd;
+    m.sectionRegistrations[0].text({ agent: { id: 'c1', session: { header: { cwd: '/work/repo' } } } });
+    expect(cwdOf(0)).toBe('/work/repo');
+    m.sectionRegistrations[0].text({ agent: { id: 'c2' } });
+    expect(cwdOf(1)).toBeNull();
+    m.sectionRegistrations[0].text(null);
+    expect(cwdOf(2)).toBeNull();
+  });
+
   it('ambient CURATED_BRAIN_DIR wins over the row default and is passed through un-expanded (absolute)', () => {
     process.env.CURATED_BRAIN_DIR = '/data/brain';
     apply(m.ctx as unknown as Parameters<typeof apply>[0], { brainDir: '~/.brain' } as Parameters<typeof apply>[1]);
