@@ -5,6 +5,14 @@ CT build: `feat/wisdom-brief` at `8f3aebb40c2b03e26f459df12a4943bb5a142195` (CT 
 All runs used a scratch brain (`CURATED_BRAIN_DIR=<tmp>/brain`, `CURATED_EMBED_STUB=constant8`),
 a temp HOME, a temp `CLAUDE_PLUGIN_DATA` and a temp checkout (`<tmp>/checkout`). The live brain was never touched.
 
+Run date: 2026-11-28. CTI commit the suites and e2e ran at: `57afa1a` (branch `feat/session-brief`; the e2e doc itself was added after
+the suites ran at `b08ca9c`, with no source changes in between). CT #404 (`ct recall` supersession/provenance/kind): MERGED 2026-11-28.
+CT #405 (`ct wisdom brief`): still open, hence the `feat/wisdom-brief` build.
+
+Skipped tests (read from their skip conditions): core 3 are the Windows-only `nodeSpawnFn abort` process-tree tests in `tests/spawn.test.ts`;
+OpenCode 7 are `tests/test_archive.ts` release-archive tests, skipped when the archive is not built (`requireArchive`: no python3 with PyYAML, or the
+tarball build was unavailable on this runner). Both are environmental, not failures.
+
 ## Step 1: suites (all PASS)
 
 | Suite | Result |
@@ -75,3 +83,45 @@ Open item for the PR body.
 
 - Docker Agent host contract (`tests/host/test_host_contract.py`, local docker-agent v1.157.2; CI pins v1.150.0): 6 tests OK, including `test_brief_starts_the_session_with_labels_and_the_index`.
 - OpenCode host contract: not run locally (needs `bun` and `opencode`, not installed); CI covers it.
+
+## Fix round 1 results
+
+Seed for these runs added an org-hub superseded fact `f-oldorg` (superseded by `f-neworg`, a user_confirmed rule), and an area fact `f-auth`.
+
+### Claude Code verbose log (replaces the earlier vacuous check)
+
+The earlier `skip`/`provenance` entry came from a payload without `prompt_id`, which fails `is_genuine_user_turn`; it is built from constants and
+proves nothing. Re-run with `CT_WISDOM_VERBOSE=1`, fresh scratch setup:
+
+| Assertion | Result |
+|---|---|
+| (a) after `SessionStart` alone, `ct-wisdom-verbose.jsonl` does not exist | PASS |
+| (b) after a genuine `UserPromptSubmit` (`hook_event_name`, `session_id`, `prompt_id`, plain `prompt`), the log exists and its entry is `event: skip`, `reason: no_match`, with `query: "how often do auth tokens rotate"`, `gate`, `matched: []`, `ledger_size: 6` | PASS |
+| the log contains no `<tmp>/checkout` path or the word `checkout`; the store and HOME hold no checkout path | PASS |
+
+Limit: with the stub embedder the fixture facts did not match the prompt, so the entry records `matched: []` rather than a `block`.
+It does carry the user query and match fields that could leak a path, and none did. The earlier "Step 4" table row and the
+"Step 4 re-run" section above are superseded by this one.
+
+### OpenClaw e2e through the shipped harness
+
+Command: `CURATED_BRAIN_DIR=<tmp>/brain CURATED_EMBED_STUB=constant8 bash <tmp>/run_real.sh <tmp>/work`, run from
+`integrations/openclaw/tests/e2e`. `run_real.sh` is `tests/e2e/run.sh` with exactly two lines changed: `HERE` pinned to the real e2e directory, and
+the `cp stub-ct.cjs` line replaced by a copy of a 4-line wrapper that logs argv to `ct-calls.jsonl`, pins the scratch `CURATED_BRAIN_DIR` /
+`CURATED_EMBED_STUB`, and execs the real `ct` (feat/wisdom-brief build). It installed the pinned openclaw, used the live ZAI model through the recording
+proxy (scratch facts only; the key is passed by name and was not found in `wire.jsonl` or the run output).
+
+Harness verdict: `wire_verdict.py` exits 2 ("expected exactly 2 model requests, found 6"): the real model made tool calls, so each turn issued several
+requests. Its live-block checks assume the stub, so only the bootstrap part is judged here, from `wire.jsonl` directly (6 POST `/v1/messages`).
+
+| Assertion | Result |
+|---|---|
+| ct argv: `wisdom brief --help`, `wisdom brief --json` (no path, no `--repo-path`) | PASS |
+| every request's system prompt carries the company-only block | PASS (6/6) |
+| system prompt byte-identical across all requests, both turns (one sha256) | PASS |
+| labels: `**New org policy** <!-- ct-fact:f-neworg --> (provenance: user_confirmed) (kind: rule)` and `**Org fact** ... (provenance: user_stated)`, plus the index line | PASS |
+| superseded org fact `f-oldorg` / "Old org policy" absent, successor `f-neworg` present | PASS |
+| repo-hub facts (`Never force push`, `f-old`) absent | PASS |
+
+The earlier in-process OpenClaw run (and its `f-old` assertion, which was vacuous for a company-only brief) is superseded by this section.
+Not judged: the harness's live-block / exactly-once checks (stub-specific).
