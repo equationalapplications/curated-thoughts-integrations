@@ -18,6 +18,7 @@ import {
   hasBriefCapability,
   runBrief,
   WisdomMemo,
+  invalidateAcceptedPath,
   _resetWisdomStateForTests,
   type ProbeVerdict,
   type RecallDeps,
@@ -1169,6 +1170,35 @@ describe('renderWisdom (brief)', () => {
       renderWisdom({ agent: { id: `m${i}` } }, deps(host, { cwd }));
       expect((host.callsOf('wisdom', '--json')[0]![2] as { cwd: string }).cwd).toBe(homedir());
     }
+  });
+
+  it('a relative or empty brain-path variable in deps.env sends the brief cwd home', () => {
+    const cwd = mkTmp();
+    for (const [i, env] of [
+      { CURATED_BRAIN_DIR: 'rel/brain' },
+      { CURATED_BRAIN_DB: '' },
+      { CURATED_BRAIN_CONFIG: '' },
+    ].entries()) {
+      const host = briefHost({});
+      renderWisdom({ agent: { id: `e${i}` } }, deps(host, { cwd, env: env as NodeJS.ProcessEnv }));
+      expect((host.callsOf('wisdom', '--json')[0]![2] as { cwd: string }).cwd).toBe(homedir());
+    }
+  });
+
+  it('a discovery reset clears the brief-capability memo: the next render probes again', () => {
+    const host = briefHost({});
+    renderWisdom({ agent: { id: 'p1' } }, deps(host));
+    renderWisdom({ agent: { id: 'p2' } }, deps(host));
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(1);
+    invalidateAcceptedPath();
+    renderWisdom({ agent: { id: 'p3' } }, deps(host));
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(2);
+  });
+
+  it('an index that sanitizes to blank is dropped, not appended as whitespace', () => {
+    const block = renderBlock([{ title: 'T', text: 'x', id: 'f1' }], 'ct-fact: ct-fact:', true);
+    expect(block).toBe(block.trimEnd());
+    expect(block).toBe(renderBlock([{ title: 'T', text: 'x', id: 'f1' }], '', true));
   });
 
   it('empty statements -> "" memoized, no recall spawn', () => {

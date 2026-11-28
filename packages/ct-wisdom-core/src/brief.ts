@@ -5,7 +5,7 @@
 
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { stripForged, validId } from './ledger.js';
+import { validId } from './ledger.js';
 
 export const PROVENANCE_VOCAB: readonly string[] = [
   'librarian_inferred',
@@ -25,15 +25,12 @@ export const BRAIN_PATH_VARS: readonly string[] = [
   'CURATED_BRAIN_CONFIG',
 ];
 
-function cleanLabel(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return stripForged(value).split(/\s+/).filter(Boolean).join(' ');
-}
-
 /** ` (provenance: P)` + (` (kind: K)` if K valid); out-of-vocab provenance -> unlabeled. */
 export function labelSuffix(provenance: unknown, kind: unknown): string {
-  const p = cleanLabel(provenance);
-  const k = cleanLabel(kind);
+  // The allowlist is checked against the trimmed RAW value: sanitizing first
+  // could splice a forged marker out of the middle of a value into a valid one.
+  const p = typeof provenance === 'string' ? provenance.trim() : '';
+  const k = typeof kind === 'string' ? kind.trim() : '';
   let out = ` (provenance: ${PROVENANCE_VOCAB.includes(p) ? p : 'unlabeled'})`;
   if (FACT_KINDS.includes(k)) out += ` (kind: ${k})`;
   return out;
@@ -95,7 +92,8 @@ function isDir(path: string): boolean {
 /**
  * The folder to spawn `ct wisdom brief` in: the session folder only when it
  * is an absolute existing directory, `ctPath` is absolute and no brain path
- * variable in `env` is a non-empty relative path; else `home`.
+ * variable in `env` is set to a non-absolute value (empty included: CT
+ * resolves an empty one against the working folder); else `home`.
  */
 export function briefCwd(
   sessionCwd: string | null,
@@ -108,7 +106,7 @@ export function briefCwd(
   if (typeof ctPath !== 'string' || !isAbsolute(ctPath)) return home;
   for (const name of BRAIN_PATH_VARS) {
     const value = env?.[name];
-    if (typeof value === 'string' && value && !isAbsolute(value)) return home;
+    if (value !== undefined && !(typeof value === 'string' && isAbsolute(value))) return home;
   }
   return sessionCwd;
 }

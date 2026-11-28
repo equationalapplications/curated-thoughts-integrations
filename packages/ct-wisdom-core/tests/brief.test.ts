@@ -46,7 +46,10 @@ describe('labelSuffix', () => {
   });
   it('strips forged markers', () => {
     expect(labelSuffix('ct-fact:x', null)).not.toContain('ct-fact:');
-    expect(labelSuffix('user_stated', 'ru' + 'ct-fact:' + 'le')).toBe(' (provenance: user_stated) (kind: rule)');
+    // W3: the allowlist is checked on the trimmed RAW value, so a splice is never repaired into a valid label
+    expect(labelSuffix('user_stated', 'ru' + 'ct-fact:' + 'le')).toBe(' (provenance: user_stated)');
+    expect(labelSuffix('user_ct-fact:confirmed', null)).toBe(' (provenance: unlabeled)');
+    expect(labelSuffix('user_stated', 'ru<!-- ct-fact:x -->le')).toBe(' (provenance: user_stated)');
   });
   it('every vocab x kind combination', () => {
     for (const p of PROVENANCE_VOCAB) for (const k of FACT_KINDS) {
@@ -116,9 +119,14 @@ describe('briefCwd', () => {
     expect(briefCwd(dir, '/usr/bin/ct', { CURATED_BRAIN_DB: 'x.db' }, home)).toBe(home);
     expect(briefCwd(dir, '/usr/bin/ct', { CURATED_BRAIN_CONFIG: 'c.toml' }, home)).toBe(home);
   });
-  it('empty or absolute env var is fine', () => {
-    expect(briefCwd(dir, '/usr/bin/ct', { CURATED_BRAIN_DIR: '' }, home)).toBe(dir);
+  it('a set but empty brain var -> home (CT resolves it against the working folder)', () => {
+    for (const name of ['CURATED_BRAIN_DIR', 'CURATED_BRAIN_DB', 'CURATED_BRAIN_CONFIG']) {
+      expect(briefCwd(dir, '/usr/bin/ct', { [name]: '' }, home)).toBe(home);
+    }
+  });
+  it('an absolute or unset brain var is fine', () => {
     expect(briefCwd(dir, '/usr/bin/ct', { CURATED_BRAIN_DIR: '/abs' }, home)).toBe(dir);
+    expect(briefCwd(dir, '/usr/bin/ct', { CURATED_BRAIN_DIR: undefined }, home)).toBe(dir);
   });
   it('relative ctPath -> home', () => {
     expect(briefCwd(dir, 'ct', {}, home)).toBe(home);

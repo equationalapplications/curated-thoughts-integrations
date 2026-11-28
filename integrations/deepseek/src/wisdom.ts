@@ -78,7 +78,8 @@ export function renderBlock(entries: WikiEntry[], indexText = '', wholeOnly = fa
   if (!entries.length) return '';
   const heading = sanitize(BLOCK_HEADING);
   const parts: string[] = [];
-  const indexLine = indexText ? sanitize(indexText.split(/\s+/).filter(Boolean).join(' ')) : '';
+  let indexLine = indexText ? sanitize(indexText.split(/\s+/).filter(Boolean).join(' ')) : '';
+  if (!indexLine.trim()) indexLine = ''; // whitespace left by stripped markers; keep any heading indent
   let used = heading.length + 2;
   if (indexLine) used += indexLine.length + 2; // reserved first; appended only if parts
   for (const { title, text, id, source_type, kind } of entries) {
@@ -264,6 +265,7 @@ export function discoverCt(
  */
 export function invalidateAcceptedPath(): void {
   acceptedCtPath = null;
+  briefCapability.clear(); // a reset path is re-probed: an in-place CT upgrade is noticed
 }
 
 // ── Task 4: retry budget + circuit breaker ─────────────────────────────────
@@ -428,10 +430,17 @@ export type RecallDeps = {
 // the spec's "then memoize ''" lands in that same render, not one late):
 //   discovery_miss -> ('', true) + recordSuccess   probe_timeout -> ('', false)
 //   timeout/exit/spawn -> ('', false)   parse_error/zero_hits -> (''/block, true) + recordSuccess
+//   brief-capability probe: timeout/signal-kill -> probe_timeout ('', false); spawn -> spawn
+//   brief run: timeout/exit/spawn -> same classes ('', false); parse error -> parse_error
+//   (a vanished session folder is classed 'exit', so it never resets discovery)
 //   recordFailure returned true (budget just spent) -> ('', true) — memoize '' now
 //   'cooldown'/'spent'/'breaker_open' verdict -> ('', false) — no spawn, no memo write
 //   ok -> (renderBlock(entries), true) + recordSuccess
-// spawn calls invalidateAcceptedPath() (acceptedCtPath = null ONLY —
+// Deliberate asymmetry (CR4/M5): a brief timeout/exit keeps the accepted `ct` path
+// (the binary answered the probe, so the fault is the brief run), while a recall
+// timeout/exit of the same class invalidates it (recall is the last resort, so
+// re-discovery is worth the walk). A probe or brief spawn failure invalidates too.
+// spawn calls invalidateAcceptedPath() (acceptedCtPath + the brief-capability memo —
 // Opus cycle-7 M1: NEVER resetDiscoveryCachesForTests, which also resets the
 // governor and would dissolve the breaker/budget, un-bounding the stall).
 // recordSuccess is called on every non-budgeted, non-breaker outcome (closes a

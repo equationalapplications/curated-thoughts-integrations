@@ -523,6 +523,12 @@ class TestLabels(unittest.TestCase, SubprocessPatchMixin):
         self.assertEqual(ct_wisdom.label_suffix("user_stated\n", "rule\n"),
                          " (provenance: user_stated) (kind: rule)")
 
+    def test_spliced_label_is_unlabeled_not_repaired(self):
+        self.assertEqual(ct_wisdom.label_suffix("user_ct-fact:confirmed", None),
+                         " (provenance: unlabeled)")
+        self.assertEqual(ct_wisdom.label_suffix("user_stated", "ru<!-- ct-fact:x -->le"),
+                         " (provenance: user_stated)")
+
     def test_forged_marker_in_label_is_stripped(self):
         self.assertNotIn("ct-fact:", ct_wisdom.label_suffix("ct-fact:x", None))
 
@@ -530,6 +536,13 @@ class TestLabels(unittest.TestCase, SubprocessPatchMixin):
 class TestRenderBlock(unittest.TestCase):
     def test_empty_entries_render_empty(self):
         self.assertEqual(ct_wisdom.render_block([]), "")
+        self.assertEqual(ct_wisdom.render_block(None), "")
+
+    def test_index_that_sanitizes_to_blank_is_dropped(self):
+        block = ct_wisdom.render_block([("T", "x", "f1")], "ct-fact: ct-fact:", True)
+        self.assertEqual(block, block.rstrip())
+        self.assertNotIn("\n\n ", block)
+        self.assertEqual(block, ct_wisdom.render_block([("T", "x", "f1")], "", True))
 
     def test_index_line_is_sanitized_after_the_collapse(self):
         # collapsing whitespace AFTER sanitizing would re-form a removed marker
@@ -541,7 +554,6 @@ class TestRenderBlock(unittest.TestCase):
             self.assertNotIn("<!-- hermes-plugin-section", block)
             for line in block.split("\n"):
                 self.assertFalse(line.startswith("## Plugin Context: "), line)
-        self.assertEqual(ct_wisdom.render_block(None), "")
 
     def test_entry_shape_bold_title_then_text(self):
         out = ct_wisdom.render_block([("Title", "Body text")])
@@ -1446,6 +1458,15 @@ class TestBrief(unittest.TestCase):
         self.assertIs(ct_wisdom.has_brief_capability(ct2), False)
         self.assertEqual(len(self._calls()), n)
 
+    def test_discovery_reset_clears_the_brief_capability_memo(self):
+        ct = self._ct(probe="exit 0")
+        self.assertIs(ct_wisdom.has_brief_capability(ct), True)
+        self.assertIs(ct_wisdom.has_brief_capability(ct), True)
+        self.assertEqual(self._argvs().count("wisdom brief --help"), 1)
+        ct_wisdom.reset_discovery_cache()
+        self.assertIs(ct_wisdom.has_brief_capability(ct), True)
+        self.assertEqual(self._argvs().count("wisdom brief --help"), 2)
+
     def test_probe_timeout_and_kill_not_memoized(self):
         orig = ct_wisdom.PROBE_TIMEOUT
         ct_wisdom.PROBE_TIMEOUT = 0.3
@@ -1480,6 +1501,13 @@ class TestBrief(unittest.TestCase):
         ct_wisdom.fetch_bootstrap(ct, self.proj, env={"CURATED_BRAIN_DB": "/abs/x.db"},
                                   brief_capable=True)
         self.assertEqual(self._calls()[-1][0], real(self.proj))
+
+        # a brain variable that is set but empty is as unsafe as a relative one
+        for name in ("CURATED_BRAIN_DIR", "CURATED_BRAIN_DB", "CURATED_BRAIN_CONFIG"):
+            ct_wisdom.fetch_bootstrap(ct, self.proj, env={name: ""}, brief_capable=True)
+            self.assertEqual(self._calls()[-1][0], home, name)
+        self.assertEqual(ct_wisdom.brief_cwd(self.proj, ct, {"CURATED_BRAIN_DIR": ""}),
+                         os.path.expanduser("~"))
 
         # relative ct_path -> home (unit check; no spawn needed)
         self.assertEqual(ct_wisdom.brief_cwd(self.proj, "ct", {}), os.path.expanduser("~"))

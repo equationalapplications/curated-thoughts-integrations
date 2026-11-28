@@ -28,7 +28,7 @@ Design invariants (single source of truth for failure classes):
   lock, setdefault first-writer-wins, LRU bound N=256, empty session_id -> ""
   with no memo write.
 
-Read-only brain access: `ct recall` subprocess only. No SQLite, no ~/.brain
+Read-only brain access: `ct wisdom brief` / `ct recall` subprocesses only. No SQLite, no ~/.brain
 writes, no sidecar contact. Stdlib only; every entry point is non-raising.
 """
 
@@ -78,10 +78,10 @@ FACT_KINDS = ("rule", "decision", "lesson", "trap")
 
 def label_suffix(provenance, kind):
     """` (provenance: P)` + (` (kind: K)` if K valid); out-of-vocab -> unlabeled."""
-    def clean(v):
-        return " ".join(_sanitize(v).split()) if isinstance(v, str) else ""
-    p = clean(provenance)
-    k = clean(kind)
+    # The allowlist is checked against the trimmed RAW value: sanitizing first
+    # could splice a forged marker out of the middle of a value into a valid one.
+    p = provenance.strip() if isinstance(provenance, str) else ""
+    k = kind.strip() if isinstance(kind, str) else ""
     out = " (provenance: %s)" % (p if p in PROVENANCE_VOCAB else "unlabeled")
     if k in FACT_KINDS:
         out += " (kind: %s)" % k
@@ -172,6 +172,7 @@ def reset_discovery_cache():
     global _accepted_ct_path
     with _discovery_lock:
         _accepted_ct_path = None
+    reset_brief_capability_cache()  # a reset path must be re-probed too
 
 
 def discover_ct(env=None):
@@ -367,6 +368,8 @@ def render_block(entries, index_text="", whole_only=False):
     heading = _sanitize(BLOCK_HEADING)
     parts = []
     index_line = _sanitize(" ".join(index_text.split())) if index_text else ""
+    if not index_line.strip():  # whitespace left by stripped markers; keep any heading indent
+        index_line = ""
     used = len(heading) + 2  # heading + canonical blank-line separator
     if index_line:
         used += len(index_line) + 2  # reserved first; appended only if parts
@@ -473,7 +476,8 @@ def has_brief_capability(ct_path):
 def brief_cwd(session_cwd, ct_path, env):
     """The folder to spawn `ct wisdom brief` in: the session folder only when
     it is an absolute existing directory, `ct_path` is absolute and no brain
-    path variable in `env` is a non-empty relative path; else home."""
+    path variable in `env` is set to a non-absolute value (empty included:
+    CT resolves an empty one against the working folder); else home."""
     home = os.path.expanduser("~")
     if not isinstance(session_cwd, str) or not session_cwd:
         return home
@@ -483,7 +487,7 @@ def brief_cwd(session_cwd, ct_path, env):
         return home
     for name in BRAIN_PATH_VARS:
         value = (env or {}).get(name)
-        if isinstance(value, str) and value and not os.path.isabs(value):
+        if value is not None and not (isinstance(value, str) and os.path.isabs(value)):
             return home
     return session_cwd
 
@@ -706,9 +710,14 @@ def _render_wisdom(session_info):
 
     Failure-class mapping (every class logged at DEBUG, never INFO):
       discovery miss  -> "" memoized
-      probe_timeout   -> "" NOT memoized
-      recall timeout / exit -> "" NOT memoized
+      probe_timeout   -> "" NOT memoized (identity probe or brief-capability probe)
+      not_started     -> "" NOT memoized (no step fit its budget)
+      brief or recall timeout / exit -> "" NOT memoized (the accepted `ct`
+                         path is kept, in the brief case too)
       spawn           -> "" NOT memoized + discovery cache invalidated
+                         (also clears the brief-capability memo); a probe or
+                         brief spawn failure counts, a vanished session
+                         folder is classed "exit" instead
       parse error / zero hits -> "" / block, memoized
       success         -> block, memoized
     """
