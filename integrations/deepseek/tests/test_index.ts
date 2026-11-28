@@ -226,7 +226,7 @@ describe('apply', () => {
   });
 
   it('step >= 2: appends the activity block as an identified user message with its own source kind', async () => {
-    const block = '## Curated Thoughts — relevant to this step\n_for: run pnpm test_\n\n<!-- ct-fact:f1 --> **T** (provenance: stated)\nbody';
+    const block = '## Curated Thoughts — relevant to this step\n_for: run pnpm test_\n\n<!-- ct-fact:f1 --> **T** (provenance: user_stated)\nbody';
     const deliver = vi.spyOn(DshActivity.prototype, 'deliver').mockResolvedValue(block);
     vi.mocked(runUserTurn).mockClear();
     apply(m.ctx as unknown as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1]);

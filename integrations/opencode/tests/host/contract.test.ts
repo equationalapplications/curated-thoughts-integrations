@@ -936,7 +936,7 @@ describe('OpenCode host contract', () => {
       chmodSync(join(stubBin, 'ct'), 0o755);
       const ctLog = join(sb.root, 'ct.jsonl');
       const vlog = join(sb.root, 'verbose.jsonl');
-      const fact = (id: string) => ({ id, title: `Fact ${id}`, text: `The body of ${id}.`, provenance: 'stated' });
+      const fact = (id: string) => ({ id, title: `Fact ${id}`, text: `The body of ${id}.`, provenance: 'user_stated' });
       const extraEnv = {
         PATH: `${stubBin}${delimiter}${process.env.PATH ?? ''}`,
         CURATED_BRAIN_DIR: join(sb.root, 'brain'),
@@ -981,7 +981,7 @@ describe('OpenCode host contract', () => {
       const HEAD = '## Curated Thoughts — relevant to this step';
       // (1) the read's result carries one block, marker first.
       expect(countOccurrences(toolTexts[0]!, HEAD)).toBe(1);
-      expect(toolTexts[0]).toContain(`${HEAD}\n_for: read src/index.ts_\n\n<!-- ct-fact:hc-act-1 --> **Fact hc-act-1** (provenance: stated)`);
+      expect(toolTexts[0]).toContain(`${HEAD}\n_for: read src/index.ts_\n\n<!-- ct-fact:hc-act-1 --> **Fact hc-act-1** (provenance: user_stated)`);
       // (2) the first `ls` delivers the next fact; the second `ls` (same key) nothing.
       expect(toolTexts[1]).toContain('<!-- ct-fact:hc-act-2 -->');
       expect(countOccurrences(toolTexts[2]!, HEAD)).toBe(0);

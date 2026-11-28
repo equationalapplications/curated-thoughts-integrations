@@ -48,7 +48,7 @@ def tearDownModule():
 
 def fact(fid, title=None, text=None, supersedes=None):
     return {"id": fid, "title": title or ("Title " + fid), "text": text or ("Text of " + fid),
-            "provenance": "stated", "supersedes": list(supersedes or []), "score": 0.8}
+            "provenance": "user_stated", "supersedes": list(supersedes or []), "score": 0.8}
 
 
 _N = [0]
