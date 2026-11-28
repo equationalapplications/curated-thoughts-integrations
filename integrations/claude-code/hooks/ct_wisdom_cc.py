@@ -371,7 +371,7 @@ def render_bootstrap(view, cwd, ddir=None):
                     drop_ct_cache(wdir)
                 continue
             break
-        if result.brief is not None and wdir:
+        if wdir and brief_capable is None and result.brief is not None:  # learned in this call
             write_ct_cache(wdir, view, path, brief=result.brief)
         if result.failure is not None or not result.entries:
             return ""
@@ -756,6 +756,7 @@ def write_ct_cache(wdir, view, path, capable=None, brief=None):
     record = {"path": path, "sig": sig, "at": now, "view": discovery_key(view)}
     old = _read_ct_record(wdir, view, now)
     if old is not None and old["path"] == path and old["sig"] == sig:
+        record["at"] = old["at"]  # a merge never extends the other field's life
         for key in ("capable", "brief"):
             if isinstance(old.get(key), bool):
                 record[key] = old[key]

@@ -595,6 +595,20 @@ class BriefSessionStartTests(AdapterTestCase):
         self.assertEqual(self.start(), "")
         self.assertEqual(len(self.brief_calls), 2)
 
+    def test_cached_brief_session_start_leaves_cache_age(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=False, brief=True)
+        cpath = os.path.join(self.wdir, "ct.json")
+        with open(cpath, encoding="utf-8") as handle:
+            data = json.load(handle)
+        data["at"] -= 86000
+        with open(cpath, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        self.set_brief(["a"])
+        self.start()
+        with open(cpath, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["at"], data["at"])
+
+    @unittest.skipIf(os.name == "nt", "executes a #!/bin/sh fake ct")
     def test_brief_stderr_and_cwd_not_in_verbose_or_store(self):
         proj = os.path.join(self.data, "secret-session-folder")
         os.mkdir(proj)
