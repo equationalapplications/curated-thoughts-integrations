@@ -1,7 +1,7 @@
 # Activity targets: `--path=` / `--command=` / `--pattern=`, and `--path=` run in the project root (CTI PR B)
 
 **Date:** 2026-11-28
-**Status:** Approved by the owner 2026-11-28. Rev 3 folds the Fable 5.2 design review (REQUEST CHANGES: 3 MAJOR, 7 MINOR, 7 NIT; no owner ruling reopened). Rev 2 folded the owner's checks into 6.2 and 6.5 and confirmed the section 10 calls. Next: a scoped Fable delta re-review of rev 3, then the plan.
+**Status:** Approved by the owner 2026-11-28. Rev 4 folds the Fable 5.2 delta re-review of rev 3 (APPROVE WITH NITS: 3 new MINOR, 8 NIT; no owner ruling reopened). Rev 3 folded the Fable 5.2 design review (REQUEST CHANGES: 3 MAJOR, 7 MINOR, 7 NIT). Rev 2 folded the owner's checks into 6.2 and 6.5 and confirmed the section 10 calls. Spec rides in the implementation PR, as PR A's did (owner, 2026-11-28). Next: the plan.
 **Depends on:** CT `ct wisdom match` activity-target flags (CT v3.8.0+, scoped `--path=` from v3.14.0, delivery-log `target` kind from v3.21.0). Tested against a `ct` built from CT `main` (v3.21.0, `c0959527`).
 **Follows:** CTI PR A (#102, `b9c944f`), whose spec lists this work as its non-goals (`docs/superpowers/specs/2026-11-27-session-brief-labels-design.md` sections 3 and 7 [V]).
 
@@ -82,24 +82,30 @@ PR B reads the same stdout. A ct is **target-capable** when the probe exits 0 **
 |---|---|---|
 | Python, in process | `_capability[path] = bool` [V] | `_capability[path]` stays a bool. Hermes's `_ct_warm` reads `_capability.get(path) is True`, and many tests seed it as a bool (`ct_wisdom_activity_delivery.py:226-235` [R]). The target answer goes in a **parallel** `_targets[path]` dict under the same lock, filled from the same probe and cleared by `reset_capability_cache()`. A new `has_target_flags(ct_path)` reads it. Timeout or spawn failure: neither dict is memoized, as today. |
 | Claude Code and Docker Agent `ct.json` | `capable`, `brief`; bound to `path`, `sig` and `view`; merged by `write_ct_cache` (`ct_wisdom_da.py:368-392` [V]). Only the brief write passes a pre-probe `sig`; the match-probe write in `find_ct` does not (`ct_wisdom_cc.py:835-837`, `ct_wisdom_da.py:418-420` [V]). | A third field, `targets`, follows the same merge, miss-drop and `sig` rules. PR B adds a pre-probe `sig` to the **match-probe** write as well, so `capable` and `targets` are both stored only under the binary that answered (the `c0a6ff8` rule, extended). A record without `targets` is accepted; see "Targets unknown, capable cached" below. |
-| TS adapters | DeepSeek: `probedPath` / `capabilityAbsent`, re-probes after a failed match (`deepseek adapter.ts:349-360` [V]). OpenCode: `probedPath`, reset only on a spawn-class outcome; returns `coreWisdomMatch` directly (`opencode adapter.ts:643-676` [V]). OpenClaw: a `capable` latch, cleared only by `resetDiscoveryAndProbeCaches` (`openclaw wisdom/adapter.ts:377-405`, `:452-455` [V]). | The probe that decides capability also records `targetFlags` for that `ct` path. Each adapter clears it wherever it clears its probe answer today. |
+| TS adapters | DeepSeek: `probedPath` / `capabilityAbsent`, re-probes after a failed match (call at `deepseek adapter.ts:353`, re-probe line `:362` with its `!signal?.aborted` guard [V]). OpenCode: `probedPath`, reset only on a spawn-class outcome; returns `coreWisdomMatch` directly (`opencode adapter.ts:643-676` [V]). OpenClaw: a `capable` latch, cleared only by `resetDiscoveryAndProbeCaches` (`openclaw wisdom/adapter.ts:377-405`, `:452-455` [V]). | The probe that decides capability also records `targetFlags` for that `ct` path. Each adapter clears it wherever it clears its probe answer today. |
 
 When `targets` is false or unknown, activity calls use today's positional argv, and nothing else changes.
 
-**In-place downgrade: one rule for the four long-lived hosts** (Fable M1). If `ct` is replaced at the same path by a build before 3.8, a stale "targets = yes" turns every activity call into exit 1. Each one charges the shared breaker, which then pauses user-turn delivery that CT fully supports, again in every pause window until restart (anti-goal 3). Rule: after a `timeout_or_exit`-class failure of a call that **carried a target flag**, forget the probe answer for that `ct` path so the next call re-probes. The failing call itself is still charged once, as DeepSeek does today. Per host:
+**In-place downgrade: one rule for all six hosts** (Fable M1; extended to Claude Code and Docker Agent by re-review MINOR C). If `ct` is replaced at the same path by a build before 3.8, a stale "targets = yes" turns every activity call into exit 1. Each one charges the shared breaker, which then pauses user-turn delivery that CT fully supports, again in every pause window until restart (anti-goal 3). Rule: after an exit-class failure of a call that **carried a target flag**, forget the target answer for that `ct` path so the next call re-probes. The failing call itself is still charged once, as DeepSeek does today. The class is host-specific:
+
+- TS hosts have one `timeout_or_exit` class, so they forget on it, guarded by `!signal?.aborted` as DeepSeek's line is;
+- Python hosts have separate `timeout` and `exit` classes and forget on `exit` only. A pre-3.8 `ct` rejects the flag at once, and a timeout would needlessly send Hermes cold.
+
+Per host:
 
 - DeepSeek: the existing re-probe line, extended to clear `targetFlags`;
-- OpenCode: `probedPath = null` plus `targetFlags` cleared;
-- OpenClaw: `capable = null` and targets unknown, with `resetDiscoveryAndProbeCaches` also clearing targets;
-- Hermes: pop the path from `_capability` and `_targets`.
+- OpenCode: `probedPath = null` plus `targetFlags` cleared, with the same abort guard;
+- OpenClaw: `capable = null` and targets unknown, with `resetDiscoveryAndProbeCaches` also clearing targets, with the same abort guard;
+- Hermes: pop the path from `_capability` and `_targets`;
+- Claude Code and Docker Agent: drop `targets` from `ct.json` (keeping `capable` and `brief`) and from the in-process memo. The next activity call takes the "targets unknown" path below.
 
-Claude Code and Docker Agent are covered by `sig`: a replaced binary changes size or mtime, so the record no longer matches.
+`sig` is not enough on its own for the last two. It is `[st_size, int(st_mtime)]` of the `ct` path (`ct_wisdom_da.py:323-328` [V]), so a downgrade behind a wrapper or shim at that path leaves it unchanged. The stale record would then live up to `CT_CACHE_MAX_AGE` (24 h, `ct_wisdom_da.py:70` [V]). `capable` and `brief` already share that weakness; PR B does not widen it.
 
-**Targets unknown, capable cached** (Claude Code and Docker Agent; Fable MINOR 3). This is the first run after the CTI upgrade: `ct.json` holds `capable: true` and no `targets`, and the in-process memo is empty in a fresh hook. `find_ct` probes through `has_match_capability` (one spawn gives both answers), under its existing deadline check. Outcomes:
+**Targets unknown, capable cached** (Claude Code and Docker Agent; Fable MINOR 3, narrowed by re-review MINOR A). This is the first run after the CTI upgrade, or the run after the downgrade rule dropped `targets`: `ct.json` holds `capable: true` and no `targets`, and the in-process memo is empty in a fresh hook. **Only the activity call site asks for targets.** User-turn and brief callers accept a record without `targets` and never probe for it, so a cached `capable: true` still means no probe there, as today. Docker Agent's `find_ct(wdir, view, need_match)` is shared by the brief (`:500`), the user turn (`:783`) and activity (`:987`) and has no deadline (`ct_wisdom_da.py:405-425` [V]); Claude Code's is `find_ct(wdir, view, deadline)` (`ct_wisdom_cc.py:814-840` [V]). The plan widens both so that only the activity caller requests the targets probe. On the activity path, one spawn through `has_match_capability` gives both answers. Outcomes:
 
 - probe answers capable → write `capable` and `targets` under the pre-probe `sig`, then use the answer;
 - probe says not capable, contradicting the cache → write `capable: false` and skip as `capability_missing`, today's handling for a not-capable probe;
-- probe timeout or spawn failure, or no budget left for a probe plus the match → **this call goes positional**, uncharged and unwritten. The next hook retries the probe. Today's call, not a skip.
+- probe timeout or spawn failure → **this call goes positional**, uncharged and unwritten. The next activity hook retries the probe. Today's call, not a skip. On Claude Code, "no deadline left for a probe plus the match" goes positional too. Docker Agent has no such branch: the probe's own timeout is the bound.
 
 ### 6.2 Argv and cwd per call
 
@@ -114,7 +120,7 @@ Claude Code and Docker Agent are covered by `sig`: a replaced binary changes siz
 
 **Which root.** The relative path is computed against `projectRoot(<session cwd>)`, the nearest marker directory above the session folder (`.git`, `package.json`, … `ROOT_MARKERS`), and not against the touched file's folder (`resolvePath`, `packages/ct-wisdom-core/src/activity.ts:752-779` [V]; Python `_resolve` / `normalize_path` [R]). `ct` must run in exactly that directory. Hosts compute it today and drop it. PR B keeps it:
 
-- **TS:** `Activity` gains `root?: string`, set only by `buildActivity` for path verbs, taken from the **same** `resolvePath` call that produced the relative path (`activity.ts:752-776` [V]). There is no second `projectRoot` call, whose 30 s cache could expire in between. The builder sends a path only when a root exists (`resolvePath` returns null without one [V]), so a path activity always has a root. `reportActivity` builds the verbose record from `query` and `line` only (`activity.ts:1325-1342` [V]), so the root never reaches verbose.
+- **TS:** `Activity` gains `root?: string`, set only by `buildActivity` for path verbs, taken from the **same** `resolvePath` call that produced the relative path (`activity.ts:752-776` [V]). `resolvePath` computes the root but does not return it today, so the plan widens its return value. There is no second `projectRoot` call, whose 30 s cache could expire in between. The builder sends a path only when a root exists (`resolvePath` returns null without one [V]), so a path activity always has a root. `reportActivity` builds the verbose record from `query` and `line` only (`activity.ts:1325-1342` [V]), so the root never reaches verbose.
 - **Python:** `Activity` gains a sixth field, `root`, taken from the same `_resolve` call that produced the path (`ct_wisdom_activity.py:657-690` [R]), with a `None` default (`namedtuple(..., defaults=(None,))`), so the existing five-argument constructions and tests keep working (`ct_wisdom_activity.py:53`, `:931-952` [V]). Only `activity.key` is ever stored (`json.dumps(list(activity.key))`, `ct_wisdom_da.py:966`, `ct_wisdom_cc.py:982` [V]).
 - **Same invocation, never rehydrated** (owner check, verified): the root lives only on the in-memory `Activity` that the match uses, inside the same hook invocation. On Claude Code, PostToolBatch builds the candidates and calls `match_wisdom` in one call (`ct_wisdom_cc.py:938-1025` [V]). On Docker Agent, `tool_response_transform` builds the activity and runs Phase B's `match_wisdom` in one call (`ct_wisdom_da.py:940-995` [V]); its stored `pending_live` is a user-turn match result, not an activity (written at `:830` as `{"query", "result"}`, consumed at `:961-963` [V]). On Hermes, the plan object holds the `Activity` itself (`_Prefetch.activity`, `ct_wisdom_activity_delivery.py:238-257` [V]) and the prefetch thread matches from it in the same process (`:298-324` [V]). The only stored part of an activity is its rate-rule `key`, for dedup. No code rebuilds an `Activity` from a stored key, and the plan must keep it that way: a match must never run from an `Activity` whose `root` was lost (a path activity without a root goes positional in home, 6.2).
 - **Hermes:** the cwd is `project_root(session_cwd(task_id))`, the root Hermes's `_resolve` already makes paths relative to. It is not the `session_cwd` folder itself (`ct_wisdom_activity.py:740-762` [V]). Whatever folder `session_cwd` picks, the path and the cwd come from the same root. On a non-local terminal backend, `session_cwd` may name a remote folder. The root walk is local, so a remote path finds no local marker and no path is sent, as today. A same-named local folder could only bind if it holds a marker. In that case it also passes the safety check, which is the existing rule for relative paths (Fable nit; the Hermes pin is not on disk to check further).
@@ -128,7 +134,7 @@ This differs from PR A on purpose. The brief runs in the raw session folder, bec
 - the `ct` path is absolute;
 - every `CURATED_BRAIN_DIR` / `_DB` / `_CONFIG` present in the child's environment is absolute (empty counts as present).
 
-Python checks `os.environ`, because `match_wisdom` passes no `env` [V]. TS checks the adapter's spawn env.
+Python checks `os.environ`, because `match_wisdom` passes no `env` [V]. TS checks the adapter's spawn env: DeepSeek and OpenCode pass `deps.env ?? process.env`, their spawn env (`adapter.ts:207`, `:364` [R]), and OpenClaw passes its env getter (6.3). If core `wisdomMatch` gets `kind: 'path'` and a `cwd` but no `env`, it **fails closed** to positional in home; it never defaults to `process.env`.
 
 When the check fails, the call is sent **positionally in home**, byte-identical to today (confirmed by the owner; section 10).
 
@@ -140,25 +146,25 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
 - Core `matchArgs(query, max, exclude, kind?)`:
   - `kind ∈ {'path','command','pattern'}` emits `--<kind>=<query>` as the last argument;
   - no `kind` keeps today's `--`, `query`.
-- Core `wisdomMatch(..., signal?, opts?: { kind?, cwd?, env?, home? })`:
-  - runs the safety check for `kind: 'path'` (6.2) and downgrades to positional home when it fails;
+- Core `wisdomMatch(..., signal?, opts?: { kind?, cwd?, env? })`:
+  - runs the safety check for `kind: 'path'` (6.2) and downgrades to positional when it fails, by omitting `cwd` so `nodeSpawnFn`'s own home rule applies (no `home` option is needed);
   - passes `kind` and `cwd` through to the spawn otherwise.
-- **`cwd_gone` carrier** (Fable M2): `MatchOutcome` gains `'cwd_gone'` (`types.ts:42` [V]). `nodeSpawnFn` reports a missing cwd and a missing binary alike as `spawnError: true` with no errno (`spawn.ts:132-135` [R]), so core `wisdomMatch`, which has both `ctPath` and `cwd`, decides it after a spawn error: `cwd` set, `!isdir(cwd)` and `isfile(ctPath)` → `'cwd_gone'`; otherwise `'spawn'`. One implementation serves all three TS hosts.
+- **`cwd_gone` carrier** (Fable M2): `MatchOutcome` gains `'cwd_gone'` (`types.ts:42` [V]). `nodeSpawnFn` reports a missing cwd and a missing binary alike as `spawnError: true` with no errno: synchronously from the `catch` at `spawn.ts:132-135`, and asynchronously from `child.on('error')` at `:289-291` [V, re-review]. It also sets `spawnError` on output overflow (`:137-139`), where the child did start. So core `wisdomMatch`, which has both `ctPath` and `cwd`, decides it after a **launch** failure only: the **effective** spawn cwd (after any downgrade) is the root, `!isdir(cwd)` and `isfile(ctPath)` → `'cwd_gone'`; otherwise `'spawn'`. The plan gives the launch-failure paths a marker the overflow path lacks, so an overflow is never classed `cwd_gone`. A call downgraded to home is never `cwd_gone`. One implementation serves all three TS hosts.
   - `runActivityMatch` (`activity.ts:1250-1293` [V]) gets a branch for it: no `resetDiscoveryAndProbeCaches`, no breaker call, `failure: 'cwd_gone'`, and the rate key released like any no-delivery outcome.
   - DeepSeek's re-probe-after-failure line ignores `cwd_gone`.
 - `HostAdapter.wisdomMatch(query, max, exclude, signal?, target?)` gains `target?: { kind, root?: string }`. The adapter owns the decision:
-  - when `targetFlags` is true for the accepted path, it sends `kind`, plus `cwd = root` for a path kind that passes the safety check;
+  - when `targetFlags` is true for the accepted path, it passes `kind`, and for a path kind the root as `cwd`, to core `wisdomMatch`, which runs the safety check (6.2). The adapter does no safety check of its own;
   - otherwise it calls exactly as today.
-- `runActivityMatch` (`activity.ts:1245-1261` [V]) passes `target` from the activity's verb and root.
+- `runActivityMatch` (`activity.ts:1245-1261` [V]) passes `target` from the activity's verb and root. Every wrapper on the way must forward it: OpenCode's `activityHost` wrapper forwards four arguments today (`integrations/opencode/src/wisdom-live/activity.ts:141` [R]) and would silently drop `target`. The section 8 per-host argv tests catch that.
 - The user-turn engine call (`engine.ts` [R]) passes no target.
 - **OpenClaw:** activity cwd comes from the tool-result middleware event (`host.ts:49-50` [R]). That is OpenClaw's own `<state>/workspace`, usually without a marker, so path activities are usually absent there, as today [R]. When the workspace does have a root, the generic path applies.
   - The adapter has no env of its own: `spawnFn` is injected, and the env is a getter (`openclaw/src/index.ts:162` [R]; Fable MINOR 5).
-  - `index.ts` therefore passes the same env getter, plus a home resolver (`HOME || USERPROFILE`, matching `nodeSpawnFn`), into the adapter's deps.
-  - The adapter reads both per call and hands them to core `wisdomMatch`'s `env` and `home`, so the safety check sees exactly the env the child gets.
+  - `index.ts` therefore passes the same env getter into the adapter's deps.
+  - The adapter reads it per call and hands it to core `wisdomMatch`'s `env`, so the safety check sees exactly the env the child gets.
 
 ### 6.4 Python call sites
 
-`match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None)` is the shared, byte-identical module ×3. Its default keeps today's argv and home cwd. The three activity call sites pass `kind` from the verb, plus `cwd` (the activity root, when the safety check passes):
+`match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None)` is the shared, byte-identical module ×3. Its default keeps today's argv and home cwd. The three activity call sites pass `kind` from the verb, plus `cwd` (the activity root) for a path kind. `match_wisdom` runs the safety check; call sites do not:
 
 - Hermes `ct_wisdom_activity_delivery.py:323-324`
 - Claude Code `ct_wisdom_cc.py:1023-1024`
@@ -166,9 +172,9 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
 
 (line numbers [R]). Each call site first checks `targets`, from `has_target_flags` or the `ct.json` field. `match_wisdom` runs the safety check itself (6.2). User-turn call sites are unchanged.
 
-`cwd_gone` in Python: after an `OSError` on a call that set `cwd`, `match_wisdom` returns `(None, "cwd_gone")` when `not os.path.isdir(cwd)` and `os.path.isfile(ct_path)`, and `(None, "spawn")` otherwise. The research pass found that every caller's failure handling (`_after_ct_failure` on Claude Code and Docker Agent, Hermes `_run_prefetch` and `_UNUSABLE_CLASSES`) falls through for an unknown class, with no charge and no reset [R]. Step 0 re-verifies that, and the plan adds an explicit `cwd_gone` skip where a host records skip reasons.
+`cwd_gone` in Python: after an `OSError` on a call whose effective cwd (after any downgrade) was the root, `match_wisdom` returns `(None, "cwd_gone")` when `not os.path.isdir(cwd)` and `os.path.isfile(ct_path)`, and `(None, "spawn")` otherwise. The research pass found that every caller's failure handling (`_after_ct_failure` on Claude Code and Docker Agent, Hermes `_run_prefetch` and `_UNUSABLE_CLASSES`) falls through for an unknown class, with no charge and no reset [R]. Step 0 re-verifies that, and the plan adds an explicit `cwd_gone` skip where a host records skip reasons.
 
-**The exception text is never logged** (Fable MINOR 7). Python's `OSError` for a missing cwd carries the absolute root in its message. `match_wisdom` keeps swallowing it, as today (`ct_wisdom_live.py:139-140` [V]), and returns only the class. Outer handlers that log with `exc_info=True` (`ct_wisdom_activity_delivery.py:334-335`, `ct_wisdom_cc.py:1030-1031` [R]) must never receive it. The TS core already discards the spawn error. Test fakes with the four-argument `match_wisdom(path, text, max_n, exclude)` signature gain the keyword arguments (`docker-agent/tests/_support.py:98` [V]; others [R]).
+**The exception text is never logged** (Fable MINOR 7). Python's `OSError` for a missing cwd carries the absolute root in its message. `match_wisdom` keeps swallowing it, as today (`ct_wisdom_live.py:139-140` [V]), and returns only the class. Outer handlers that log with `exc_info=True` (`ct_wisdom_activity_delivery.py:334-335`, `ct_wisdom_cc.py:1030-1031`, `ct_wisdom_da.py:1097` [V, re-review]) must never receive it. The TS core already discards the spawn error. Test fakes with the four-argument `match_wisdom(path, text, max_n, exclude)` signature gain the keyword arguments (`docker-agent/tests/_support.py:98` [V]; others [R]).
 
 ### 6.5 Results, failures and the breaker
 
@@ -178,7 +184,7 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
 - **Scoped empty:** silence, recorded as `zero_hits` like any empty match (owner ruling 4).
 - **Root gone before the spawn → `cwd_gone`, silent.** The root passes the check, then is removed before `ct` starts, so the spawn fails on its missing cwd. The class is `cwd_gone` only when all three hold: the call set `cwd`, that directory no longer exists (`not isdir(cwd)`), and the `ct` binary is still a file (`isfile(ct_path)`). The binary check is needed because a missing cwd and a missing binary raise the same `ENOENT` / `FileNotFoundError` in Node and Python (owner check). `cwd_gone` means no breaker charge, no `ct.json` drop, and no discovery or probe reset. Every other spawn error, including a vanished binary, keeps today's `spawn` handling: `ct.json` is dropped and discovery and probe caches are reset. Carriers: core 6.3, Python 6.4. Why: today's `spawn` rule would wipe caches and re-run discovery's blocking walk for what is a project-folder event, and PR A's brief rule (`exit`) would charge the shared breaker. Either would break the "today's call or silence" anti-goal. (Builder-check call, owner-confirmed.)
 - **CT `Unresolved` scope** (a configured-checkout collision, a symlink tie, or an unusable areas file): CT runs the query unscoped, exits 0 and adds stderr lines [R]. For CTI this is the same as `NoPrefix`: delivered as today, stderr ignored.
-- **Latency:** activity mode is a two-stage query, and the `--path=` form also loads the brain config and binds a checkout [R]. The 3 s match budget and the shared breaker stay **unchanged**. Plan Step 0 times target-flag calls against message calls, cold and warm, on a scratch brain of realistic size. Activity mode is live only for the `external:qwen/qwen3-embedding-4b` profile under the raw scheme (CT `wisdom_match.rs:88-131` [R]). The embed stub does no embedding call and never enters activity mode, so it cannot measure this (Fable MINOR 6). The timing therefore uses that profile, and includes `--path=` against a bound checkout. If target-flag p95 is close to the budget, or above CT's 1.5 s delivery-log cut-off (`SKIP_AFTER`, CT `tools/src/delivery_log.rs` [R]), the numbers go to the owner before the plan builds on them. CTI does not retune the budget on its own.
+- **Latency:** activity mode is a two-stage query, and the `--path=` form also loads the brain config and binds a checkout [R]. The 3 s match budget and the shared breaker stay **unchanged**. Plan Step 0 times target-flag calls against message calls, cold and warm, on a scratch brain of realistic size. Activity mode is live only for the `external:qwen/qwen3-embedding-4b` profile under the raw scheme (CT `src-tauri/src/wisdom_match.rs:88-131` [V, re-review]; the stub's floors are `#[cfg(test)]` only, `:172-195`). The embed stub does no embedding call and never enters activity mode in a release `ct`, so it cannot measure this (Fable MINOR 6). The timing therefore uses that profile, and includes `--path=` against a bound checkout. That needs an API key for the external profile and a scratch brain embedded under it. If either is unavailable, Step 0 stops and asks the owner how to proceed. If target-flag p95 is close to the budget, or above CT's 1.5 s delivery-log cut-off (`SKIP_AFTER`, CT `tools/src/delivery_log.rs:16` [V, re-review]), the numbers go to the owner before the plan builds on them. CTI does not retune the budget on its own.
 
 ### 6.6 Docs and releases
 
@@ -212,7 +218,8 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
   - non-zero exit → not capable, as today;
   - timeout or spawn failure → not memoized (Python), and no latch (TS);
   - one spawn serves both answers;
-  - negatives: help text containing only `--repo-path` or `--path-prefix` (no bare `--path`) → no targets;
+  - negatives: help text where each flag appears only as a longer flag (`--path-prefix`, `--command-line`, `--pattern-file`) → no targets. These are the cases a naive substring check would wrongly pass; `--repo-path` is not one, since it doesn't contain `--path`;
+  - positive on real clap output (`--path <PATH>`, as CT prints it);
   - Hermes: `_capability[path]` stays a bool, and `_ct_warm()` is true after a probe on a target-capable `ct` (Fable MINOR 1).
 - **Argv and cwd**, per host, with fakes or stubs (`docker-agent/tests/host/fake_ct.py`, `opencode/tests/fixtures/ct-stub.mjs`, `openclaw/tests/e2e/stub-ct.cjs` [R]), one case per row of the 6.2 table:
   - target-capable: read/edit/write → `--path=<q>` last, no `--`, cwd = root; run → `--command=<q>`, cwd = home; search → `--pattern=<q>` (pattern only), cwd = home;
@@ -226,7 +233,8 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
 - **Leak checks:** the root, and any absolute path, never appear in argv, verbose records, debug lines or stores. Assert by grepping argv and records for the root string, and by capturing debug logging during the `cwd_gone` and `spawn` cases (the Python `OSError` text carries the root; Fable MINOR 7).
 - **CC/DA `ct.json`:**
   - `targets` is persisted and merged with `capable` and `brief`;
-  - a record without `targets` probes once;
+  - a record without `targets` probes once, on the activity path only; the user turn and the brief accept it without probing (Docker Agent: a slow `--help` on the user turn never spends `PROMPT_BUDGET`);
+  - an exit-class failure of a flag call drops `targets` (keeping `capable` and `brief`), and the next activity call re-probes;
   - a `sig` change drops it, and a miss write drops it;
   - a binary replaced during the match probe stores neither `capable` nor `targets` (the `c0a6ff8` rule, extended to the match probe);
   - `capable` cached with `targets` missing: a capable probe writes both; a not-capable probe writes `capable: false` and skips; a probe timeout, a spawn failure or no budget sends this call positionally, with no charge and no write.
@@ -234,12 +242,12 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
   - `spawn.test.ts`: `cwd` honoured, and absent → today's home rule;
   - `matchArgs` with and without `kind`;
   - `runActivityMatch` passes `target`, and the engine passes none;
-  - `wisdomMatch` maps a spawn error with `cwd` gone and `ct` present to `'cwd_gone'`, and anything else to `'spawn'`. `runActivityMatch` on `'cwd_gone'` makes no reset and no breaker call.
-- **In-place downgrade (DeepSeek, OpenCode, OpenClaw and Hermes)** (Fable M1): with "targets = yes" cached, `ct` replaced by a stub without the flags:
+  - `wisdomMatch` maps a launch failure with the effective cwd = root, that root gone and `ct` present to `'cwd_gone'`, and anything else to `'spawn'`: an output overflow with the root gone, and a call downgraded to home, are never `'cwd_gone'`. `kind: 'path'` with a `cwd` and no `env` → positional in home. `runActivityMatch` on `'cwd_gone'` makes no reset and no breaker call.
+- **In-place downgrade (all six hosts)** (Fable M1, re-review MINOR C): with "targets = yes" cached, `ct` replaced by a stub without the flags (on Claude Code and Docker Agent, a wrapper whose `sig` does not change):
   - the first flag call fails and is charged once;
   - the next call re-probes and goes positional;
-  - the breaker never reaches three failures from this cause;
-  - `cwd_gone` does not trigger a re-probe.
+  - with sequential calls, the breaker never reaches three failures from this cause (calls already in flight may each fail once before the answer is forgotten);
+  - `cwd_gone` does not trigger a re-probe; on Python hosts, a `timeout` does not either; on TS hosts, an aborted call does not.
 - **Rule tests:**
   - exactly-once across randomized sessions with activity, extending the existing `test_exactly_once*.py` / `exactly-once.test.ts` so that some sessions run target-capable;
   - blocks byte-identical across re-renders;
@@ -251,16 +259,18 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
   - OpenCode `test_wisdom_activity.ts:285,414` and `test_wisdom_hooks.ts:299`;
   - OpenClaw `test_adapter.ts:160`, `test_index.ts:59,152`, `fake_host.ts:52,67` and `tests/e2e/stub-ct.cjs:32` [R].
 - **E2E** on a scratch profile and scratch brain (CONTRIBUTING step 5), never the live brain, against a real `ct` built from CT `main`:
-  - **Claude Code, scoping proof** (Fable M3). The release `ct` opens the gate only for `external:qwen/qwen3-embedding-4b` or `CURATED_EMBED_STUB=constant8`. The stub embeds every text in the same direction, so all facts tie, and a wrong cwd is silently unscoped (CT `wisdom_match.rs:88-131`, `embedder/mod.rs:228-233`, `queries.rs:983-1019` [R]). So "the foreign-hub fact is never delivered" proves nothing on its own. Instead:
+  - **Claude Code, scoping proof** (Fable M3). The release `ct` opens the gate only for `external:qwen/qwen3-embedding-4b` or `CURATED_EMBED_STUB=constant8`. The stub embeds every text in the same direction, so all facts tie, and a wrong cwd is silently unscoped (CT `src-tauri/src/wisdom_match.rs:88-131`, `src-tauri/src/embedder/mod.rs:219-236`, `tools/src/queries.rs:983-1019` [V, re-review]). So "the foreign-hub fact is never delivered" proves nothing on its own.
+
+    This is a **new harness** (re-review MINOR B): there is no Claude Code e2e today (e2e folders exist only for DeepSeek, OpenCode, Hermes and OpenClaw), and CTI does not use `CURATED_EMBED_STUB` anywhere yet. It drives `ct_wisdom_cc.py` with synthetic PostToolBatch payloads under a scratch HOME, started from a cwd that is not the checkout. Steps:
     - run with `CURATED_EMBED_STUB=constant8` on a scratch brain with one configured checkout (`wisdom.areas_paths`), an org hub, a repo fact, and a foreign-hub fact;
-    - put a transparent tap in front of `ct` (the pattern at `integrations/deepseek/tests/e2e/e2e.sh:609-611, 681` [R]) and assert on **CT's raw JSON**;
-    - a read of a file in the checkout: CT's raw item carries `band` (`repo` or `org`; CT `wisdom_match.rs:143-149` [R]), the deterministic proof of binding;
-    - an unscoped control: a file with the same name read from a folder outside the checkout gives an item with no `band`;
-    - a session folder nested inside the configured checkout, with its own marker, still binds;
-    - a shell command goes through `--command=` with cwd = home;
+    - put a transparent tap in front of `ct` (the pattern at `integrations/deepseek/tests/e2e/e2e.sh:609-611, 681` [V, re-review]). The tap records argv, stdout and stderr, as DeepSeek's does, **plus `$PWD`**. Assert on CT's raw JSON and on the recorded cwd;
+    - a read of a file in the checkout: the tap's cwd is the checkout root, and every raw item in `entries` carries `band` with one of `area`, `repo` or `org` (CT `src-tauri/src/wisdom_match.rs:143-149` [V, re-review]). Corrections never carry `band`, so they are not asserted. This is the deterministic proof of binding;
+    - an unscoped control, run as a separate session in a folder outside the checkout with its own marker: a file with the same name gives `entries` items with no `band`;
+    - a session folder nested inside the configured checkout, with its own marker, still binds. A wrong cwd still inside the checkout would also give `band`, so this case configures an area covering only the nested subtree and asserts `band: "area"`;
+    - a shell command goes through `--command=` with the tap's cwd = home;
     - the verbose log and the debug log never contain the checkout path.
 
-    Opt-in, like the existing real-`ct` e2e. The PR body records that it ran, with the `ct` build.
+    Opt-in, gated like the other hosts' real-`ct` e2e runs. The PR body records that it ran, with the `ct` build.
   - **OpenClaw:** through `tests/e2e/run.sh` with the stub ct: `--command=` on shell activity, positional on user turns, and the old-CT stub (no flags in `--help`) staying positional.
 
 ## 9. Approaches considered
@@ -289,3 +299,7 @@ When the check fails, the call is sent **positionally in home**, byte-identical 
   - the opt-in, tap-based scoping e2e on the embed stub (8, M3);
   - targets-unknown on Claude Code and Docker Agent sends the call positional rather than skipping it (6.1, MINOR 3);
   - Windows keeps the same behaviour as POSIX, with a README note rather than a positional-only rule on win32 (6.6).
+- **Rev 4 calls (Fable delta re-review), for the owner's read:**
+  - the downgrade rule extended to Claude Code and Docker Agent: an exit-class failure of a flag call drops `targets` from `ct.json`, because `sig` misses a downgrade behind a wrapper (6.1, MINOR C). It is now one rule on six hosts. Python hosts forget on `exit` only; TS on `timeout_or_exit` unless aborted (NIT 1);
+  - only the activity call site asks for the targets probe; user-turn and brief callers accept a record without `targets` (6.1, MINOR A);
+  - the Claude Code scoping e2e is a new harness, with a cwd-recording tap and an area-band nested case (8, MINOR B).
