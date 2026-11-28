@@ -33,6 +33,7 @@ import type {
 } from '@equational-applications/ct-wisdom-core';
 import { DshWisdomAdapter, type AdapterDeps } from '../src/wisdom-live/adapter.js';
 import { DshActivity, activityMessage } from '../src/wisdom-live/activity.js';
+import { renderBlock as renderBootstrapBlock } from '../src/wisdom.js';
 
 const UNIVERSE = Array.from({ length: 16 }, (_, i) => `fact_${String(i).padStart(2, '0')}`);
 const SESSIONS = 200;
@@ -155,6 +156,14 @@ class DshSim {
 function presentCounts(sim: DshSim): Map<string, number> {
   const counts = new Map<string, number>();
   const bump = (id: string) => counts.set(id, (counts.get(id) ?? 0) + 1);
+  // The bootstrap block is part of the model-visible context (a prompt section):
+  // count its labelled facts by the fact marker (the title line now carries a
+  // provenance/kind suffix after it, so never match marker + newline).
+  const boot = sim.adapter.bootstrapMemo[sim.id]?.block ?? '';
+  for (const id of UNIVERSE) {
+    const re = new RegExp(`\\*\\*T${id}\\*\\* ${marker(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g');
+    for (let k = boot.match(re)?.length ?? 0; k > 0; k--) bump(id);
+  }
   for (const msg of sim.log) {
     const texts = msg.content
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
@@ -426,6 +435,8 @@ describe('exactly-once with autonomous-work deliveries (DSH)', () => {
 
 describe('exactly-once across randomized sessions (DSH binding)', () => {
   it('no fact twice in current context over 200 randomized sessions', async () => {
+    let bootstraps = 0;
+    let briefFacts = 0;
     for (let s = 0; s < SESSIONS; s++) {
       const rand = rng(0xc7ade + s);
       const seed = 0xbeef + s;
@@ -449,9 +460,16 @@ describe('exactly-once across randomized sessions (DSH binding)', () => {
       // the ledger — exactly what bootstrapMemo encodes.
       const bootIds = sample(rand, UNIVERSE, Math.floor(rand() * 4));
       if (bootIds.length > 0) {
-        const { renderBlock } = await import('@equational-applications/ct-wisdom-core');
-        const boot = renderBlock({ entries: bootIds.map((f) => fact(f)), corrections: [] });
-        sim.adapter.bootstrapMemo[sim.id] = { block: boot.text, ids: bootIds };
+        // the real session-start renderer: labelled brief statements
+        const block = renderBootstrapBlock(
+          bootIds.map((f) => ({ id: f, title: 'T' + f, text: 'body ' + f, source_type: 'user_confirmed', kind: 'rule' })),
+          'Areas: a, b',
+          true,
+        );
+        sim.adapter.bootstrapMemo[sim.id] = { block, ids: bootIds };
+        if (block !== '') bootstraps++;
+        briefFacts += block.split('(kind: rule)').length - 1;
+        expect(block).toContain('(provenance: user_confirmed) (kind: rule)');
       }
 
       const turns = 1 + Math.floor(rand() * 12);
@@ -467,6 +485,9 @@ describe('exactly-once across randomized sessions (DSH binding)', () => {
         assertNoDupes(sim, `session ${sim.id} turn ${turn}`);
       }
     }
+    // Not vacuous: bootstraps really rendered, with brief-sourced labelled facts.
+    expect(bootstraps).toBeGreaterThan(50);
+    expect(briefFacts).toBeGreaterThan(50);
   });
 
   it('no session cap: past 12 live ids a turn still asks --max 2, delivers fresh facts and dedups', async () => {

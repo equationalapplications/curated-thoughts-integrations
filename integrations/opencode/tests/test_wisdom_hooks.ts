@@ -6,8 +6,8 @@
  * POSIX-only: the stub is a shebang script.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Hooks, PluginInput } from '@opencode-ai/plugin';
@@ -25,12 +25,13 @@ type Row = { info: { role: string; id: string }; parts: Array<Record<string, unk
 
 interface Host {
   rows: Record<string, Row[]>;
-  sessions: Record<string, { parentID?: string } | null>;
+  sessions: Record<string, { parentID?: string; directory?: string } | null>;
   hooks: Hooks;
   log: string;
   /** Simulates one user turn: chat.message, then the host persists the message. */
   turn(sessionID: string, ...texts: Array<string | Record<string, unknown>>): Promise<Array<Record<string, unknown>>>;
   stubCalls(): string[][];
+  stubCwds(): Array<{ argv: string[]; cwd: string }>;
 }
 
 let tmp: string;
@@ -43,7 +44,7 @@ function fact(id: string, extra: Record<string, unknown> = {}) {
 
 async function makeHost(env: Record<string, string> = {}, extraClient: Record<string, unknown> = {}): Promise<Host> {
   const rows: Record<string, Row[]> = {};
-  const sessions: Record<string, { parentID?: string } | null> = {};
+  const sessions: Record<string, { parentID?: string; directory?: string } | null> = {};
   const log = join(tmp, `ct-log-${Math.random().toString(36).slice(2)}.jsonl`);
   process.env = {
     ...process.env,
@@ -78,8 +79,11 @@ async function makeHost(env: Record<string, string> = {}, extraClient: Record<st
       return output.parts as Array<Record<string, unknown>>;
     },
     stubCalls() {
+      return host.stubCwds().map((c) => c.argv);
+    },
+    stubCwds() {
       if (!existsSync(log)) return [];
-      return readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => (JSON.parse(l) as { argv: string[] }).argv);
+      return readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { argv: string[]; cwd: string });
     },
   };
   return host;
@@ -113,6 +117,50 @@ beforeEach(() => {
 afterEach(() => {
   process.env = originalEnv;
   rmSync(tmp, { recursive: true, force: true });
+});
+
+const briefCalls = (h: Host) => h.stubCwds().filter((c) => c.argv[0] === 'wisdom' && c.argv[1] === 'brief' && c.argv[2] === '--json');
+
+describe.skipIf(!posix)('chat.message — session brief bootstrap', () => {
+  const briefEnv = () => ({
+    CT_STUB_BRIEF_HELP_EXIT: '0',
+    CT_STUB_BRIEF: JSON.stringify([
+      fact('r1', { source_type: 'user_confirmed', kind: 'rule' }),
+      fact('r2', { source_type: 'immutable_document', kind: 'decision' }),
+    ]),
+    CT_STUB_BRIEF_INDEX: 'Areas: alpha',
+  });
+
+  it('first-turn bootstrap uses Session.directory as cwd', async () => {
+    const work = realpathSync(mkdtempSync(join(tmp, 'work-')));
+    const h = await makeHost(briefEnv());
+    h.sessions['s1'] = { directory: work };
+    const parts = await h.turn('s1', 'what is the tire pressure?');
+    const boot = ours(parts, BOOT_MARKER);
+    expect(boot.length).toBe(1);
+    expect(boot[0]!.text).toContain('**Title r1** <!-- ct-fact:r1 --> (provenance: user_confirmed) (kind: rule)\nBody of r1');
+    expect(boot[0]!.text).toContain('(provenance: immutable_document) (kind: decision)');
+    expect(boot[0]!.text).toContain('Areas: alpha');
+    const calls = briefCalls(h);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.argv).toEqual(['wisdom', 'brief', '--json']);
+    expect(calls[0]!.cwd).toBe(work);
+    expect(recallCalls(h)).toEqual([]); // the brief replaced the seed recall
+    expect(h.stubCalls().flat().join(' ')).not.toContain(work);
+  });
+
+  it('a session with no directory runs the brief in home', async () => {
+    const h = await makeHost(briefEnv());
+    await h.turn('s1', 'hello there');
+    expect(briefCalls(h)[0]!.cwd).toBe(realpathSync(homedir()));
+  });
+
+  it('not capable -> the labelled seed recall', async () => {
+    const h = await makeHost({ CT_STUB_RECALL: JSON.stringify([fact('b1', { source_type: 'user_stated', kind: 'lesson' })]) });
+    const parts = await h.turn('s1', 'hello there');
+    expect(ours(parts, BOOT_MARKER)[0]!.text).toContain('<!-- ct-fact:b1 --> (provenance: user_stated) (kind: lesson)');
+    expect(briefCalls(h)).toEqual([]);
+  });
 });
 
 describe.skipIf(!posix)('chat.message — v1 bootstrap (LD4)', () => {

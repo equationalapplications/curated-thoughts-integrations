@@ -38,6 +38,7 @@ import { ACTIVITY_HEADING } from '@equational-applications/ct-wisdom-core';
 import type { SpawnFn, SpawnOutcome } from '@equational-applications/ct-wisdom-core';
 import { createWisdomHooks, type WisdomHooks } from '../src/wisdom-live/hooks.js';
 import { BOOT_MARKER, LIVE_MARKER } from '../src/wisdom-live/adapter.js';
+import { renderBlock } from '../src/wisdom.js';
 
 type Part = Record<string, unknown>;
 type Row = { info: { role: string; id: string }; parts: Part[] };
@@ -87,7 +88,7 @@ interface Sim {
   compact(): Promise<void>;
   restart(): void;
   rnd: () => number;
-  readonly totals: { deliveries: number; recalls: number; activity: number };
+  readonly totals: { deliveries: number; recalls: number; activity: number; bootstraps: number; briefFacts: number };
 }
 
 function makeSim(seed: number): Sim {
@@ -107,6 +108,8 @@ function makeSim(seed: number): Sim {
   let deliveries = 0;
   let recalls = 0;
   let activityDeliveries = 0;
+  let bootstraps = 0;
+  let briefFacts = 0;
 
   const spawnFn: SpawnFn = async (spec) => {
     if (spec.args.includes('--help')) return done('');
@@ -128,10 +131,13 @@ function makeSim(seed: number): Sim {
       discover: () => ({ path: '/bin/ct', failure: null }),
       fetchHistory: async (id) => structuredClone(rows[id] ?? []),
       fetchSession: async (id) => (id in parents ? { parentID: parents[id], directory: WORK } : null),
+      // the real session-start renderer, as a brief would feed it
       renderBootstrap: () =>
-        `## Curated Thoughts — relevant memory\n\n${sample(2)
-          .map((id) => `**t ${id}** <!-- ct-fact:${id} -->\nbody ${id}`)
-          .join('\n\n')}`,
+        renderBlock(
+          sample(2).map((id) => ({ id, title: `t ${id}`, text: `body ${id}`, source_type: 'user_confirmed', kind: 'rule' })),
+          'Areas: a, b',
+          true,
+        ),
     }).hooks;
   let hooks = fresh();
 
@@ -150,6 +156,15 @@ function makeSim(seed: number): Sim {
     for (const p of delivered) {
       const text = p.text as string;
       expect(text.split('\n').some((l) => l === LIVE_MARKER || l === BOOT_MARKER)).toBe(true);
+      if (text.split('\n').includes(BOOT_MARKER)) {
+        // count labelled bootstrap facts by the fact marker (the title line
+        // carries a provenance/kind suffix after it, so never marker + newline)
+        const markers = text.match(/<!-- ct-fact:[A-Za-z0-9._:-]+ -->/g) ?? [];
+        const labelled = text.match(/<!-- ct-fact:[A-Za-z0-9._:-]+ --> \(provenance: user_confirmed\) \(kind: rule\)/g) ?? [];
+        expect(labelled.length, `seed ${seed}: every bootstrap fact is labelled`).toBe(markers.length);
+        bootstraps++;
+        briefFacts += labelled.length;
+      }
       for (const fid of idsIn(text)) {
         expect(before.has(fid), `seed ${seed}: ${fid} redelivered to ${session}`).toBe(false);
         expect(seenThisTurn.has(fid), `seed ${seed}: ${fid} twice in one turn`).toBe(false);
@@ -297,7 +312,7 @@ function makeSim(seed: number): Sim {
     },
     rnd,
     get totals() {
-      return { deliveries, recalls, activity: activityDeliveries };
+      return { deliveries, recalls, activity: activityDeliveries, bootstraps, briefFacts };
     },
   };
 }
@@ -307,6 +322,8 @@ describe('exactly-once (randomized, multi-channel, 200 sessions)', () => {
     let totalDeliveries = 0;
     let totalRecalls = 0;
     let totalActivity = 0;
+    let totalBootstraps = 0;
+    let totalBriefFacts = 0;
     for (let seed = 1; seed <= 200; seed++) {
       const sim = makeSim(seed);
       // Host invariant: a session's first message is a user message (no
@@ -325,10 +342,15 @@ describe('exactly-once (randomized, multi-channel, 200 sessions)', () => {
       totalDeliveries += sim.totals.deliveries;
       totalRecalls += sim.totals.recalls;
       totalActivity += sim.totals.activity;
+      totalBootstraps += sim.totals.bootstraps;
+      totalBriefFacts += sim.totals.briefFacts;
     }
     expect(totalActivity).toBeGreaterThan(200);
     // Non-vacuous: the property was exercised on both channels.
     expect(totalDeliveries).toBeGreaterThan(500);
     expect(totalRecalls).toBeGreaterThan(300);
+    // ... and real labelled bootstraps (brief-sourced `(kind: rule)` facts) were seen.
+    expect(totalBootstraps).toBeGreaterThan(100);
+    expect(totalBriefFacts).toBeGreaterThan(100);
   }, 120_000);
 });

@@ -13,7 +13,7 @@ import {
   runUserTurn,
   runToolResult,
 } from './wisdom-live/adapter.js';
-import { DshActivity, LIVE_SOURCE_KIND, activityMessage, wisdomMessage } from './wisdom-live/activity.js';
+import { DshActivity, LIVE_SOURCE_KIND, activityMessage, sessionCwd, wisdomMessage } from './wisdom-live/activity.js';
 import { Breaker, lruSet } from '@equational-applications/ct-wisdom-core';
 import { dshVerboseRecorder, namedLogger } from './verbose.js';
 import type { MemoRecord } from './wisdom-live/adapter.js';
@@ -286,7 +286,9 @@ export function apply(ctx: Context, config: Config): void {
       // the block's fact ids per agent — "the memo records the block's id
       // list next to its bytes".
       text: (assembleCtx: unknown) => {
-        const block = renderWisdom(assembleCtx, { env: wisdomEnv });
+        // the session folder from the header, read defensively: null sends `ct` to home
+        const agent = (assembleCtx as { agent?: Parameters<typeof sessionCwd>[0] } | null | undefined)?.agent;
+        const block = renderWisdom(assembleCtx, { env: wisdomEnv, cwd: sessionCwd(agent) });
         const agentId = keyOf(assembleCtx);
         if (agentId !== '') bootstrapBlockCache.set(agentId, block);
         return block;
