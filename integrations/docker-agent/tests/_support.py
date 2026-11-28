@@ -39,7 +39,13 @@ for _rel in ("src/a.py", "src/b.py", "src/billing/invoice.py", "README.md", "REA
     open(os.path.join(PROJECT, _rel), "a").close()
 
 
-def fact(fid, title=None, text=None, provenance="stated", supersedes=None, score=0.8):
+# The scripted `ct` needs a real file: the ct.json cache records its size and
+# mtime, and records nothing for a missing file.
+FAKE_CT = os.path.join(PROJECT, "fake-ct")
+open(FAKE_CT, "w").close()
+
+
+def fact(fid, title=None, text=None, provenance="user_stated", supersedes=None, score=0.8):
     return {"id": fid, "title": title or ("Title " + fid), "text": text or ("Text of " + fid),
             "provenance": provenance, "supersedes": list(supersedes or []), "score": score}
 
@@ -48,10 +54,11 @@ class FakeCT:
     """Scripted CT. `match` maps a query to a list of facts (or a callable
     query -> facts); `recall` is the bootstrap's wiki entries."""
 
-    PATH = "/fake/bin/ct"
+    PATH = FAKE_CT
 
     def __init__(self, recall=(), match=None, corrections=None, fail=None,
-                 discover=True, capable=True, honor_exclude=True):
+                 discover=True, capable=True, honor_exclude=True, brief=None,
+                 brief_capable=None, brief_fail=None):
         self.recall = list(recall)
         self.match = match if match is not None else {}
         self.corrections = corrections or {}
@@ -60,6 +67,21 @@ class FakeCT:
         self.capable = capable
         self.honor_exclude = honor_exclude
         self.calls = []           # (kind, query, max_n, exclude)
+        # `brief` is a ct_wisdom.Brief (or None); the brief is capable when
+        # one is scripted unless brief_capable says otherwise.
+        self.brief = brief
+        self.brief_capable = (brief is not None) if brief_capable is None else brief_capable
+        self.brief_fail = brief_fail   # failure class returned by run_brief
+
+    def has_brief_capability(self, path):
+        self.calls.append(("brief_probe", None, None, None))
+        return self.brief_capable
+
+    def run_brief(self, path, cwd):
+        self.calls.append(("brief", None, None, None))
+        if self.brief_fail:
+            return None, self.brief_fail
+        return self.brief, None
 
     def discover_ct(self, env=None):
         self.calls.append(("discover", None, None, None))
@@ -91,7 +113,10 @@ class FakeCT:
 @contextlib.contextmanager
 def patched(fake):
     saved = (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
-             ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom)
+             ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
+             ct_wisdom.has_brief_capability, ct_wisdom.run_brief)
+    ct_wisdom.has_brief_capability = fake.has_brief_capability
+    ct_wisdom.run_brief = fake.run_brief
     ct_wisdom.discover_ct = fake.discover_ct
     ct_wisdom_live.has_match_capability = fake.has_match_capability
     ct_wisdom.recall_wiki = fake.recall_wiki
@@ -100,7 +125,8 @@ def patched(fake):
         yield fake
     finally:
         (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
-         ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom) = saved
+         ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
+         ct_wisdom.has_brief_capability, ct_wisdom.run_brief) = saved
 
 
 class Env:
@@ -121,6 +147,12 @@ class Env:
 
     def cleanup(self):
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+def prime_brief(env, brief=False):
+    """Record the brief capability in ct.json, as an earlier session would
+    have (user_prompt_submit never probes for it)."""
+    ct_wisdom_da.write_ct_cache(env.wdir, env.env, FAKE_CT, brief=brief)
 
 
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ const ELLIPSIS = '\u2026';
 const FACT_TOKEN = 'ct-fact:';
 const FACT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
-export type WikiEntry = { title: string; text: string; id?: string };
+export type WikiEntry = { title: string; text: string; id?: string; source_type?: string; kind?: string };
 
 export function validId(value: unknown): value is string {
   return typeof value === 'string' && FACT_ID_RE.test(value);
@@ -53,11 +53,14 @@ export function keyOf(ctx: unknown): string {
 
 export function sanitize(value: unknown): string {
   let v = typeof value === 'string' ? value : value == null ? '' : String(value);
-  // Order matters (live-delivery spec): strip the ct-fact token to a fixpoint
-  // BEFORE the plugin-frame steps — a single pass can splice 'ct-f' + 'act:'
-  // fragments into a fresh token.
-  while (v.includes(FACT_TOKEN)) v = v.split(FACT_TOKEN).join('');
-  while (v.includes(FORBIDDEN_MARKER)) v = v.split(FORBIDDEN_MARKER).join('');
+  // Order matters (live-delivery spec): strip the ct-fact token and the frame
+  // marker to a joint fixpoint BEFORE the heading/brace steps — a single pass
+  // can splice 'ct-f' + 'act:' fragments into a fresh token, and removing the
+  // marker can splice one too.
+  while (v.includes(FACT_TOKEN) || v.includes(FORBIDDEN_MARKER)) {
+    v = v.split(FACT_TOKEN).join('');
+    v = v.split(FORBIDDEN_MARKER).join('');
+  }
   v = v
     .split('\n')
     .map((line) => (line.startsWith(FORBIDDEN_HEADING) ? HEADING_INDENT + line.slice(FORBIDDEN_HEADING.length) : line))
@@ -65,19 +68,34 @@ export function sanitize(value: unknown): string {
   return v.replace(/\{(?=\{)/g, '{ ');
 }
 
-export function renderBlock(entries: WikiEntry[]): string {
+/**
+ * Port of Hermes `render_block`. Per entry `**title** <marker> (provenance: P)[ (kind: K)]\ntext`.
+ * `wholeOnly` (the brief): statements are added whole, stopping at the first
+ * that misses, never truncated. `indexText` is collapsed to one line, its room
+ * reserved inside the cap, and appended only when at least one entry rendered.
+ */
+export function renderBlock(entries: WikiEntry[], indexText = '', wholeOnly = false): string {
   if (!entries.length) return '';
   const heading = sanitize(BLOCK_HEADING);
   const parts: string[] = [];
+  let indexLine = indexText ? sanitize(indexText.split(/\s+/).filter(Boolean).join(' ')) : '';
+  if (!indexLine.trim()) indexLine = ''; // whitespace left by stripped markers; keep any heading indent
   let used = heading.length + 2;
-  for (const { title, text, id } of entries) {
+  if (indexLine) used += indexLine.length + 2; // reserved first; appended only if parts
+  for (const { title, text, id, source_type, kind } of entries) {
     const cleanTitle = sanitize(title).trim();
     const cleanText = sanitize(text);
     if (!cleanTitle && !cleanText.trim()) continue;
-    const titleLine = `**${cleanTitle}**${validId(id) ? ' ' + markerOf(id) : ''}`;
+    const titleLine = `**${cleanTitle}**${validId(id) ? ' ' + markerOf(id) : ''}${labelSuffix(source_type, kind)}`;
     let body = titleLine + '\n' + cleanText;
     const sep = parts.length ? 2 : 0;
     const remaining = MAX_BLOCK_CHARS - used - sep;
+    if (wholeOnly) {
+      if (body.length > remaining) break; // whole statements only: stop at the first that misses
+      parts.push(body);
+      used += sep + body.length;
+      continue;
+    }
     if (remaining <= titleLine.length + 1) continue; // title alone cannot fit: skip
     if (body.length <= remaining) {
       parts.push(body);
@@ -93,7 +111,8 @@ export function renderBlock(entries: WikiEntry[]): string {
     break; // budget exhausted after a truncated entry
   }
   if (!parts.length) return '';
-  return heading + '\n\n' + parts.join('\n\n');
+  const block = heading + '\n\n' + parts.join('\n\n');
+  return indexLine ? block + '\n\n' + indexLine : block;
 }
 
 // ── Task 2: discovery — candidate lists, identity probe, bounded walk ──────
@@ -103,10 +122,23 @@ import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { homedir, platform as osPlatform } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { allPathMatches } from '../scripts/ct_env.js';
+import {
+  BRIEF_ARGS,
+  BRIEF_PROBE_ARGS,
+  BRIEF_TIMEOUT_MS,
+  briefCwd,
+  classifyBriefSpawnError,
+  labelSuffix,
+  parseBrief,
+  type Brief,
+} from '@equational-applications/ct-wisdom-core';
 
 const MISS_TTL_MS = 5 * 60_000;
 let acceptedCtPath: string | null = null;
 let missCache: { until: number } | null = null;
+// `ct wisdom brief` capability per ct path: true/false (exit 0 / positive exit)
+// are permanent for the process; null results are never stored.
+const briefCapability = new Map<string, boolean>();
 
 export type ProbeVerdict = 'ok' | 'timeout' | 'reject';
 export type DiscoveryFailure = 'probe_timeout' | null;
@@ -233,6 +265,7 @@ export function discoverCt(
  */
 export function invalidateAcceptedPath(): void {
   acceptedCtPath = null;
+  briefCapability.clear(); // a reset path is re-probed: an in-place CT upgrade is noticed
 }
 
 // ── Task 4: retry budget + circuit breaker ─────────────────────────────────
@@ -388,6 +421,8 @@ export type RecallDeps = {
   now?: () => number;
   env?: NodeJS.ProcessEnv;
   onOutcome?: (o: RenderOutcome) => void;
+  /** The session folder (DeepSeek header cwd / OpenCode Session.directory); null or absent -> home. */
+  cwd?: string | null;
 };
 
 // failure class -> (block, memoize) mapping — the SOLE such mapping (M3 cycle 3:
@@ -395,10 +430,17 @@ export type RecallDeps = {
 // the spec's "then memoize ''" lands in that same render, not one late):
 //   discovery_miss -> ('', true) + recordSuccess   probe_timeout -> ('', false)
 //   timeout/exit/spawn -> ('', false)   parse_error/zero_hits -> (''/block, true) + recordSuccess
+//   brief-capability probe: timeout/signal-kill -> probe_timeout ('', false); spawn -> spawn
+//   brief run: timeout/exit/spawn -> same classes ('', false); parse error -> parse_error
+//   (a vanished session folder is classed 'exit', so it never resets discovery)
 //   recordFailure returned true (budget just spent) -> ('', true) — memoize '' now
 //   'cooldown'/'spent'/'breaker_open' verdict -> ('', false) — no spawn, no memo write
 //   ok -> (renderBlock(entries), true) + recordSuccess
-// spawn calls the PRIVATE invalidateAcceptedPath() (acceptedCtPath = null ONLY —
+// Deliberate asymmetry (CR4/M5): a brief timeout/exit keeps the accepted `ct` path
+// (the binary answered the probe, so the fault is the brief run), while a recall
+// timeout/exit of the same class invalidates it (recall is the last resort, so
+// re-discovery is worth the walk). A probe or brief spawn failure invalidates too.
+// spawn calls invalidateAcceptedPath() (acceptedCtPath + the brief-capability memo —
 // Opus cycle-7 M1: NEVER resetDiscoveryCachesForTests, which also resets the
 // governor and would dissolve the breaker/budget, un-bounding the stall).
 // recordSuccess is called on every non-budgeted, non-breaker outcome (closes a
@@ -453,36 +495,52 @@ export function renderWisdom(ctx: unknown, deps: RecallDeps = {}): string {
         }
         return { block: '', memoize: true };
       }
-      const recall = recallWiki(path, SEED_QUERY, { spawnSync: deps.spawnSync, env: deps.env });
-      if (recall.failure !== null) {
-        invalidateAcceptedPath(); // spawn-class cache invalidation ONLY (never the governor)
+      const outcome = (failureClass: string): void => {
+        if (debugEnabled()) process.stderr.write(`wisdom: render agent=${agentId} memo=miss class=${failureClass}\n`);
+        try {
+          deps.onOutcome?.({ called: true, failureClass });
+        } catch {
+          /* GLM-2 */
+        }
+      };
+      // spec 6.1: a brief/probe failure maps onto the recall failure classes
+      const failed = (failureClass: string, spawnClass: boolean): { block: string; memoize: boolean } => {
+        if (spawnClass) invalidateAcceptedPath(); // spawn-class cache invalidation ONLY (never the governor)
         const memoized = moduleGovernor.recordFailure(agentId); // budgeted
-        if (debugEnabled()) process.stderr.write(`wisdom: render agent=${agentId} memo=miss class=${recall.failure}\n`);
-        try {
-          deps.onOutcome?.({ called: true, failureClass: recall.failure });
-        } catch {
-          /* GLM-2 */
-        }
+        outcome(failureClass);
         return { block: '', memoize: memoized }; // true ONLY when the budget JUST became spent (M3 cycle 3)
-      }
-      if (recall.entries === null) {
+      };
+      const parseError = (): { block: string; memoize: boolean } => {
         moduleGovernor.recordSuccess(agentId); // parse error (incl. ENOBUFS): memoized, non-budgeted
-        if (debugEnabled()) process.stderr.write(`wisdom: render agent=${agentId} memo=miss class=parse_error\n`);
-        try {
-          deps.onOutcome?.({ called: true, failureClass: 'parse_error' });
-        } catch {
-          /* GLM-2 */
-        }
+        outcome('parse_error');
         return { block: '', memoize: true };
+      };
+      let entries: WikiEntry[];
+      let indexText = '';
+      let wholeOnly = false;
+      const probed = probeBrief(path, { spawnSync: deps.spawnSync, env: deps.env });
+      if (probed.failure === 'spawn') return failed('spawn', true); // a probe that cannot spawn resets discovery
+      if (probed.capable === null) return failed('probe_timeout', false); // timeout / signal-kill: retried
+      let fromBrief: Brief | null = null;
+      if (probed.capable) {
+        const ran = runBrief(path, { spawnSync: deps.spawnSync, env: deps.env, cwd: deps.cwd });
+        if (ran.failure !== null) return failed(ran.failure, ran.failure === 'spawn');
+        if (ran.brief === null) return parseError();
+        if (ran.brief.scope !== 'none') fromBrief = ran.brief; // scope "none" falls to recall (no deadline gate here)
       }
-      if (recall.entries.length === 0) {
+      if (fromBrief !== null) {
+        entries = fromBrief.entries;
+        indexText = fromBrief.index;
+        wholeOnly = true;
+      } else {
+        const recall = recallWiki(path, SEED_QUERY, { spawnSync: deps.spawnSync, env: deps.env });
+        if (recall.failure !== null) return failed(recall.failure, true);
+        if (recall.entries === null) return parseError();
+        entries = recall.entries;
+      }
+      if (entries.length === 0) {
         moduleGovernor.recordSuccess(agentId); // zero hits
-        if (debugEnabled()) process.stderr.write(`wisdom: render agent=${agentId} memo=miss class=zero_hits\n`);
-        try {
-          deps.onOutcome?.({ called: true, failureClass: 'zero_hits' });
-        } catch {
-          /* GLM-2 */
-        }
+        outcome('zero_hits');
         return { block: '', memoize: true };
       }
       moduleGovernor.recordSuccess(agentId); // ok: resets attempts, closes a half-open breaker
@@ -492,7 +550,7 @@ export function renderWisdom(ctx: unknown, deps: RecallDeps = {}): string {
       } catch {
         /* GLM-2 */
       }
-      return { block: renderBlock(recall.entries), memoize: true };
+      return { block: renderBlock(entries, indexText, wholeOnly), memoize: true };
     } catch {
       // throw-after-allow backstop (Opus cycle-4 M1): route ANY exception to
       // recordFailure so the budget stays consistent — classed 'spawn'
@@ -522,6 +580,7 @@ export function renderWisdom(ctx: unknown, deps: RecallDeps = {}): string {
 export function resetDiscoveryCachesForTests(): void {
   acceptedCtPath = null;
   missCache = null;
+  briefCapability.clear();
   moduleGovernor._resetForTests(); // m4 cycle 6: the reset also resets the module-level governor
 }
 
@@ -569,14 +628,80 @@ export function recallWiki(ctPath: string, query: string, deps: { spawnSync?: Sp
   const entries: WikiEntry[] = [];
   for (const item of wiki) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) continue; // arrays are not dicts (m5 cycle 2)
-    const o = item as { title?: unknown; text?: unknown; id?: unknown };
+    const o = item as { title?: unknown; text?: unknown; id?: unknown; source_type?: unknown; kind?: unknown };
     const factId = validId(o.id) ? o.id : undefined;
     if (factId === undefined) continue; // v1 amendment: no valid id → cannot be deduped → dropped
-    entries.push({
+    const entry: WikiEntry = {
       title: typeof o.title === 'string' ? o.title : '',
       text: typeof o.text === 'string' ? o.text : '',
       id: factId,
-    });
+    };
+    if (typeof o.source_type === 'string') entry.source_type = o.source_type;
+    if (typeof o.kind === 'string') entry.kind = o.kind;
+    entries.push(entry);
   }
   return { entries, failure: null };
+}
+
+// ── session brief: `ct wisdom brief` capability probe + run ────────────────
+
+type BriefProbe = { capable: boolean | null; failure: 'spawn' | null };
+
+/**
+ * Does this `ct` know `wisdom brief`? Exit 0 -> true, a positive exit -> false
+ * (both memoized per path); a timeout or a signal-kill -> null (retried). A
+ * probe that cannot spawn at all is `failure: 'spawn'` (null, never memoized).
+ */
+function probeBrief(ctPath: string, deps: { spawnSync?: SpawnLike; env?: NodeJS.ProcessEnv } = {}): BriefProbe {
+  const known = briefCapability.get(ctPath);
+  if (known !== undefined) return { capable: known, failure: null };
+  const run: SpawnLike = deps.spawnSync ?? (spawnSync as unknown as SpawnLike);
+  let r: ReturnType<SpawnLike>;
+  try {
+    r = run(ctPath, BRIEF_PROBE_ARGS, {
+      ...RECALL_OPTION_BASE,
+      timeout: PROBE_TIMEOUT_MS,
+      env: deps.env ?? process.env,
+    });
+  } catch {
+    return { capable: null, failure: 'spawn' };
+  }
+  if (r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { capable: null, failure: null };
+  if (r.error) return { capable: null, failure: 'spawn' };
+  if (r.signal != null || typeof r.status !== 'number') return { capable: null, failure: null };
+  const capable = r.status === 0;
+  briefCapability.set(ctPath, capable);
+  return { capable, failure: null };
+}
+
+export function hasBriefCapability(ctPath: string, deps: { spawnSync?: SpawnLike; env?: NodeJS.ProcessEnv } = {}): boolean | null {
+  return probeBrief(ctPath, deps).capable;
+}
+
+export type BriefRun = { brief: Brief | null; failure: 'timeout' | 'exit' | 'spawn' | null };
+
+/**
+ * Run `ct wisdom brief --json` in the session folder (home when it is not a
+ * safe absolute directory). (null, null) is a parse error or schema mismatch.
+ * Never logs the folder or stderr.
+ */
+export function runBrief(ctPath: string, deps: { spawnSync?: SpawnLike; env?: NodeJS.ProcessEnv; cwd?: string | null } = {}): BriefRun {
+  const run: SpawnLike = deps.spawnSync ?? (spawnSync as unknown as SpawnLike);
+  const env = deps.env ?? process.env;
+  const home = homedir();
+  const cwd = briefCwd(deps.cwd ?? null, ctPath, env, home);
+  let r: ReturnType<SpawnLike>;
+  try {
+    r = run(ctPath, BRIEF_ARGS, { ...RECALL_OPTION_BASE, cwd, timeout: BRIEF_TIMEOUT_MS, env });
+  } catch (err) {
+    return { brief: null, failure: classifyBriefSpawnError(err, cwd, home) };
+  }
+  // same classification order as recallWiki (ENOBUFS = parse error, ETIMEDOUT,
+  // bare signal = exit, other error = spawn / vanished-cwd exit, non-zero = exit)
+  if (r.error && (r.error as NodeJS.ErrnoException).code === 'ENOBUFS') return { brief: null, failure: null };
+  if (r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { brief: null, failure: 'timeout' };
+  if (r.signal != null) return { brief: null, failure: 'exit' };
+  if (r.error) return { brief: null, failure: classifyBriefSpawnError(r.error, cwd, home) };
+  if (typeof r.status === 'number' && r.status !== 0) return { brief: null, failure: 'exit' };
+  return { brief: parseBrief((r.stdout ?? Buffer.alloc(0)).toString('utf8')), failure: null };
 }

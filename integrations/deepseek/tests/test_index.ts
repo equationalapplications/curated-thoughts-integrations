@@ -226,7 +226,7 @@ describe('apply', () => {
   });
 
   it('step >= 2: appends the activity block as an identified user message with its own source kind', async () => {
-    const block = '## Curated Thoughts — relevant to this step\n_for: run pnpm test_\n\n<!-- ct-fact:f1 --> **T** (provenance: stated)\nbody';
+    const block = '## Curated Thoughts — relevant to this step\n_for: run pnpm test_\n\n<!-- ct-fact:f1 --> **T** (provenance: user_stated)\nbody';
     const deliver = vi.spyOn(DshActivity.prototype, 'deliver').mockResolvedValue(block);
     vi.mocked(runUserTurn).mockClear();
     apply(m.ctx as unknown as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1]);
@@ -379,6 +379,17 @@ describe('wisdom section', () => {
     expect(renderWisdom).toHaveBeenCalledTimes(1);
     expect(vi.mocked(renderWisdom).mock.calls[0]![0]).toBe(assembleCtx);
     expect(out).toBe('');
+  });
+
+  it('passes the session header cwd to renderWisdom (null when absent or ctx is null)', () => {
+    apply(m.ctx as unknown as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1]);
+    const cwdOf = (i: number) => (vi.mocked(renderWisdom).mock.calls[i]![1] as { cwd?: string | null }).cwd;
+    m.sectionRegistrations[0].text({ agent: { id: 'c1', session: { header: { cwd: '/work/repo' } } } });
+    expect(cwdOf(0)).toBe('/work/repo');
+    m.sectionRegistrations[0].text({ agent: { id: 'c2' } });
+    expect(cwdOf(1)).toBeNull();
+    m.sectionRegistrations[0].text(null);
+    expect(cwdOf(2)).toBeNull();
   });
 
   it('ambient CURATED_BRAIN_DIR wins over the row default and is passed through un-expanded (absolute)', () => {

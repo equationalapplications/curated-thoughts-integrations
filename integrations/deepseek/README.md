@@ -35,7 +35,8 @@ discipline.
 
 - **Wisdom auto-inclusion** — a `curated-thoughts-wisdom` system-prompt
   section (system node 0, after the health snapshot). Once per agent the
-  plugin recalls the brain's wisdom layer through the standalone `ct` CLI and
+  plugin reads the brain's wisdom layer through the standalone `ct` CLI
+  (`ct wisdom brief`, falling back to `ct recall`) and
   renders a sanitized digest; the block is memoized so host re-renders are
   byte-identical. It is a no-op when `ct` is absent, the brain has no wiki
   wisdom, or the backend is down.

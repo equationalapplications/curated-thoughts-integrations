@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "scope": "repo+org",
+  "scope_reason": null,
+  "budget": {
+    "max_chars": 2200,
+    "used_chars": 833
+  },
+  "statements": [
+    {
+      "band": "repo",
+      "confidence": "inferred",
+      "entity_id": "hub-1",
+      "id": "fact_repo_rule",
+      "kind": "rule",
+      "source_ref": null,
+      "source_type": "user_stated",
+      "text": "Always apply schema migrations before the test suite.",
+      "title": "Run migrations before tests"
+    },
+    {
+      "band": "repo",
+      "confidence": "inferred",
+      "entity_id": "hub-1",
+      "id": "fact_repo_trap",
+      "kind": "trap",
+      "source_ref": null,
+      "source_type": "librarian_inferred",
+      "text": "CURATED_EMBED_STUB must never be set in production.",
+      "title": "Stub embeddings leak"
+    },
+    {
+      "band": "org",
+      "confidence": "inferred",
+      "entity_id": "org-1",
+      "id": "fact_org_decision",
+      "kind": "decision",
+      "source_ref": null,
+      "source_type": "user_confirmed",
+      "text": "Org decision: pnpm is the package manager.",
+      "title": "Use pnpm everywhere"
+    },
+    {
+      "band": "repo",
+      "confidence": "inferred",
+      "entity_id": "hub-1",
+      "id": "fact_plain",
+      "source_ref": null,
+      "source_type": "immutable_document",
+      "text": "A statement without a kind.",
+      "title": "Plain fact no kind"
+    }
+  ],
+  "index": {
+    "text": "Covered: repo hub-1 (3 statements, 3 shown); org org-1 (1, 1 shown). Areas not listed, surfaced when you work on their files: auth (1). More on demand: ct wisdom match --path=<file>, or wiki_context.",
+    "areas": [
+      {
+        "name": "auth",
+        "count": 1
+      }
+    ],
+    "counts": {
+      "repo": 3,
+      "org": 1
+    }
+  },
+  "omitted": {
+    "statements": 0,
+    "oversize": 0,
+    "by_tier": {
+      "rule_trap": 0,
+      "decision": 0,
+      "lesson": 0,
+      "untyped": 0
+    }
+  }
+}

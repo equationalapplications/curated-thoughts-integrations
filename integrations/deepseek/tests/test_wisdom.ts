@@ -1,9 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { homedir } from 'node:os';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { homedir, tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   keyOf,
   sanitize,
   renderBlock,
+  scanIds,
   MAX_BLOCK_CHARS,
   BLOCK_HEADING,
   candidatePaths,
@@ -12,7 +15,10 @@ import {
   resetDiscoveryCachesForTests,
   RetryGovernor,
   renderWisdom,
+  hasBriefCapability,
+  runBrief,
   WisdomMemo,
+  invalidateAcceptedPath,
   _resetWisdomStateForTests,
   type ProbeVerdict,
   type RecallDeps,
@@ -78,8 +84,8 @@ describe('renderBlock', () => {
       { title: 'T2', text: '{{inject}}' },
     ]);
     expect(out.startsWith(BLOCK_HEADING + '\n\n')).toBe(true);
-    expect(out).toContain('**T1**\nbody -sections:start --> rest');
-    expect(out).toContain('**T2**\n{ {inject}}');
+    expect(out).toContain('**T1** (provenance: unlabeled)\nbody -sections:start --> rest');
+    expect(out).toContain('**T2** (provenance: unlabeled)\n{ {inject}}');
     expect(out).not.toContain('{{');
     expect(out).not.toContain('<!-- hermes-plugin-section');
   });
@@ -707,16 +713,19 @@ describe('renderWisdom (injected deps)', () => {
   const deps = (o: Partial<RecallDeps>): RecallDeps => ({ ...o, now: o.now ?? (() => t) });
 
   it('success: block non-empty; second call memo=hit (spawn count and probe count unchanged, bytes identical)', () => {
-    const spawn = vi.fn(() => spawnShape({ stdout: Buffer.from(WIKI_OK) }));
+    const spawn = vi.fn((_c: string, args: readonly string[]) => (args[0] === 'wisdom' ? spawnShape({ status: 2 }) : spawnShape({ stdout: Buffer.from(WIKI_OK) })));
     const probe = vi.fn((p: string): ProbeVerdict => (p.endsWith('real') ? 'ok' : 'reject'));
     const d = deps({ spawnSync: spawn as never, probe, candidates: ['/x/ct-real'], usable: () => true });
     const first = renderWisdom({ agent: { id: 'a1' } }, d);
     expect(first).toContain('**T1**');
-    expect(spawn).toHaveBeenCalledTimes(1); // recall only — the injected probe bypasses spawnSync in discovery
+    const recalls = () => spawn.mock.calls.filter((c) => c[1][0] === 'recall').length;
+    expect(spawn).toHaveBeenCalledTimes(2); // brief probe (exit 2) + recall — the injected probe bypasses spawnSync in discovery
+    expect(recalls()).toBe(1);
     expect(probe).toHaveBeenCalledTimes(1);
     const second = renderWisdom({ agent: { id: 'a1' } }, d);
     expect(second).toBe(first);
-    expect(spawn).toHaveBeenCalledTimes(1); // unchanged: memo=hit, no second recall
+    expect(spawn).toHaveBeenCalledTimes(2); // unchanged: memo=hit, no second recall
+    expect(recalls()).toBe(1);
     expect(probe).toHaveBeenCalledTimes(1);
   });
 
@@ -763,7 +772,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it.each(['timeout', 'exit'] as const)('recall %s → class %s, NOT memoized at failure time; 2nd failure memoizes', (cls) => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help'
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help'
         ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') })
         : cls === 'timeout'
           ? spawnShape({ error: Object.assign(new Error('to'), { code: 'ETIMEDOUT' }) })
@@ -781,7 +790,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it('spawn failure (ENOENT) → class spawn; accepted-path cache reset verified: probe re-runs after ≥60 s (Opus cycle-7 M4)', () => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help'
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help'
         ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') })
         : spawnShape({ error: Object.assign(new Error('nope'), { code: 'ENOENT' }) }),
     );
@@ -798,7 +807,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it('two ENOENT failures for a1 (≥60 s advances) → recordFailure true → memo-hit on the third render', () => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help'
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help'
         ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') })
         : spawnShape({ error: Object.assign(new Error('nope'), { code: 'ENOENT' }) }),
     );
@@ -815,7 +824,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it('four spawn failures across agents → a fresh agent is breaker_open (the breaker SURVIVED the resets)', () => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help'
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help'
         ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') })
         : spawnShape({ error: Object.assign(new Error('nope'), { code: 'ENOENT' }) }),
     );
@@ -833,7 +842,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it('parse error / ENOBUFS → memoized (second render: spawn count unchanged)', () => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help'
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help'
         ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') })
         : spawnShape({ error: Object.assign(new Error('buf'), { code: 'ENOBUFS' }) }),
     );
@@ -846,7 +855,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it('zero hits → "" memoized', () => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help' ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') }) : spawnShape({ stdout: Buffer.from('{"wiki": []}') }),
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help' ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') }) : spawnShape({ stdout: Buffer.from('{"wiki": []}') }),
     );
     const d = deps({ spawnSync: spawn as never, candidates: ['/x/ct-real'], usable: () => true });
     expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe('');
@@ -953,7 +962,7 @@ describe('renderWisdom (injected deps)', () => {
   });
 
   it('garbage ctx (null, 42, {agent: () => {}}) → "" never throws', () => {
-    const spawn = vi.fn(() => spawnShape({ stdout: Buffer.from(WIKI_OK) }));
+    const spawn = vi.fn((_c: string, args: readonly string[]) => (args[0] === 'wisdom' ? spawnShape({ status: 2 }) : spawnShape({ stdout: Buffer.from(WIKI_OK) })));
     const probe = vi.fn((): ProbeVerdict => 'ok');
     const d = deps({ spawnSync: spawn as never, probe, candidates: ['/x/ct-real'], usable: () => true });
     expect(renderWisdom(null, d)).toBe('');
@@ -963,7 +972,7 @@ describe('renderWisdom (injected deps)', () => {
 
   it('debug logging: env set → one stderr line; env unset → nothing on stderr and console.* all silent', () => {
     const spawn = vi.fn((cmd: string, args: readonly string[]) =>
-      args[0] === '--help' ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') }) : spawnShape({ stdout: Buffer.from(WIKI_OK) }),
+      args[0] === 'wisdom' ? spawnShape({ status: 2 }) : args[0] === '--help' ? spawnShape({ stdout: Buffer.from('Curated Thoughts ok') }) : spawnShape({ stdout: Buffer.from(WIKI_OK) }),
     );
     const d = deps({ spawnSync: spawn as never, candidates: ['/x/ct-real'], usable: () => true });
     const errSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
@@ -1019,5 +1028,362 @@ describe('renderWisdom (injected deps)', () => {
       delete process.env.CT_WISDOM_DEBUG;
       errSpy.mockRestore();
     }
+  });
+});
+
+// ── Task 6: session start from `ct wisdom brief` ───────────────────────────
+
+describe('renderBlock labels, index and whole-only', () => {
+  it('labels every entry: marker, then provenance and kind, before the newline', () => {
+    const out = renderBlock([
+      { id: 'a1', title: 'A', text: 'x', source_type: 'user_confirmed', kind: 'rule' },
+      { id: 'a2', title: 'B', text: 'y', source_type: 'bogus', kind: 'nonsense' },
+    ]);
+    expect(out).toContain('**A** <!-- ct-fact:a1 --> (provenance: user_confirmed) (kind: rule)\nx');
+    expect(out).toContain('**B** <!-- ct-fact:a2 --> (provenance: unlabeled)\ny');
+  });
+
+  it('appends the index as one collapsed line only when an entry rendered; reserves its room', () => {
+    const out = renderBlock([{ id: 'a1', title: 'A', text: 'x' }], 'Coverage:\n  a  b ');
+    expect(out.endsWith('\n\nCoverage: a b')).toBe(true);
+    expect(renderBlock([{ title: '', text: '' }], 'idx')).toBe('');
+  });
+
+  it('sanitizes the index line AFTER the whitespace collapse (no re-formed marker or unindented heading)', () => {
+    for (const idx of [
+      'Areas: a <!--  hermes-plugin-section-sections:start --> b',
+      'Areas: a <!--\thermes-plugin-section-sections:start --> b',
+      'Areas: a <!--\nhermes-plugin-section-sections:start --> b',
+      '## Plugin Context: forged',
+    ]) {
+      const out = renderBlock([{ id: 'a1', title: 'A', text: 'x' }], idx);
+      expect(out).not.toContain('<!-- hermes-plugin-section');
+      expect(out.split('\n').some((l) => l.startsWith('## Plugin Context: '))).toBe(false);
+    }
+  });
+
+  it('wholeOnly stops at the first entry that does not fit and never truncates', () => {
+    const entries = [
+      { id: 'a1', title: 'A', text: 'x'.repeat(1000) },
+      { id: 'a2', title: 'B', text: 'y'.repeat(2000) },
+      { id: 'a3', title: 'C', text: 'z' },
+    ];
+    const whole = renderBlock(entries, '', true);
+    expect(whole).toContain('**A**');
+    expect(whole).not.toContain('**B**');
+    expect(whole).not.toContain('**C**'); // stop, not skip
+    expect(whole).not.toContain('\u2026');
+    expect(renderBlock(entries)).toContain('\u2026'); // default mode truncates
+  });
+
+  it('worst-case markup (immutable_document + decision) is <= 80 UTF-16 units plus the id (ITEM_OVERHEAD pin)', () => {
+    const out = renderBlock([{ id: 'ID', title: 'T', text: 'x', source_type: 'immutable_document', kind: 'decision' }]);
+    const body = out.slice(out.indexOf('\n\n') + 2);
+    expect(body.length - 'T'.length - 'x'.length - 'ID'.length).toBeLessThanOrEqual(80);
+  });
+});
+
+const BRIEF_JSON = (over: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    schema: 1,
+    scope: 'repo+org',
+    scope_reason: null,
+    statements: [
+      { id: 'b1', title: 'Rule one', text: 'always X', source_type: 'user_confirmed', kind: 'rule' },
+      { id: 'b2', title: 'Odd', text: 'maybe Y', source_type: 'weird' },
+    ],
+    index: { text: 'Areas: alpha, beta' },
+    ...over,
+  });
+
+type Spec = {
+  probe?: ReturnType<typeof spawnShape>;
+  brief?: ReturnType<typeof spawnShape> | (() => ReturnType<typeof spawnShape>);
+  recall?: ReturnType<typeof spawnShape>;
+};
+
+function briefHost(spec: Spec) {
+  const fn = vi.fn((_cmd: string, args: readonly string[], _opts: object) => {
+    if (args[0] === 'wisdom' && args[2] === '--help') return spec.probe ?? spawnShape({ status: 0 });
+    if (args[0] === 'wisdom') return typeof spec.brief === 'function' ? spec.brief() : spec.brief ?? spawnShape({ stdout: Buffer.from(BRIEF_JSON()) });
+    if (args[0] === 'recall') return spec.recall ?? spawnShape({ stdout: Buffer.from(WIKI_OK) });
+    return spawnShape({ stdout: Buffer.from('Curated Thoughts') });
+  });
+  const argvs = () => fn.mock.calls.map((c) => [...c[1]]);
+  const callsOf = (first: string, third?: string) => fn.mock.calls.filter((c) => c[1][0] === first && (third === undefined || c[1][2] === third));
+  return { fn, argvs, callsOf };
+}
+
+describe('renderWisdom (brief)', () => {
+  let t = 0;
+  const tmps: string[] = [];
+  beforeEach(() => {
+    _resetWisdomStateForTests();
+    t = 0;
+  });
+  afterEach(() => {
+    for (const d of tmps.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const mkTmp = () => {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), 'ct-brief-')));
+    tmps.push(d);
+    return d;
+  };
+  const CT = process.platform === 'win32' ? 'C:\\x\\ct-real.exe' : '/x/ct-real';
+  const deps = (host: ReturnType<typeof briefHost>, o: Partial<RecallDeps> = {}): RecallDeps => ({
+    spawnSync: host.fn as never,
+    probe: () => 'ok',
+    candidates: [CT],
+    usable: () => true,
+    env: {} as NodeJS.ProcessEnv,
+    now: () => t,
+    ...o,
+  });
+
+  it('brief rendered with labels and index', () => {
+    const host = briefHost({});
+    const out = renderWisdom({ agent: { id: 'a1' } }, deps(host));
+    expect(out).toContain('**Rule one** <!-- ct-fact:b1 --> (provenance: user_confirmed) (kind: rule)\nalways X');
+    expect(out).toContain('**Odd** <!-- ct-fact:b2 --> (provenance: unlabeled)\nmaybe Y');
+    expect(out.endsWith('\n\nAreas: alpha, beta')).toBe(true);
+    expect(host.callsOf('recall')).toHaveLength(0);
+  });
+
+  it('argv is exactly BRIEF_ARGS and cwd is the header cwd; probe argv and cwd are fixed', () => {
+    const cwd = mkTmp();
+    const host = briefHost({});
+    renderWisdom({ agent: { id: 'a1' } }, deps(host, { cwd }));
+    const probe = host.callsOf('wisdom', '--help')[0]!;
+    expect([...probe[1]]).toEqual(['wisdom', 'brief', '--help']);
+    expect((probe[2] as { cwd: string; timeout: number }).cwd).toBe(homedir());
+    expect((probe[2] as { timeout: number }).timeout).toBe(3000);
+    const brief = host.callsOf('wisdom', '--json')[0]!;
+    expect([...brief[1]]).toEqual(['wisdom', 'brief', '--json']);
+    expect((brief[2] as { cwd: string }).cwd).toBe(cwd);
+    expect((brief[2] as { timeout: number }).timeout).toBe(5000);
+    for (const a of host.argvs()) expect(a.join(' ')).not.toContain(cwd);
+  });
+
+  it('missing header cwd -> home; relative or vanished cwd -> home', () => {
+    for (const [i, cwd] of [null, undefined, 'relative/dir', join(tmpdir(), 'ct-no-such-dir-xyz')].entries()) {
+      const host = briefHost({});
+      renderWisdom({ agent: { id: `m${i}` } }, deps(host, { cwd }));
+      expect((host.callsOf('wisdom', '--json')[0]![2] as { cwd: string }).cwd).toBe(homedir());
+    }
+  });
+
+  it('a relative or empty brain-path variable in deps.env sends the brief cwd home', () => {
+    const cwd = mkTmp();
+    for (const [i, env] of [
+      { CURATED_BRAIN_DIR: 'rel/brain' },
+      { CURATED_BRAIN_DB: '' },
+      { CURATED_BRAIN_CONFIG: '' },
+    ].entries()) {
+      const host = briefHost({});
+      renderWisdom({ agent: { id: `e${i}` } }, deps(host, { cwd, env: env as NodeJS.ProcessEnv }));
+      expect((host.callsOf('wisdom', '--json')[0]![2] as { cwd: string }).cwd).toBe(homedir());
+    }
+  });
+
+  it('a discovery reset clears the brief-capability memo: the next render probes again', () => {
+    const host = briefHost({});
+    renderWisdom({ agent: { id: 'p1' } }, deps(host));
+    renderWisdom({ agent: { id: 'p2' } }, deps(host));
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(1);
+    invalidateAcceptedPath();
+    renderWisdom({ agent: { id: 'p3' } }, deps(host));
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(2);
+  });
+
+  it('an index that sanitizes to blank is dropped, not appended as whitespace', () => {
+    const block = renderBlock([{ title: 'T', text: 'x', id: 'f1' }], 'ct-fact: ct-fact:', true);
+    expect(block).toBe(block.trimEnd());
+    expect(block).toBe(renderBlock([{ title: 'T', text: 'x', id: 'f1' }], '', true));
+  });
+
+  it('empty statements -> "" memoized, no recall spawn', () => {
+    const host = briefHost({ brief: spawnShape({ stdout: Buffer.from(BRIEF_JSON({ statements: [] })) }) });
+    const outcomes: RenderOutcome[] = [];
+    const d = deps(host, { onOutcome: (o) => outcomes.push(o) });
+    expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe('');
+    expect(outcomes[0]).toEqual({ called: true, failureClass: 'zero_hits' });
+    expect(host.callsOf('recall')).toHaveLength(0);
+    const before = host.fn.mock.calls.length;
+    expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe('');
+    expect(host.fn.mock.calls.length).toBe(before);
+  });
+
+  it('scope none -> recall (labelled from the recall entry)', () => {
+    const recall = JSON.stringify({ wiki: [{ id: 'r1', title: 'R', text: 'rt', source_type: 'user_stated', kind: 'trap' }] });
+    const host = briefHost({
+      brief: spawnShape({ stdout: Buffer.from(BRIEF_JSON({ scope: 'none', statements: [] })) }),
+      recall: spawnShape({ stdout: Buffer.from(recall) }),
+    });
+    const out = renderWisdom({ agent: { id: 'a1' } }, deps(host));
+    expect(out).toContain('**R** <!-- ct-fact:r1 --> (provenance: user_stated) (kind: trap)\nrt');
+    expect(host.callsOf('recall')).toHaveLength(1);
+  });
+
+  it('not capable -> labelled recall, never a brief spawn', () => {
+    const recall = JSON.stringify({ wiki: [{ id: 'r1', title: 'R', text: 'rt', source_type: 'immutable_document' }] });
+    const host = briefHost({ probe: spawnShape({ status: 2 }), recall: spawnShape({ stdout: Buffer.from(recall) }) });
+    const out = renderWisdom({ agent: { id: 'a1' } }, deps(host));
+    expect(out).toContain('**R** <!-- ct-fact:r1 --> (provenance: immutable_document)\nrt');
+    expect(host.callsOf('wisdom', '--json')).toHaveLength(0);
+  });
+
+  it('recallWiki keeps source_type and kind only when strings', () => {
+    const stdout = Buffer.from(
+      JSON.stringify({ wiki: [{ id: 'k1', title: 'T', text: 'x', source_type: 'user_stated', kind: 'lesson' }, { id: 'k2', title: 'T', text: 'x', source_type: 5, kind: null }] }),
+    );
+    const r = recallWiki('/bin/ct', 'q', { spawnSync: vi.fn(() => spawnResult({ stdout })) as never });
+    expect(r.entries).toEqual([
+      { id: 'k1', title: 'T', text: 'x', source_type: 'user_stated', kind: 'lesson' },
+      { id: 'k2', title: 'T', text: 'x' },
+    ]);
+    expect(Object.keys(r.entries![1]!)).not.toContain('kind');
+  });
+
+  it('probe exit 2 is memoized across agents; a probe timeout is not memoized and is retried', () => {
+    const host = briefHost({ probe: spawnShape({ status: 2 }) });
+    const d = deps(host);
+    renderWisdom({ agent: { id: 'a1' } }, d);
+    renderWisdom({ agent: { id: 'a2' } }, d);
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(1);
+
+    _resetWisdomStateForTests();
+    const slow = briefHost({ probe: spawnShape({ error: Object.assign(new Error('to'), { code: 'ETIMEDOUT' }) }) });
+    const outcomes: RenderOutcome[] = [];
+    const d2 = deps(slow, { onOutcome: (o) => outcomes.push(o) });
+    expect(renderWisdom({ agent: { id: 'a1' } }, d2)).toBe('');
+    expect(outcomes[0]).toEqual({ called: true, failureClass: 'probe_timeout' });
+    t += 60_001;
+    renderWisdom({ agent: { id: 'a1' } }, d2);
+    expect(slow.callsOf('wisdom', '--help')).toHaveLength(2); // not memoized, retried
+    expect(slow.callsOf('recall')).toHaveLength(0);
+  });
+
+  it('probe exit 0 is memoized: a second agent probes zero more times', () => {
+    const host = briefHost({});
+    const d = deps(host);
+    renderWisdom({ agent: { id: 'a1' } }, d);
+    renderWisdom({ agent: { id: 'a2' } }, d);
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(1);
+    expect(host.callsOf('wisdom', '--json')).toHaveLength(2);
+  });
+
+  it('a probe killed by a signal is neither memoized nor a spawn failure', () => {
+    const host = briefHost({ probe: { ...spawnShape({ status: null }), signal: 'SIGKILL' as never } as never });
+    const probe = hasBriefCapability(CT, { spawnSync: host.fn as never, env: {} as NodeJS.ProcessEnv });
+    expect(probe).toBeNull();
+    hasBriefCapability(CT, { spawnSync: host.fn as never, env: {} as NodeJS.ProcessEnv });
+    expect(host.callsOf('wisdom', '--help')).toHaveLength(2);
+  });
+
+  it('a probe that cannot spawn is class spawn and resets discovery (re-probe after the cooldown)', () => {
+    const host = briefHost({ probe: spawnShape({ error: Object.assign(new Error('nope'), { code: 'EACCES' }) }) });
+    const probeFn = vi.fn((): ProbeVerdict => 'ok');
+    const outcomes: RenderOutcome[] = [];
+    const d = deps(host, { probe: probeFn, onOutcome: (o) => outcomes.push(o) });
+    expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe('');
+    expect(outcomes[0]).toEqual({ called: true, failureClass: 'spawn' });
+    t += 60_001;
+    renderWisdom({ agent: { id: 'a1' } }, d);
+    expect(probeFn).toHaveBeenCalledTimes(2); // accepted path was invalidated
+  });
+
+  it('memo returns identical bytes with no further spawn', () => {
+    const host = briefHost({});
+    const d = deps(host);
+    const first = renderWisdom({ agent: { id: 'a1' } }, d);
+    const calls = host.fn.mock.calls.length;
+    expect(first).not.toBe('');
+    expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe(first);
+    expect(host.fn.mock.calls.length).toBe(calls);
+  });
+
+  it('brief timeout and exit -> "" not memoized, classed as recall classes, discovery kept', () => {
+    for (const [cls, shape] of [
+      ['timeout', spawnShape({ error: Object.assign(new Error('to'), { code: 'ETIMEDOUT' }) })],
+      ['exit', spawnShape({ status: 1 })],
+    ] as const) {
+      _resetWisdomStateForTests();
+      const host = briefHost({ brief: shape });
+      const probeFn = vi.fn((): ProbeVerdict => 'ok');
+      const outcomes: RenderOutcome[] = [];
+      const d = deps(host, { probe: probeFn, onOutcome: (o) => outcomes.push(o) });
+      expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe('');
+      expect(outcomes[0]).toEqual({ called: true, failureClass: 'timeout' === cls ? 'timeout' : 'exit' });
+      t += 60_001;
+      renderWisdom({ agent: { id: 'a1' } }, d);
+      expect(host.callsOf('wisdom', '--json')).toHaveLength(2); // retried
+    }
+  });
+
+  it('brief spawn error is class spawn (discovery reset); unparseable brief is parse_error, memoized', () => {
+    const bad = briefHost({ brief: spawnShape({ error: Object.assign(new Error('nope'), { code: 'EACCES' }) }) });
+    const outcomes: RenderOutcome[] = [];
+    renderWisdom({ agent: { id: 'a1' } }, deps(bad, { onOutcome: (o) => outcomes.push(o) }));
+    expect(outcomes[0]?.failureClass).toBe('spawn');
+
+    _resetWisdomStateForTests();
+    for (const stdout of ['not json', BRIEF_JSON({ scope: undefined }), BRIEF_JSON({ schema: 2 })]) {
+      _resetWisdomStateForTests();
+      const host = briefHost({ brief: spawnShape({ stdout: Buffer.from(stdout) }) });
+      const out2: RenderOutcome[] = [];
+      const d = deps(host, { onOutcome: (o) => out2.push(o) });
+      expect(renderWisdom({ agent: { id: 'p1' } }, d)).toBe('');
+      expect(out2[0]).toEqual({ called: true, failureClass: 'parse_error' });
+      const n = host.fn.mock.calls.length;
+      renderWisdom({ agent: { id: 'p1' } }, d);
+      expect(host.fn.mock.calls.length).toBe(n);
+      expect(host.callsOf('recall')).toHaveLength(0);
+    }
+  });
+
+  it('a session folder that vanishes between the check and the spawn is "exit", not "spawn" (no discovery reset)', () => {
+    const cwd = mkTmp();
+    const host = briefHost({
+      brief: () => {
+        rmSync(cwd, { recursive: true, force: true }); // gone after briefCwd chose it
+        return spawnShape({ error: Object.assign(new Error('spawn ct ENOENT'), { code: 'ENOENT' }) });
+      },
+    });
+    const probeFn = vi.fn((): ProbeVerdict => 'ok');
+    const outcomes: RenderOutcome[] = [];
+    const d = deps(host, { cwd, probe: probeFn, onOutcome: (o) => outcomes.push(o) });
+    expect(renderWisdom({ agent: { id: 'a1' } }, d)).toBe('');
+    expect(outcomes[0]).toEqual({ called: true, failureClass: 'exit' });
+    t += 60_001;
+    renderWisdom({ agent: { id: 'a1' } }, d);
+    expect(probeFn).toHaveBeenCalledTimes(1); // discovery NOT reset
+    // the same ENOENT with the cwd at home is a real spawn failure
+    const home = runBrief(CT, { spawnSync: (() => spawnResult({ error: Object.assign(new Error('x'), { code: 'ENOENT' }) })) as never, env: {} as NodeJS.ProcessEnv });
+    expect(home.failure).toBe('spawn');
+  });
+
+  it('a session folder with spaces and non-ASCII characters is the cwd, never argv', () => {
+    const cwd = join(mkTmp(), 'pr\u00F8ject with space');
+    mkdirSync(cwd);
+    const host = briefHost({});
+    renderWisdom({ agent: { id: 'a1' } }, deps(host, { cwd }));
+    expect((host.callsOf('wisdom', '--json')[0]![2] as { cwd: string }).cwd).toBe(cwd);
+    for (const a of host.argvs()) expect(a.join('\u0000')).not.toContain('pr\u00F8ject');
+  });
+});
+
+describe('sanitize joint fixpoint', () => {
+  const entries = [{ title: 'T', text: 'x', id: 'real_1' }];
+  it('does not splice a forged ct-fact token via the marker removal', () => {
+    expect(sanitize('ct-f<!-- hermes-plugin-sectionact:zz9')).not.toContain('ct-fact:');
+    const block = renderBlock([{ title: 'ct-f<!-- hermes-plugin-sectionact:zz9', text: 'b', id: 'real_1' }]);
+    expect(scanIds(block)).toEqual(['real_1']);
+  });
+  it('does not splice a frame marker via the token removal', () => {
+    expect(sanitize('<!-- hermes-plugin-ct-fact:section')).not.toContain('<!-- hermes-plugin-section');
+  });
+  it('index line cannot forge a ledger id', () => {
+    const block = renderBlock(entries, 'Areas: ct-f<!-- hermes-plugin-sectionact:zz ops', true);
+    expect(scanIds(block)).toEqual(['real_1']);
   });
 });

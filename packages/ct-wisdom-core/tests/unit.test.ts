@@ -123,10 +123,120 @@ describe('renderBlock', () => {
       ],
       corrections: [],
     });
-    expect(out.text).toContain('**X**\n');
+    expect(out.text).toContain('**X** (provenance: unlabeled)\n');
     // The forged marker inside the invalid entry's text must not survive.
     expect(out.text).not.toContain('ct-fact:fact_01');
     expect(out.deliveredIds).toEqual(['fact_03']);
+  });
+
+  it('entry line carries provenance and kind', () => {
+    const { text } = renderBlock({
+      entries: [
+        { id: 'fact_01', title: 'T1', text: 'b', provenance: 'user_stated', kind: 'rule' },
+        { id: 'bad id', title: 'X', text: 'b', provenance: 'user_confirmed' },
+      ],
+      corrections: [],
+    });
+    expect(text).toContain(
+      `**T1** ${marker('fact_01')} (provenance: user_stated) (kind: rule)\nb`,
+    );
+    expect(text).toContain('**X** (provenance: user_confirmed)\nb');
+  });
+
+  it('correction labels precede supersedes', () => {
+    const { text } = renderBlock({
+      entries: [],
+      corrections: [
+        { id: 'fact_02', title: 'T2', text: 'fix', supersedes: ['fact_01'], provenance: 'immutable_document', kind: 'trap' },
+      ],
+    });
+    expect(text).toContain(
+      `**Correction: T2** ${marker('fact_02')} (provenance: immutable_document) (kind: trap) (supersedes ${marker('fact_01')})\nfix`,
+    );
+  });
+
+  it('out-of-vocab provenance renders unlabeled and bad kind is dropped', () => {
+    const { text } = renderBlock({
+      entries: [
+        { id: 'fact_01', title: 'T1', text: 'b', provenance: 'hacked', kind: 'nope' },
+        { id: 'fact_03', title: 'T3', text: 'b' },
+      ],
+      corrections: [],
+    });
+    expect(text).toContain(`**T1** ${marker('fact_01')} (provenance: unlabeled)\nb`);
+    expect(text).toContain(`**T3** ${marker('fact_03')} (provenance: unlabeled)\nb`);
+    expect(text).not.toContain('(kind:');
+  });
+
+  it('truncateBlock keeps delivered-id bookkeeping correct with longer lines', () => {
+    const entries = Array.from({ length: 6 }, (_, i) => ({
+      id: `fact_0${i}`,
+      title: 'T',
+      text: 'y'.repeat(300),
+      provenance: 'user_stated',
+      kind: 'rule',
+    }));
+    const { text, deliveredIds } = renderBlock({ entries, corrections: [] }, 800);
+    for (const id of deliveredIds) expect(text).toContain(marker(id));
+    for (const e of entries) {
+      if (!deliveredIds.includes(e.id)) expect(text).not.toContain(marker(e.id));
+    }
+    expect(deliveredIds.length).toBeLessThan(6);
+  });
+
+  it('never cuts a labelled title line: a header that cannot fit drops the fact', () => {
+    // CodeRabbit #102: head+tail cut "(provenance: user_stated)" in half while
+    // f1 still counted as delivered.
+    const entry = { id: 'f1', title: 'T', text: 'BODY', provenance: 'user_stated' };
+    expect(renderBlock({ entries: [entry], corrections: [] }, 40)).toEqual({
+      text: '',
+      deliveredIds: [],
+    });
+    const cut = renderBlock(
+      { entries: [{ ...entry, text: 'x'.repeat(200) }], corrections: [] },
+      100,
+    );
+    expect(cut.text.startsWith(`**T** ${marker('f1')} (provenance: user_stated)\nx`)).toBe(true);
+    expect(cut.text.endsWith('…')).toBe(true);
+    expect(cut.text.length).toBeLessThanOrEqual(100);
+    expect(cut.deliveredIds).toEqual(['f1']);
+  });
+
+  it('over budget, corrections keep their budget and every kept header is whole', () => {
+    const out = renderBlock(
+      {
+        entries: [{ id: 'fact_01', title: 'T', text: 'y'.repeat(400), provenance: 'user_stated' }],
+        corrections: [
+          { id: 'fact_02', title: 'C', text: 'fix', supersedes: ['fact_03'], provenance: 'user_stated', kind: 'rule' },
+        ],
+      },
+      200,
+    );
+    expect(out.deliveredIds).toEqual(['fact_02', 'fact_01']);
+    expect(out.text.startsWith(
+      `**Correction: C** ${marker('fact_02')} (provenance: user_stated) (kind: rule) (supersedes ${marker('fact_03')})\nfix`,
+    )).toBe(true);
+    expect(out.text).toContain(`**T** ${marker('fact_01')} (provenance: user_stated)\ny`);
+    expect(out.text.length).toBeLessThanOrEqual(200);
+  });
+
+  it('an entry whose labelled header cannot fit is skipped, not cut', () => {
+    const out = renderBlock(
+      {
+        entries: [
+          { id: 'fact_01', title: 'A', text: 'y'.repeat(60), provenance: 'user_stated' },
+          { id: 'fact_02', title: 'B'.repeat(80), text: 'z', provenance: 'user_stated' },
+        ],
+        corrections: [],
+      },
+      130,
+    );
+    expect(out.deliveredIds).toEqual(['fact_01']);
+    expect(out.text).not.toContain('BBBB');
+  });
+
+  it('a block that fits is unchanged by the budget', () => {
+    expect(renderBlock(match, 100_000).text).toBe(renderBlock(match).text);
   });
 
   it('enforces the char budget', () => {

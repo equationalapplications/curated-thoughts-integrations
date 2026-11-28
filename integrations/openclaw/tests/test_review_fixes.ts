@@ -62,7 +62,7 @@ describe('2. process-wide state follows the CURRENT registration config', () => 
     const dir = mkdtempSync(join(tmpdir(), 'ocl-ct-'));
     const log = join(dir, 'brain.log');
     const ct = join(dir, 'ct');
-    writeFileSync(ct, `#!${process.execPath}\nconst a = process.argv.slice(2);\nrequire('fs').appendFileSync(${JSON.stringify(log)}, (process.env.CURATED_BRAIN_DIR || '') + ' ' + a[0] + '\\n');\nif (a[0] === '--help') process.stdout.write('Curated Thoughts');\nelse if (a[0] === 'recall') process.stdout.write('{"wiki":[]}');\nelse process.stdout.write('usage');\n`);
+    writeFileSync(ct, `#!${process.execPath}\nconst a = process.argv.slice(2);\nrequire('fs').appendFileSync(${JSON.stringify(log)}, (process.env.CURATED_BRAIN_DIR || '') + ' ' + a[0] + '\\n');\nif (a[0] === '--help') process.stdout.write('Curated Thoughts');\nelse if (a[0] === 'wisdom' && a[1] === 'brief') process.exit(2);\nelse if (a[0] === 'recall') process.stdout.write('{"wiki":[]}');\nelse process.stdout.write('usage');\n`);
     chmodSync(ct, 0o755);
     const holder = {};
     const deps = { env: { PATH: '/usr/bin:/bin', HOME: dir }, candidates: () => [ct], usable: () => true };

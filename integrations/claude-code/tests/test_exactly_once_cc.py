@@ -83,7 +83,10 @@ class TestExactlyOnceClaudeCode(unittest.TestCase):
             (ct_wisdom, "discover_ct", lambda env=None: ("/fake/ct", None)),
             (ct_wisdom_live, "has_match_capability", lambda p: True),
             (ct_wisdom_live, "match_wisdom", self.fake_match),
-            (ct_wisdom, "recall_wiki", lambda p, q: ([("T" + f, "body " + f, f) for f in self.boot], None)),
+            (ct_wisdom, "has_brief_capability", lambda p: True),
+            (ct_wisdom, "run_brief", lambda p, cwd: (ct_wisdom.Brief(
+                "repo", [("T" + f, "body " + f, f, None, None) for f in self.boot], "Covered: x"), None)),
+            (ct_wisdom, "recall_wiki", lambda p, q: ([], None)),
         ]:
             orig = getattr(mod, name)
             setattr(mod, name, value)

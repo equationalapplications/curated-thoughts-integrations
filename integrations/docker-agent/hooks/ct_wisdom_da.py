@@ -70,6 +70,7 @@ STORE_MAX_AGE = ct_hook_store.STORE_MAX_AGE
 CT_CACHE_MAX_AGE = 86400
 RECENT_KEYS_MAX = ct_wisdom_activity.RECENT_KEYS_MAX
 CLAIMS_MAX = 64
+BOOTSTRAP_BUDGET = 18.0  # seconds of ct time for one session-start fetch (brief + recall)
 PROMPT_BUDGET = 8.0  # seconds of ct time per user_prompt_submit (hook timeout 10 s)
 _clock = time.monotonic
 # The size limiter (limit_large_tool_results) cuts results over 51 200 bytes
@@ -171,9 +172,17 @@ def new_store(session_id, state="pending"):
         # The bootstrap recall, cached while the session is pending: None
         # until a recall answered (a transient failure is retried, spec D5),
         # then the entries [[title, text, id], ...] the first model call
-        # renders and the first message's match excludes.
+        # renders and the first message's match excludes. Items are
+        # [title, text, id, provenance, kind] ("" when absent); 3-item lists
+        # from an older version stay valid.
         "boot_entries": None,
         "boot_attempts": 0,
+        # Where boot_entries came from ("brief" | "recall"), the brief's
+        # coverage index line, and whether the brief answered scope "none"
+        # (later calls then go straight to the recall).
+        "boot_source": "recall",
+        "boot_index": "",
+        "brief_scope_none": False,
         # {tool_use_id: block} for the last CLAIMS_MAX deliveries. The shell
         # tool streams each output chunk through tool_response_transform
         # (pkg/tools/builtin/shell/shell.go:68-72 -> callRuntime.EmitOutput)
@@ -230,8 +239,14 @@ def _valid_store(data, session_id):
         return False
     entries = data.get("boot_entries")
     if entries is not None and not (isinstance(entries, list) and all(
-            isinstance(e, list) and len(e) == 3 and all(isinstance(x, str) for x in e)
+            isinstance(e, list) and len(e) in (3, 5) and all(isinstance(x, str) for x in e)
             for e in entries)):
+        return False
+    if data.get("boot_source", "recall") not in ("brief", "recall"):
+        return False
+    if not isinstance(data.get("boot_index", ""), str):
+        return False
+    if not isinstance(data.get("brief_scope_none", False), bool):
         return False
     return all(
         isinstance(data.get(f), list) and all(isinstance(i, str) for i in data[f])
@@ -239,14 +254,37 @@ def _valid_store(data, session_id):
     )
 
 
+_READ_TRIES = 5
+_READ_RETRY_WAIT = 0.02  # seconds between tries
+
+
 def load_store(wdir, session_id):
-    """The session's store, or None when missing, unreadable or invalid."""
-    try:
-        with open(session_path(wdir, session_id), encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
+    """The session's store, or None when missing, unreadable or invalid.
+
+    A read that fails while the file exists is retried briefly: on Windows
+    a concurrent os.replace or a file scanner makes open() fail for a moment,
+    and reading that as "no store" fails open (a recall result would reach
+    the model un-deduped). A missing file or bad JSON is final at once."""
+    path = session_path(wdir, session_id)
+    for attempt in range(_READ_TRIES):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            break
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return None
+        except OSError:
+            if attempt == _READ_TRIES - 1:
+                return None
+            time.sleep(_READ_RETRY_WAIT)
+    if not _valid_store(data, session_id):
         return None
-    return data if _valid_store(data, session_id) else None
+    data.setdefault("boot_source", "recall")
+    data.setdefault("boot_index", "")
+    data.setdefault("brief_scope_none", False)
+    return data
 
 
 _atomic_write = ct_hook_store.atomic_write
@@ -298,10 +336,7 @@ def discovery_key(view):
     return hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()
 
 
-def read_ct_cache(wdir, view, now=None):
-    """(path, capable) from a fresh cache written under this discovery view
-    whose binary is unchanged, else None."""
-    now = time.time() if now is None else now
+def _read_ct_record(wdir, view, now):
     try:
         with open(_ct_cache_path(wdir), encoding="utf-8") as handle:
             data = json.load(handle)
@@ -309,21 +344,53 @@ def read_ct_cache(wdir, view, now=None):
         return None
     if not isinstance(data, dict):
         return None
-    path, sig, capable, at = data.get("path"), data.get("sig"), data.get("capable"), data.get("at")
-    if not isinstance(path, str) or not isinstance(capable, bool) or not isinstance(at, (int, float)):
+    path, sig, at = data.get("path"), data.get("sig"), data.get("at")
+    if not isinstance(path, str) or not isinstance(sig, list) or not isinstance(at, (int, float)):
         return None
-    if data.get("view") != discovery_key(view):
+    if data.get("view") != discovery_key(view) or now - at > CT_CACHE_MAX_AGE:
         return None
-    if now - at > CT_CACHE_MAX_AGE or sig != _file_sig(path):
-        return None
-    return path, capable
+    return data
 
 
-def write_ct_cache(wdir, view, path, capable):
+def read_ct_cache(wdir, view, now=None):
+    """{"path", "capable", "brief"} from a fresh cache written under this
+    discovery view whose binary is unchanged, else None. `capable` (`wisdom
+    match`) and `brief` are each True/False, or None when not yet learned."""
+    now = time.time() if now is None else now
+    data = _read_ct_record(wdir, view, now)
+    if data is None or data["sig"] != _file_sig(data["path"]):
+        return None
+    return {"path": data["path"],
+            "capable": data["capable"] if isinstance(data.get("capable"), bool) else None,
+            "brief": data["brief"] if isinstance(data.get("brief"), bool) else None}
+
+
+def write_ct_cache(wdir, view, path, capable=None, brief=None, sig=None):
+    """Record what is known about `path`, merging into an unexpired record
+    with the same path, sig and view (the old `at` is kept); anything else
+    replaces the record.
+
+    `sig`, when given, is the binary's signature taken BEFORE the probe that
+    learned `capable`/`brief`: if the binary was replaced since, nothing is
+    written, so a flag is only ever stored under the binary that reported it."""
+    current = _file_sig(path)
+    if current is None or (sig is not None and sig != current):
+        return
+    sig = current
+    now = time.time()
+    record = {"path": path, "sig": sig, "at": now, "view": discovery_key(view)}
+    old = _read_ct_record(wdir, view, now)
+    if old is not None and old["path"] == path and old["sig"] == sig:
+        record["at"] = old["at"]  # a merge never extends the other field's life
+        for key in ("capable", "brief"):
+            if isinstance(old.get(key), bool):
+                record[key] = old[key]
+    if capable is not None:
+        record["capable"] = bool(capable)
+    if brief is not None:
+        record["brief"] = bool(brief)
     try:
-        _atomic_write(_ct_cache_path(wdir), {
-            "path": path, "sig": _file_sig(path), "capable": bool(capable), "at": time.time(),
-            "view": discovery_key(view)})
+        _atomic_write(_ct_cache_path(wdir), record)
     except OSError:
         pass
 
@@ -338,14 +405,16 @@ def drop_ct_cache(wdir):
 def find_ct(wdir, view, need_match):
     """(path, failure_class). With need_match, `ct wisdom match` must exist."""
     cached = read_ct_cache(wdir, view)
-    if cached is not None:
-        path, capable = cached
-        if not need_match or capable:
-            return path, None
+    if cached is not None and cached["capable"] is not None:
+        if not need_match or cached["capable"]:
+            return cached["path"], None
         return None, "capability_missing"
-    path, dclass = ct_wisdom.discover_ct(env=view)
-    if path is None:
-        return None, dclass or "discovery_miss"
+    if cached is not None:
+        path = cached["path"]  # capability unknown (only the brief was recorded)
+    else:
+        path, dclass = ct_wisdom.discover_ct(env=view)
+        if path is None:
+            return None, dclass or "discovery_miss"
     capable = ct_wisdom_live.has_match_capability(path)
     if capable is not None:
         write_ct_cache(wdir, view, path, capable)
@@ -413,56 +482,102 @@ def render_deferred_block(entries, corrections, ledger):
 BOOTSTRAP_TRIES = 3  # model calls a pending session retries a transient recall failure
 
 
-def recall_bootstrap(view, wdir, cwd):
-    """The bootstrap recall: (entries, transient). `entries` is a list of
-    [title, text, id] (possibly empty) when CT answered; None with
-    transient=True when the failure may clear (ct_wisdom's memo rule: a
-    discovery miss, a probe timeout, a recall timeout / exit / spawn and an
-    open breaker are NOT final). A parse error is final (entries []).
-    Timeouts and exits feed the shared breaker."""
+_NOT_STARTED = ct_wisdom.BootResult(None, "", None, "not_started", None, False)
+
+
+def recall_bootstrap(view, wdir, cwd, *, deadline=None, may_probe=True,
+                     recall_on_none=True, scope_none=False):
+    """The session-start fetch (ct_wisdom.fetch_bootstrap: the brief, else the
+    seed recall) behind the breaker and the ct cache. Returns a BootResult.
+    Timeouts and exits feed the shared breaker; a spawn failure resets
+    discovery; "not_started" touches neither. A discovery miss or an open
+    breaker is a transient failure of its own ("discovery_miss",
+    "breaker_open"); a learned brief capability is persisted."""
     try:
         breaker = breaker_for(wdir)
         if breaker.is_open():
-            return None, True
+            return _NOT_STARTED._replace(failure="breaker_open", scope_none=scope_none)
         path, _dclass = find_ct(wdir, view, need_match=False)
         if path is None:
-            return None, True
-        entries, rclass = ct_wisdom.recall_wiki(
-            path, ct_wisdom.query_for({"cwd": cwd if isinstance(cwd, str) else ""}))
-        if rclass is not None:
-            _after_ct_failure(wdir, rclass, breaker)
-            return None, True
-        breaker.record_success()
-        return [[e[0], e[1], e[2]] for e in (entries or [])], False
+            return _NOT_STARTED._replace(failure="discovery_miss", scope_none=scope_none)
+        cached = read_ct_cache(wdir, view)
+        brief_capable = cached["brief"] if cached is not None and cached["path"] == path else None
+        sig = _file_sig(path)  # before the probe: the flag belongs to this binary
+        # The child inherits os.environ, so that is what the cwd-safety
+        # check must see.
+        result = ct_wisdom.fetch_bootstrap(
+            path, cwd if isinstance(cwd, str) else "", env=os.environ, deadline=deadline,
+            brief_capable=brief_capable, may_probe=may_probe, scope_none=scope_none,
+            recall_on_none=recall_on_none)
+        if result.failure in ("timeout", "exit", "spawn"):
+            _after_ct_failure(wdir, result.failure, breaker)
+        elif result.failure in (None, "parse_error"):
+            breaker.record_success()
+        # Learned in this call. Not after a spawn failure: its handler just
+        # dropped ct.json, and rewriting it would point the next find_ct at
+        # the binary that failed to start instead of rediscovering.
+        if brief_capable is None and result.brief is not None and result.failure != "spawn":
+            write_ct_cache(wdir, view, path, brief=result.brief, sig=sig)
+        return result
     except Exception:
-        logger.debug("wisdom-da: bootstrap recall failed", exc_info=True)
-        return None, True
+        logger.debug("wisdom-da: bootstrap fetch failed", exc_info=True)
+        return _NOT_STARTED._replace(failure="exit", scope_none=scope_none)
 
 
-def render_bootstrap(entries, exclude):
-    """The v1 bootstrap block (Hermes render_block) from recalled entries,
-    dropping the ones already in context; "" when nothing is left."""
+def render_bootstrap(entries, exclude, index="", source="recall"):
+    """The bootstrap block from stored entries, dropping the ones already in
+    context; "" when nothing is left (the index goes with them)."""
     kept = [tuple(e) for e in entries if e[2] not in exclude]
-    return ct_wisdom.render_block(kept) if kept else ""
+    if not kept:
+        return ""
+    brief = source == "brief"
+    return ct_wisdom.render_block(kept, index if brief else "", whole_only=brief)
 
 
-def ensure_boot_entries(view, wdir, sid, cwd):
-    """For a pending session: the cached bootstrap recall, recalling (and
-    caching) it when none is stored yet. Returns (entries | None, store)."""
+def boot_carried_ids(store):
+    """Ids the pending session's bootstrap block will actually carry. The
+    brief renders whole statements only and stops at the first that misses,
+    so a stored entry past that point never reaches the model and must stay
+    eligible for live delivery."""
+    return ct_ledger.scan_ids(render_bootstrap(
+        store["boot_entries"] or [], set(exclude_of(store)), store["boot_index"],
+        store["boot_source"]))
+
+
+def ensure_boot_entries(view, wdir, sid, cwd, *, deadline=None, may_probe=True,
+                        recall_on_none=True):
+    """For a pending session: the cached bootstrap, fetching (and caching) it
+    when none is stored yet. Returns (entries | None, store)."""
     store = load_store(wdir, sid)
     if store is not None and store["boot_entries"] is not None:
         return store["boot_entries"], store
-    entries, transient = recall_bootstrap(view, wdir, cwd)
+    result = recall_bootstrap(
+        view, wdir, cwd, deadline=deadline, may_probe=may_probe, recall_on_none=recall_on_none,
+        scope_none=bool(store and store["brief_scope_none"]))
     with locked(session_path(wdir, sid)):
         cur = load_store(wdir, sid) or new_store(sid)
         if cur["state"] == "pending" and cur["boot_entries"] is None:
-            if transient:
-                cur["boot_attempts"] += 1
+            dirty = False
+            if result.scope_none and not cur["brief_scope_none"]:
+                cur["brief_scope_none"], dirty = True, True
+            if result.failure == "not_started":
+                pass  # nothing ran: no attempt counted, nothing stored
+            elif result.failure not in (None, "parse_error"):
+                cur["boot_attempts"] += 1  # transient: retried next call (spec D5)
                 if cur["boot_attempts"] >= BOOTSTRAP_TRIES:
                     cur["boot_entries"] = []  # give up: no block for this session
+                dirty = True
+            elif result.failure == "parse_error":
+                cur["boot_entries"], dirty = [], True  # final
             else:
-                cur["boot_entries"] = entries
-            save_store(wdir, sid, cur)
+                cur["boot_entries"] = [
+                    [x if isinstance(x, str) else "" for x in (list(e) + [None, None])[:5]]
+                    for e in result.entries or []]
+                cur["boot_source"] = result.source or "recall"
+                cur["boot_index"] = result.index or ""
+                dirty = True
+            if dirty:
+                save_store(wdir, sid, cur)
     return cur["boot_entries"], cur
 
 
@@ -565,12 +680,14 @@ def before_llm_call(payload, view):
         seen = scan_messages(messages)
         prune(wdir)
         try:
-            entries, store = ensure_boot_entries(view, wdir, sid, payload.get("cwd"))
+            entries, store = ensure_boot_entries(
+                view, wdir, sid, payload.get("cwd"), deadline=_clock() + BOOTSTRAP_BUDGET)
             if entries is None:
                 # A transient recall failure: stay pending (no block, no
                 # deliveries) and retry on the next model call (spec D5).
                 return _skip(view, sid, "bootstrap_retry")
-            block = render_bootstrap(entries, set(seen))
+            block = render_bootstrap(
+                entries, set(seen), store["boot_index"], store["boot_source"])
             with locked(session_path(wdir, sid)):
                 cur = load_store(wdir, sid) or new_store(sid)
                 if cur["state"] == "off":
@@ -675,8 +792,10 @@ def user_prompt_submit(payload, view):
         # Started only when it can end in time; the match below then runs
         # only if its own timeout still fits, so the total stays <= budget.
         if entries is None and deadline - _clock() >= ct_wisdom.RECALL_TIMEOUT:
-            entries, store = ensure_boot_entries(view, wdir, sid, payload.get("cwd"))
-        boot = ct_ledger.scan_ids(render_bootstrap(entries or [], set(exclude)))
+            entries, store = ensure_boot_entries(
+                view, wdir, sid, payload.get("cwd"), deadline=deadline,
+                may_probe=False, recall_on_none=False)
+        boot = boot_carried_ids(dict(store, boot_entries=entries))
         exclude = (boot + exclude)[: ct_wisdom_live.EXCLUDE_MAX]
     if deadline - _clock() < ct_wisdom_live.LIVE_TIMEOUT:
         breaker.record_failure()
@@ -692,7 +811,7 @@ def user_prompt_submit(payload, view):
         cur = load_store(wdir, sid)
         if cur is None or cur["state"] == "off":
             return _skip(view, sid, "store_changed", channel=channel, record=True)
-        ledger = ledger_of(cur) | {e[2] for e in cur["boot_entries"] or []}
+        ledger = ledger_of(cur) | set(boot_carried_ids(cur))
         if transient and cur["state"] == "on":
             block, delivered = ct_wisdom_live.render_live_block(
                 result["entries"], result["corrections"], ledger)

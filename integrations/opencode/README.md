@@ -37,8 +37,8 @@ Needs the standalone `ct` CLI from Curated Thoughts ≥ 3.3.0 (`ct wisdom match`
 on `PATH` or at a standard location. Without it, the plugin skips wisdom and
 works as before.
 
-- **Bootstrap (first turn).** The plugin runs one `ct recall` against the
-  wisdom layer and attaches the result, at most 2500 characters, to your first
+- **Bootstrap (first turn).** The plugin runs `ct wisdom brief` (falling back to
+  `ct recall`) against the wisdom layer and attaches the result, at most 2500 characters, to your first
   message.
 - **Live delivery (every turn).** In the `chat.message` hook, before the model
   runs, the plugin asks `ct wisdom match` which facts relevant to your message

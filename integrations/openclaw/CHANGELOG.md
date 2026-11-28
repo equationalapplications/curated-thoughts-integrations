@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.8 — 2026-11-28
+
+- Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain. OpenClaw's brief is company-only (no project folder at session start).
+- Changed: provenance and kind labels now appear in session-start, live and activity blocks. Provenance outside CT's vocabulary renders `unlabeled`.
+- Security: the sanitizer now strips the `ct-fact:` token and the Hermes frame marker to a joint fixpoint, so a fact can no longer splice a forged ledger id.
+- Fixed: a live block over its size budget no longer cuts a fact's title line, so a delivered fact always shows its marker and complete provenance and kind labels. A fact whose title line cannot fit is left out and not counted as delivered, and corrections keep their budget first (as in Hermes).
+
 ## 0.3.7 — 2026-11-09
 
 - Internal: enforce the 14-day dependency release-age gate (pnpm minimumReleaseAge) in this integration's project config; no behavior change.

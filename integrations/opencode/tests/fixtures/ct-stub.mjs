@@ -14,13 +14,16 @@
 //   CT_STUB_MATCH_ACTIVITY, when set, answers the autonomous-work calls
 //        (`--max 1`) instead of CT_STUB_MATCH (same exclude rule).
 //   CT_STUB_MATCH_TIMEOUT=1 makes `wisdom match` hang (timeout path).
-// Every invocation appends one JSON line {argv} to $CT_STUB_LOG when set.
+//   ct wisdom brief --help          → exit $CT_STUB_BRIEF_HELP_EXIT          (default 2: not capable)
+//   ct wisdom brief --json          → {"schema":1,"scope":$CT_STUB_BRIEF_SCOPE (default "repo"),
+//                                      "statements":$CT_STUB_BRIEF,"index":{"text":$CT_STUB_BRIEF_INDEX}}
+// Every invocation appends one JSON line {argv, cwd} to $CT_STUB_LOG when set.
 import { appendFileSync } from 'node:fs';
 
 const argv = process.argv.slice(2);
 if (process.env.CT_STUB_LOG) {
   try {
-    appendFileSync(process.env.CT_STUB_LOG, `${JSON.stringify({ argv })}\n`);
+    appendFileSync(process.env.CT_STUB_LOG, `${JSON.stringify({ argv, cwd: process.cwd() })}\n`);
   } catch {
     /* logging is best-effort */
   }
@@ -44,7 +47,21 @@ if (argv[0] === 'recall') {
   process.exit(0);
 }
 
-if (argv[0] === 'wisdom' && argv[1] === 'match') {
+if (argv[0] === 'wisdom' && argv[1] === 'brief') {
+  if (argv.includes('--help')) {
+    process.stdout.write('usage: ct wisdom brief [--json]\n');
+    process.exit(Number(process.env.CT_STUB_BRIEF_HELP_EXIT ?? '2'));
+  }
+  process.stdout.write(
+    JSON.stringify({
+      schema: 1,
+      scope: process.env.CT_STUB_BRIEF_SCOPE ?? 'repo',
+      statements: json('CT_STUB_BRIEF', []),
+      index: { text: process.env.CT_STUB_BRIEF_INDEX ?? '' },
+    }),
+  );
+  process.exit(0);
+} else if (argv[0] === 'wisdom' && argv[1] === 'match') {
   if (argv.includes('--help')) {
     process.stdout.write('usage: ct wisdom match [--json] [--max N] [--exclude=ID] -- QUERY\n');
     process.exit(Number(process.env.CT_STUB_MATCH_HELP_EXIT ?? '0'));

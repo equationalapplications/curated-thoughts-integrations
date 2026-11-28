@@ -16,6 +16,9 @@ export interface Fact { id: string; title: string; text: string }
 export class FakeCt {
   calls: SpawnLike[] = [];
   bootstrap: Fact[] = [];
+  /** When set, `ct wisdom brief` exists and answers these statements (real brief JSON); else the probe fails. */
+  briefStatements: Array<Fact & { source_type?: string; kind?: string }> | null = null;
+  briefIndex = '';
   /** Returns the facts `ct wisdom match` would offer (before --exclude). */
   pool: () => Fact[] = () => [];
   /**
@@ -36,6 +39,11 @@ export class FakeCt {
     this.calls.push(spec);
     const a = spec.args;
     if (a.length === 1 && a[0] === '--help') return ok('Curated Thoughts CLI');
+    if (a[0] === 'wisdom' && a[1] === 'brief') {
+      if (this.briefStatements === null) return a.includes('--help') ? ok('', 2) : ok('', 1);
+      if (a.includes('--help')) return ok('usage');
+      return ok(JSON.stringify({ schema: 1, scope: 'org', scope_reason: null, budget: {}, statements: this.briefStatements, index: { text: this.briefIndex, areas: [], counts: {} }, omitted: {} }));
+    }
     if (a[0] === 'recall') return ok(JSON.stringify({ wiki: this.bootstrap }));
     if (a[0] === 'wisdom' && a.includes('--help')) return this.capable ? ok('usage') : ok('', 2);
     if (a[0] === 'wisdom') {

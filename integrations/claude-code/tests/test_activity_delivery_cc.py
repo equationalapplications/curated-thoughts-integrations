@@ -48,7 +48,7 @@ def tearDownModule():
 
 def fact(fid, title=None, text=None, supersedes=None):
     return {"id": fid, "title": title or ("Title " + fid), "text": text or ("Text of " + fid),
-            "provenance": "stated", "supersedes": list(supersedes or []), "score": 0.8}
+            "provenance": "user_stated", "supersedes": list(supersedes or []), "score": 0.8}
 
 
 _N = [0]
@@ -86,6 +86,7 @@ class Base(unittest.TestCase):
         self._patch(ct_wisdom, "discover_ct", self._discover)
         self._patch(ct_wisdom_live, "has_match_capability", self._probe)
         self._patch(ct_wisdom_live, "match_wisdom", self._match)
+        self._patch(ct_wisdom, "has_brief_capability", lambda path: False)  # seed-recall bootstrap
         self._patch(ct_wisdom, "recall_wiki",
                     lambda p, q: ([("T" + f, "body " + f, f) for f in self.boot], None))
         ct_wisdom_activity.reset_caches()

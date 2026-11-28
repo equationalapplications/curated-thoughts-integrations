@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from _support import Env, FakeCT, fact, llm, patched, prompt, tool, updated_response
+from _support import prime_brief, Env, FakeCT, fact, llm, patched, prompt, tool, updated_response
 
 import ct_wisdom
 import ct_wisdom_da as da
@@ -133,6 +133,7 @@ class FirstMessageExcludesOnlyRenderedIds(Base):
         self.fake.recall = [fact("boot1"), fact("empty", title=" ", text=" ")]
         self.fake.recall[1]["title"], self.fake.recall[1]["text"] = "", ""
         self.fake.match = {"q": []}
+        prime_brief(self.e)
         self.h(prompt("s1", "q"))
         match = [c for c in self.fake.calls if c[0] == "match"][0]
         self.assertEqual(match[3], ["boot1"])

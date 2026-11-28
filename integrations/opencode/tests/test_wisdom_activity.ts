@@ -41,7 +41,7 @@ beforeEach(() => {
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
 const done = (stdout: string): SpawnOutcome => ({ code: 0, stdout, stderr: '', spawnError: false, timedOut: false });
-const fact = (id: string): Entry => ({ id, title: `Title ${id}`, text: `Body of ${id}.`, provenance: 'stated' });
+const fact = (id: string): Entry => ({ id, title: `Title ${id}`, text: `Body of ${id}.`, provenance: 'user_stated' });
 
 interface CallSpec {
   tool: string;
@@ -254,7 +254,7 @@ describe('delivery channel (marker first, appended)', () => {
     const sim = makeSim({ answer: () => [fact('f-env')] });
     const [out] = await sim.step('P', [{ tool: 'read', args: { filePath: join(work, '.env.local') }, text: 'FOO=bar' }]);
     expect(sim.queries()).toEqual(['.env.local']);
-    expect(out!.startsWith('FOO=bar\n\n' + ACTIVITY_HEADING + '\n_for: read .env.local_\n\n<!-- ct-fact:f-env --> **Title f-env** (provenance: stated)\nBody of f-env.')).toBe(true);
+    expect(out!.startsWith('FOO=bar\n\n' + ACTIVITY_HEADING + '\n_for: read .env.local_\n\n<!-- ct-fact:f-env --> **Title f-env** (provenance: user_stated)\nBody of f-env.')).toBe(true);
     expect(blocksIn(out!)).toBe(1);
     expect(out!.indexOf('<!-- ct-fact:f-env -->')).toBeLessThan(out!.indexOf('Title f-env'));
   });

@@ -108,6 +108,7 @@ def _normalize_item(item):
         if isinstance(supersedes, list) else [],
         "provenance": provenance
         if isinstance(provenance, str) and provenance.strip() else None,
+        "kind": item.get("kind") if item.get("kind") in ct_wisdom.FACT_KINDS else None,
     }
     if isinstance(item.get("score"), (int, float)):  # kept for verbose mode only;
         out["score"] = item["score"]  # render never reads it (INTENT rule 8)
@@ -265,11 +266,11 @@ def _one_line(value):
 def _title_line(item, superseded, marker_first=False):
     title = _one_line(item["title"])
     marker = ct_ledger.marker(item["id"])
-    provenance = _one_line(item["provenance"] or "unlabeled")
+    suffix = ct_wisdom.label_suffix(item["provenance"], item.get("kind"))
     if marker_first:
-        line = "%s **%s** (provenance: %s)" % (marker, title, provenance)
+        line = "%s **%s**%s" % (marker, title, suffix)
     else:
-        line = "**%s** %s (provenance: %s)" % (title, marker, provenance)
+        line = "**%s** %s%s" % (title, marker, suffix)
     if superseded:
         line += " — supersedes " + ", ".join("ct-fact:%s" % s for s in superseded)
     return line

@@ -2,7 +2,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { probeIdentity, recallWiki } from '../src/wisdom.js';
+import { hasBriefCapability, probeIdentity, recallWiki, resetDiscoveryCachesForTests, runBrief } from '../src/wisdom.js';
+import { realpathSync } from 'node:fs';
 
 // POSIX-only REAL-executable fixtures — NO module mocks anywhere in this file
 // (M2 cycle 3: vi.mock is file-wide-hoisted and would poison these real spawns).
@@ -105,4 +106,37 @@ describe.skipIf(isWin)('recallWiki — real executable fixtures (POSIX, no modul
       expect(Date.now() - start).toBeLessThan(10_000);
     },
   );
+});
+
+describe.skipIf(isWin)('ct wisdom brief — real executable fixtures (POSIX, no module mocks)', () => {
+  let dir: string;
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    resetDiscoveryCachesForTests();
+  });
+
+  const script = `
+if [ "$3" = "--help" ]; then exit 0; fi
+printf '{"schema":1,"scope":"repo","statements":[{"id":"b1","title":"T","text":"cwd=%s","kind":"rule"}],"index":{"text":"idx"}}' "$PWD"`;
+
+  it('probe exit 0 -> capable; the brief runs in the session folder (a real child cwd)', () => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'ct-wisdom-brief-')));
+    const ct = makeScript(dir, 'ct', script);
+    expect(hasBriefCapability(ct)).toBe(true);
+    // A brain-path override in the caller's env (even "") sends ct home;
+    // the dedicated fallback tests cover that, so drop them here.
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.startsWith('CURATED_BRAIN_')) delete env[k];
+    const r = runBrief(ct, { cwd: dir, env });
+    expect(r.failure).toBeNull();
+    expect(r.brief?.entries[0]?.text).toBe(`cwd=${dir}`);
+    expect(r.brief?.index).toBe('idx');
+  });
+
+  it('a real ct that rejects `wisdom brief --help` (exit 2) is not capable', () => {
+    dir = mkdtempSync(join(tmpdir(), 'ct-wisdom-brief-'));
+    const ct = makeScript(dir, 'ct', 'exit 2');
+    expect(hasBriefCapability(ct)).toBe(false);
+  });
 });

@@ -512,7 +512,7 @@ const item = (id: string, over: Record<string, unknown> = {}) => ({
   title: `Title ${id}`,
   text: `Body of ${id}`,
   supersedes: [] as string[],
-  provenance: 'stated',
+  provenance: 'user_stated',
   ...over,
 });
 
@@ -535,13 +535,13 @@ describe('activity block', () => {
     expect(m).toBeGreaterThan(-1);
     expect(m).toBeLessThan(t);
     expect(t).toBeLessThan(b);
-    expect(block).toContain('(provenance: stated)');
+    expect(block).toContain('(provenance: user_stated)');
     expect(block.split('ct-fact:').length - 1).toBe(1);
   });
 
   it('renders the exact short shape', () => {
     expect(renderActivityBlock(item('f1'), [], READ)).toBe(
-      `${ACTIVITY_HEADING}\n_for: read src/x.ts_\n\n<!-- ct-fact:f1 --> **Title f1** (provenance: stated)\nBody of f1`,
+      `${ACTIVITY_HEADING}\n_for: read src/x.ts_\n\n<!-- ct-fact:f1 --> **Title f1** (provenance: user_stated)\nBody of f1`,
     );
   });
 

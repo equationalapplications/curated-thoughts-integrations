@@ -59,7 +59,9 @@ export function createWisdomHooks(deps: WisdomHooksDeps): {
   const { env } = deps;
   const wisdomAdapter = new OpenCodeWisdomAdapter(deps);
   const renderBootstrap =
-    deps.renderBootstrap ?? ((sessionId: string) => renderWisdom({ agent: { id: sessionId } }, { env }));
+    deps.renderBootstrap ??
+    ((sessionId: string) =>
+      renderWisdom({ agent: { id: sessionId } }, { env, cwd: wisdomAdapter.sessionDirectory(sessionId) }));
   const wisdomBreakers = new Map<string, Breaker>();
   const breakerFor = (sessionId: string): Breaker => {
     const existing = wisdomBreakers.get(sessionId);

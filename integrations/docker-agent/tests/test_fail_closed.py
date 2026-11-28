@@ -119,6 +119,42 @@ class FailClosedTests(unittest.TestCase):
             da.save_store = orig
         self.assertIsNone(self.e.store("s1"))
 
+    def test_recall_dedup_survives_a_transient_store_read_failure(self):
+        # Windows CI (seed 30 of the exactly-once test): one open() of the
+        # store failed with a sharing violation, load_store read it as "no
+        # store", and the raw recall result put boot1 in front of the model
+        # a second time.
+        self.h(llm("s1"))
+        path = da.session_path(self.e.wdir, "s1")
+        failed = []
+
+        def flaky_open(file, *a, **k):
+            if file == path and not failed:
+                failed.append(file)
+                raise PermissionError(13, "The process cannot access the file")
+            return open(file, *a, **k)
+
+        recall = json.dumps({"wiki_entries": [{"id": "boot1", "title": "b", "text": "t"}]})
+        da.open = flaky_open
+        try:
+            out = updated_response(self.h(tool("s1", name="curated_recall_context",
+                                                category="mcp", response=recall)))
+        finally:
+            del da.open
+        self.assertEqual(failed, [path])
+        entry = json.loads(out)["wiki_entries"][0]
+        self.assertTrue(entry.get("in_context"), out)
+
+    def test_missing_store_is_not_retried(self):
+        sleeps = []
+        orig = da.time.sleep
+        da.time.sleep = sleeps.append
+        try:
+            self.assertIsNone(da.load_store(self.e.wdir, "never"))
+        finally:
+            da.time.sleep = orig
+        self.assertEqual(sleeps, [])
+
     def test_never_emits_an_empty_tool_response(self):
         self.h(llm("s1"))
         recall = json.dumps({"wiki_entries": []})

@@ -29,6 +29,9 @@ import ct_ledger  # noqa: E402  (importable because the adapter put scripts/ on 
 import ct_wisdom  # noqa: E402
 import ct_wisdom_live  # noqa: E402
 
+REAL_PROBE = ct_wisdom.has_brief_capability
+REAL_RUN_BRIEF = ct_wisdom.run_brief
+
 SID = "0b34da00-163b-41f8-bb00-04f831b7d8ff"
 TOOL = "mcp__curated-thoughts__curated_recall_context"
 
@@ -75,7 +78,13 @@ class AdapterTestCase(unittest.TestCase):
         self.recall_entries = []
         self.capable = True
         self.discovered = ("/fake/ct", None)
+        self.brief_capable = False  # recall path by default; tests opt in to the brief
+        self.brief_result = (None, None)
+        self.brief_calls = []
+        self.probe_calls = []
         self._patch(ct_wisdom, "discover_ct", lambda env=None: self.discovered)
+        self._patch(ct_wisdom, "has_brief_capability", self._fake_probe)
+        self._patch(ct_wisdom, "run_brief", self._fake_brief)
         self._patch(ct_wisdom_live, "has_match_capability", lambda path: self.capable)
         self._patch(ct_wisdom_live, "match_wisdom", self._fake_match)
         self._patch(ct_wisdom, "recall_wiki", lambda path, query: (list(self.recall_entries), None))
@@ -84,6 +93,20 @@ class AdapterTestCase(unittest.TestCase):
         orig = getattr(mod, name)
         setattr(mod, name, value)
         self.addCleanup(setattr, mod, name, orig)
+
+    def _fake_probe(self, path):
+        self.probe_calls.append(path)
+        return self.brief_capable
+
+    def _fake_brief(self, path, cwd):
+        self.brief_calls.append((path, cwd))
+        result = self.brief_result
+        return result(path, cwd) if callable(result) else result
+
+    def set_brief(self, ids, scope="repo", index="Covered: x", **kw):
+        self.brief_capable = True
+        self.brief_result = (ct_wisdom.Brief(
+            scope, [("T" + f, "body " + f, f, "user_confirmed", "rule") for f in ids], index), None)
 
     def _fake_match(self, path, text, max_n, exclude):
         self.match_calls.append({"text": text, "max_n": max_n, "exclude": list(exclude)})
@@ -413,6 +436,258 @@ class SessionStartRuleTests(AdapterTestCase):
 # ---------------------------------------------------------------------------
 # UserPromptSubmit delivery (D8) + AC 3
 # ---------------------------------------------------------------------------
+
+
+class CtCacheTests(AdapterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.wdir = os.path.join(self.data, "wisdom")
+        self.ct = os.path.join(self.data, "ct-bin")
+        Path(self.ct).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.view = cc.ct_env.merged_env(self.env)
+
+    def test_cache_record_without_capable_is_accepted(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
+                         {"path": self.ct, "capable": None, "brief": True})
+
+    def test_cache_merge_preserves_brief_on_match_write(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
+        self.discovered = (self.ct, None)
+        path, failure = cc.find_ct(self.wdir, self.view, cc._clock() + 60)
+        self.assertEqual((path, failure), (self.ct, None))
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
+                         {"path": self.ct, "capable": True, "brief": True})
+
+    def test_miss_write_drops_brief(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
+        cc.write_ct_miss(self.wdir, self.view, "discovery_miss")
+        self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
+
+    def test_spawn_failure_after_a_learned_probe_does_not_recreate_the_cache(self):
+        # The probe answers but `ct wisdom brief` fails to start, twice (the
+        # cache drop and rediscovery do not help): ct.json must stay gone, or
+        # the next session spends one more failed spawn on that binary.
+        self.discovered = (self.ct, None)
+        self.brief_capable = True
+        self.brief_result = (None, "spawn")
+        self.assertEqual(self.start(boot=["a"]), "")
+        self.assertEqual(len(self.brief_calls), 2)
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+
+    def test_flag_learned_from_a_replaced_binary_is_not_stored(self):
+        # ct is upgraded in place while the old binary answers the probe:
+        # its "no brief" must not be stored under the new binary's signature.
+        self.discovered = (self.ct, None)
+
+        def probe(path):
+            self.probe_calls.append(path)
+            Path(self.ct).write_text("#!/bin/sh\n# upgraded in place\nexit 0\n", encoding="utf-8")
+            return False
+
+        self._patch(ct_wisdom, "has_brief_capability", probe)
+        self.start(boot=["a"])
+        self.assertEqual(self.probe_calls, [self.ct])
+        cached = cc.read_ct_cache(self.wdir, self.view)
+        self.assertTrue(cached is None or cached["brief"] is None, cached)
+
+    def test_write_with_the_current_sig_is_stored(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, brief=False, sig=cc._file_sig(self.ct))
+        self.assertIs(cc.read_ct_cache(self.wdir, self.view)["brief"], False)
+
+    def test_sig_change_drops_both(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=True, brief=True)
+        Path(self.ct).write_text("#!/bin/sh\n# changed\nexit 0\n", encoding="utf-8")
+        self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=False)
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
+                         {"path": self.ct, "capable": False, "brief": None})
+
+    def test_view_mismatch_replaces(self):
+        other = dict(self.view, PATH="/elsewhere")
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=True, brief=True)
+        cc.write_ct_cache(self.wdir, other, self.ct, capable=False)
+        self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
+        self.assertEqual(cc.read_ct_cache(self.wdir, other),
+                         {"path": self.ct, "capable": False, "brief": None})
+
+
+class BriefSessionStartTests(AdapterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.wdir = os.path.join(self.data, "wisdom")
+        self.ct = os.path.join(self.data, "ct-bin")
+        Path(self.ct).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.discovered = (self.ct, None)
+        self.view = cc.ct_env.merged_env(self.env)
+
+    def test_session_start_brief_rendered_and_stored(self):
+        self.set_brief(["a", "b"])
+        block = self.start()
+        self.assertIn(ct_ledger.marker("a") + " (provenance: user_confirmed) (kind: rule)", block)
+        self.assertIn("Covered: x", block)
+        st = self.store()
+        self.assertEqual(st["bootstrap_block"], block)
+        self.assertEqual(st["bootstrap_ids"], ["a", "b"])
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view)["brief"], True)
+
+    def test_brief_capability_is_cached_and_not_reprobed(self):
+        self.set_brief(["a"])
+        self.start()
+        self.start(sid="other")
+        self.assertEqual(len(self.probe_calls), 1)
+        self.assertEqual(len(self.brief_calls), 2)
+
+    def test_compact_replays_brief_bytes(self):
+        self.set_brief(["a", "b"])
+        block = self.start()
+        self.brief_result = (ct_wisdom.Brief("repo", [("Tz", "body z", "z", None, None)], ""), None)
+        self.assertEqual(self.start("compact"), block)
+        self.assertEqual(len(self.brief_calls), 1)
+
+    def test_cwd_safety_check_reads_os_environ_not_the_overlay(self):
+        # Today's behaviour (Task 3): the child inherits os.environ, so the
+        # brain-path check sees os.environ; an overlay-only variable (present
+        # in the merged view, absent from os.environ) is not seen.
+        from unittest import mock
+        self.set_brief(["a"])
+        proj = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, proj)
+        payload = {"session_id": SID, "hook_event_name": "SessionStart",
+                   "source": "startup", "cwd": proj}
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("CURATED_BRAIN_")}
+        overlay = dict(self.env, CURATED_BRAIN_DIR="rel/brain")
+        with mock.patch.dict(os.environ, clean, clear=True):
+            cc.session_start(payload, env=overlay)
+        self.assertEqual(self.brief_calls[-1][1], proj)
+        for value in ("rel/brain", ""):
+            with self.subTest(os_environ=value):
+                with mock.patch.dict(os.environ, dict(clean, CURATED_BRAIN_DIR=value), clear=True):
+                    cc.session_start(dict(payload, session_id="s-" + value), env=self.env)
+                self.assertEqual(self.brief_calls[-1][1], os.path.expanduser("~"))
+
+    def test_no_data_dir_probes_each_time(self):
+        self.set_brief(["a"])
+        env = {"CLAUDE_PLUGIN_DATA": ""}
+        for _ in range(2):
+            out = cc.session_start({"session_id": SID, "hook_event_name": "SessionStart",
+                                    "source": "startup", "cwd": "/tmp/project"}, env=env)
+            self.assertIn(ct_ledger.marker("a"), out)
+        self.assertEqual(len(self.probe_calls), 2)
+
+    def _fake_clock(self):
+        base = time.monotonic()
+        state = {"now": base}
+        self._patch(ct_wisdom.time, "monotonic", lambda: state["now"])
+        self._patch(cc, "_clock", lambda: state["now"])
+        return state
+
+    def _scope_none_setup(self, jump):
+        state = self._fake_clock()
+        self.recall_calls = []
+
+        def recall(path, query):
+            self.recall_calls.append(path)
+            return [("Tr", "body r", "r")], None
+
+        self._patch(ct_wisdom, "recall_wiki", recall)
+        self.brief_capable = True
+
+        def brief(path, cwd):
+            state["now"] += jump
+            return ct_wisdom.Brief("none", [], ""), None
+
+        self.brief_result = brief
+
+    def test_scope_none_uncached_budget_not_started(self):
+        self._scope_none_setup(jump=10.0)  # 4 s left of 14: below the 5 s recall timeout
+        self.assertEqual(self.start(), "")
+        self.assertEqual(self.recall_calls, [])
+        self.assertEqual(self.store()["bootstrap_block"], "")
+        self.assertIsNone(self.deliver())  # no bootstrap path at UserPromptSubmit
+        self.assertEqual(self.recall_calls, [])
+
+    def test_scope_none_cached_recall_runs(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
+        self._scope_none_setup(jump=1.0)
+        block = self.start()
+        self.assertIn(ct_ledger.marker("r"), block)
+        self.assertEqual(self.recall_calls, [self.ct])
+        self.assertEqual(self.probe_calls, [])
+
+    def test_cached_ct_path_missing_rediscovers(self):
+        old = os.path.join(self.data, "old-ct")
+        Path(old).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cc.write_ct_cache(self.wdir, self.view, old, brief=True)
+        os.remove(old)
+        self.set_brief(["a"])
+        block = self.start()
+        self.assertIn(ct_ledger.marker("a"), block)
+        self.assertEqual([c[0] for c in self.brief_calls], [self.ct])
+
+    def test_spawn_failure_drops_cache_and_rediscovers_once(self):
+        stale = os.path.join(self.data, "stale-ct")
+        Path(stale).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cc.write_ct_cache(self.wdir, self.view, stale, brief=True)
+        self.set_brief(["a"])
+        good = self.brief_result
+
+        def brief(path, cwd):
+            return ((None, "spawn") if path == stale else good)
+
+        self.brief_result = brief
+        block = self.start()
+        self.assertIn(ct_ledger.marker("a"), block)
+        self.assertEqual([c[0] for c in self.brief_calls], [stale, self.ct])
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view)["path"], self.ct)
+
+    def test_spawn_failure_twice_gives_up(self):
+        self.set_brief(["a"])
+        self.brief_result = (None, "spawn")
+        self.assertEqual(self.start(), "")
+        self.assertEqual(len(self.brief_calls), 2)
+
+    def test_cached_brief_session_start_leaves_cache_age(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=False, brief=True)
+        cpath = os.path.join(self.wdir, "ct.json")
+        with open(cpath, encoding="utf-8") as handle:
+            data = json.load(handle)
+        data["at"] -= 86000
+        with open(cpath, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        self.set_brief(["a"])
+        self.start()
+        with open(cpath, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["at"], data["at"])
+
+    @unittest.skipIf(os.name == "nt", "executes a #!/bin/sh fake ct")
+    def test_brief_stderr_and_cwd_not_in_verbose_or_store(self):
+        proj = os.path.join(self.data, "secret-session-folder")
+        os.mkdir(proj)
+        script = os.path.join(self.data, "real-ct")
+        Path(script).write_text(
+            "#!/bin/sh\n"
+            'if [ "$3" = "--help" ]; then exit 0; fi\n'
+            "echo 'FAKE-STDERR-LEAK in '\"$PWD\" >&2\n"
+            'echo \'{"schema":1,"scope":"repo","statements":[{"id":"a","title":"Ta","text":"body a"}],'
+            '"index":{"text":"idx"}}\'\n', encoding="utf-8")
+        os.chmod(script, 0o755)
+        self.discovered = (script, None)
+        ct_wisdom.has_brief_capability = REAL_PROBE
+        ct_wisdom.run_brief = REAL_RUN_BRIEF
+        ct_wisdom.reset_brief_capability_cache()
+        self.addCleanup(ct_wisdom.reset_brief_capability_cache)
+        env = dict(self.env, CT_WISDOM_VERBOSE="1")
+        block = cc.session_start({"session_id": SID, "hook_event_name": "SessionStart",
+                                  "source": "startup", "cwd": proj}, env=env)
+        self.assertIn(ct_ledger.marker("a"), block)
+        blobs = [Path(root, name).read_text(encoding="utf-8", errors="replace")
+                 for root, _dirs, names in os.walk(self.data) for name in names
+                 if name not in ("ct-bin", "real-ct")]
+        self.assertTrue(blobs)
+        for blob in blobs:
+            self.assertNotIn("secret-session-folder", blob)
+            self.assertNotIn("FAKE-STDERR-LEAK", blob)
 
 
 class DeliveryTests(AdapterTestCase):

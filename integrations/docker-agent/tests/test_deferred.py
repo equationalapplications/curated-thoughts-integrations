@@ -43,7 +43,7 @@ class DeferredDeliveryTests(DeferredBase):
         self.start()
         out = updated_response(self.h(tool("s1", args={"path": "README"})))
         self.assertTrue(out.startswith("file text\n\n\n## Curated Thoughts — relevant now\n\n"))
-        self.assertIn("\n<!-- ct-fact:live1 --> **Title live1** (provenance: stated)\nText of live1", out)
+        self.assertIn("\n<!-- ct-fact:live1 --> **Title live1** (provenance: user_stated)\nText of live1", out)
         self.assertLess(out.index("ct-fact:live1"), out.index("Title live1"))
         store = self.e.store("s1")
         self.assertIsNone(store["pending_live"])

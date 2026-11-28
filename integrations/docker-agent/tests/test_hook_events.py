@@ -7,11 +7,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 
-from _support import (BASE_MESSAGES, HOOKS, Env, FakeCT, fact, llm, patched, prompt, tool,
-                      updated_messages)
+from _support import (FAKE_CT, BASE_MESSAGES, HOOKS, Env, FakeCT, fact, llm, patched, prime_brief,
+                      prompt, tool, updated_messages)
 
+import ct_wisdom
 import ct_wisdom_da as da
 
 
@@ -194,3 +196,181 @@ class SandboxNoOpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BriefBootstrapTests(unittest.TestCase):
+    """Session start through `ct wisdom brief`: the labelled store, the
+    budgets and the cache (CTI PR A, Task 4)."""
+
+    def setUp(self):
+        self.e = Env()
+        self.entries = [("Run tests first", "Always run them.", "b1", "user_confirmed", "rule"),
+                        ("Use the pool", "Do not open raw sockets.", "b2", None, None)]
+        self.brief = ct_wisdom.Brief("repo", self.entries, "Covers: testing, networking")
+        self.fake = FakeCT(recall=[fact("r1")], match={"q": [fact("live1")]}, brief=self.brief)
+
+    def tearDown(self):
+        self.e.cleanup()
+
+    def h(self, payload):
+        with patched(self.fake):
+            return da.handle(payload, self.e.env)
+
+    def test_old_three_item_store_loads_unlabeled(self):
+        store = da.new_store("s1")
+        for key in ("boot_source", "boot_index", "brief_scope_none"):
+            del store[key]
+        store["boot_entries"] = [["Old title", "Old text", "old1"]]
+        da.save_store(self.e.wdir, "s1", store)
+        out = self.h(llm("s1"))
+        block = updated_messages(out)[2]["content"]
+        self.assertIn("<!-- ct-fact:old1 --> (provenance: unlabeled)", block)
+        self.assertEqual(self.e.store("s1")["state"], "on")
+        self.assertEqual([c for c in self.fake.calls if c[0] in ("brief", "recall")], [])
+
+    def test_ups_unknown_brief_skips_prefetch(self):
+        self.h(prompt("s1", "q"))
+        kinds = [c[0] for c in self.fake.calls]
+        self.assertNotIn("brief_probe", kinds)
+        self.assertNotIn("brief", kinds)
+        self.assertNotIn("recall", kinds)
+        self.assertEqual(self.e.store("s1")["boot_attempts"], 0)
+        self.assertEqual(self.fake.queries("match"), ["q"])
+
+    def test_ups_scope_none_sets_flag_no_recall(self):
+        self.fake.brief = ct_wisdom.Brief("none", [], "")
+        prime_brief(self.e, True)
+        self.h(prompt("s1", "q"))
+        store = self.e.store("s1")
+        self.assertTrue(store["brief_scope_none"])
+        self.assertIsNone(store["boot_entries"])
+        self.assertEqual(store["boot_attempts"], 0)
+        self.assertEqual(self.fake.queries("recall"), [])
+        self.assertEqual(self.fake.queries("match"), ["q"])
+
+    def test_before_llm_call_scope_none_goes_to_recall(self):
+        self.fake.brief = ct_wisdom.Brief("none", [], "")
+        prime_brief(self.e, True)
+        self.h(prompt("s1", "q"))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief"]), 1)
+        out = self.h(llm("s1"))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief"]), 1)  # not again
+        self.assertEqual(len(self.fake.queries("recall")), 1)
+        self.assertIn("<!-- ct-fact:r1 -->", updated_messages(out)[2]["content"])
+        self.assertEqual(self.e.store("s1")["boot_source"], "recall")
+
+    def test_before_llm_call_deadline_not_started(self):
+        prime_brief(self.e, True)
+        real = da._clock
+        da._clock = lambda: real() - 100  # the 18 s budget is long spent
+        try:
+            out = self.h(llm("s1"))
+        finally:
+            da._clock = real
+        self.assertIsNone(out)
+        self.assertEqual([c for c in self.fake.calls if c[0] in ("brief", "recall")], [])
+        store = self.e.store("s1")
+        self.assertTrue(store is None or (store["boot_attempts"] == 0 and store["state"] == "pending"))
+
+    def test_rerender_byte_identical_with_labels_and_index(self):
+        prime_brief(self.e, True)
+        first = updated_messages(self.h(llm("s1")))[2]["content"]
+        self.assertIn("<!-- ct-fact:b1 --> (provenance: user_confirmed) (kind: rule)", first)
+        self.assertIn("<!-- ct-fact:b2 --> (provenance: unlabeled)", first)
+        self.assertTrue(first.endswith("Covers: testing, networking"))
+        store = self.e.store("s1")
+        self.assertEqual(store["bootstrap_block"], first)
+        self.assertEqual(store["boot_source"], "brief")
+        again = updated_messages(self.h(llm("s1", iteration=2)))[2]["content"]
+        self.assertEqual(again, first)
+        self.assertEqual(da.render_bootstrap([list(e[:3]) + [e[3] or "", e[4] or ""] for e in self.entries],
+                                             set(), "Covers: testing, networking", "brief"), first)
+
+    def test_all_excluded_renders_nothing_not_the_index(self):
+        self.assertEqual(da.render_bootstrap([["T", "x", "b1", "", ""]], {"b1"}, "idx", "brief"), "")
+
+    def test_brief_ids_excluded_from_first_match(self):
+        prime_brief(self.e, True)
+        self.h(prompt("s1", "q"))
+        match = [c for c in self.fake.calls if c[0] == "match"][0]
+        self.assertEqual(sorted(match[3]), ["b1", "b2"])
+        store = self.e.store("s1")
+        self.assertEqual(store["boot_source"], "brief")
+        self.assertEqual(store["boot_entries"][0], ["Run tests first", "Always run them.", "b1",
+                                                    "user_confirmed", "rule"])
+        self.assertEqual(store["boot_entries"][1][3:], ["", ""])
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief"]), 1)
+        self.h(llm("s1"))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief"]), 1)  # cached, not refetched
+
+    def test_learned_brief_capability_is_persisted_once(self):
+        self.h(llm("s1"))
+        self.assertTrue(da.read_ct_cache(self.e.wdir, self.e.env)["brief"])
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief_probe"]), 1)
+
+    def test_spawn_failure_after_a_learned_probe_does_not_recreate_the_cache(self):
+        # The probe answers, then `ct wisdom brief` fails to start: the spawn
+        # handler drops ct.json, and nothing may write it back (the next
+        # find_ct would return the binary that failed instead of rediscovering).
+        self.fake = FakeCT(recall=[fact("r1")], brief=self.brief, brief_fail="spawn")
+        self.h(llm("s1"))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief_probe"]), 1)
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "brief"]), 1)
+        self.assertFalse(os.path.exists(da._ct_cache_path(self.e.wdir)))
+
+    def test_first_prompt_keeps_brief_entries_the_block_omits_eligible(self):
+        # The brief block stops at the first statement that does not fit, so
+        # b3 never reaches the model; the first prompt's live match must still
+        # be able to deliver it.
+        big = ("Big rule", "x" * 3000, "b3", "user_stated", "rule")
+        self.fake.brief = ct_wisdom.Brief("repo", self.entries + [big], "Covers: x")
+        self.fake.match = {"q": [fact("b3")]}
+        prime_brief(self.e, True)
+        self.h(prompt("s1", "q"))
+        store = self.e.store("s1")
+        self.assertEqual([e[2] for e in store["boot_entries"]], ["b1", "b2", "b3"])
+        self.assertEqual(self.fake.calls[-1][3][:2], ["b1", "b2"])  # match excluded the carried ids
+        self.assertNotIn("b3", self.fake.calls[-1][3])
+        self.assertIsNotNone(store["pending_live"], "b3 was treated as delivered")
+        self.assertEqual([e["id"] for e in store["pending_live"]["result"]["entries"]], ["b3"])
+
+    def test_flag_learned_from_a_replaced_binary_is_not_stored(self):
+        # ct is upgraded in place while the old binary answers the probe.
+        self.addCleanup(lambda: open(FAKE_CT, "w").close())
+
+        def probe(path):
+            with open(FAKE_CT, "a", encoding="utf-8") as handle:
+                handle.write("# upgraded in place\n")
+            return False
+
+        self.fake.has_brief_capability = probe
+        self.h(llm("s1"))
+        cached = da.read_ct_cache(self.e.wdir, self.e.env)
+        self.assertTrue(cached is None or cached["brief"] is None, cached)
+
+    def test_known_brief_capability_does_not_rewrite_cache(self):
+        # A spawn failure removes ct.json; with the capability already known
+        # nothing may write it back (an unconditional write would resurrect
+        # {brief: True}).
+        prime_brief(self.e, brief=True)
+        path = da._ct_cache_path(self.e.wdir)
+        self.assertTrue(os.path.exists(path))
+        self.fake = FakeCT(recall=[fact("r1")], brief=self.brief, brief_fail="spawn")
+        self.h(llm("s1"))
+        self.assertFalse(os.path.exists(path))
+
+    def test_cache_merge_keeps_the_old_timestamp(self):
+        da.write_ct_cache(self.e.wdir, self.e.env, FAKE_CT, capable=True)
+        path = da._ct_cache_path(self.e.wdir)
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        old_at = time.time() - 100
+        record["at"] = old_at
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        da.write_ct_cache(self.e.wdir, self.e.env, FAKE_CT, brief=True)
+        with open(path, encoding="utf-8") as handle:
+            merged = json.load(handle)
+        self.assertEqual(merged["at"], old_at)
+        self.assertIs(merged["capable"], True)
+        self.assertIs(merged["brief"], True)
