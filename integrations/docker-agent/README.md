@@ -72,7 +72,7 @@ and points at files that exist.
 
 | Step | What happens | Where it lands |
 |---|---|---|
-| Session start | A short bootstrap block recalled from your wisdom layer (≤ 2 500 chars) | A system message added to every model call at the same position with identical bytes, from the first call. Helpers started with `transfer_task` get their own. |
+| Session start | A short bootstrap block from `ct wisdom brief`, falling back to `ct recall` (≤ 2 500 chars) | A system message added to every model call at the same position with identical bytes, from the first call. Helpers started with `transfer_task` get their own. |
 | Each user message | `ct wisdom match` on your message (≤ 2 facts, ≤ 1 200 chars) | **Appended to the turn's first tool result.** A reply in which the agent calls no tool gets none. |
 | Autonomous work | A new file read or written, command run or search can bring one fact (≤ 600 chars), at most one CT call per model step | Appended to that tool's result, under `## Curated Thoughts — relevant to this step`. |
 

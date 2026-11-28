@@ -177,14 +177,14 @@ arrives. Never raise a limit to make up for weak matching.
 ### 7. Integrations never write to the brain, and only use CT's commands
 
 Integration code never writes to the brain and never opens its database
-directly. It reads only through `ct recall`, `ct wisdom match`, `ct wisdom brief`,
-and CT's read-only sidecar tools. It never reads vault files that CT hasn't ingested
+directly. It reads only through `ct recall`, `ct wisdom match`, and CT's
+read-only sidecar tools. It never reads vault files that CT hasn't ingested
 yet. Agents running *inside* the harness may still deposit knowledge through
-CT's own deposit tools; that's CT's write path, not ours. CT records
-deliveries of `ct wisdom brief` and `ct wisdom match` in its own audit log
-(fact ids only); integrations still never write to the brain. A role pack may
+CT's own deposit tools; that's CT's write path, not ours. A role pack may
 set CT's settings at install, through CT's own commands. It configures the
 Librarian; it never replaces or bypasses it.
+It also reads through `ct wisdom brief`. CT records deliveries of `ct wisdom
+brief` and `ct wisdom match` in its own audit log (fact ids only); integrations still never write to the brain.
 
 *Why:* CT's Librarian is the single gatekeeper for what becomes a fact.
 Settings are not the brain: a pack installing its choices through CT's own

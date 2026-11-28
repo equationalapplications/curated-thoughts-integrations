@@ -20,8 +20,9 @@ re-verified before the pin moves. OpenClaw itself needs Node ≥ 24.16.
   `env.CURATED_BRAIN_DIR`).
 - **Three skills.** `curated-thoughts-usage`, `curated-thoughts-ops`,
   `curated-thoughts-sidecar`, loaded from the plugin's `skills/` directory.
-- **Bootstrap memory block.** On a session's first turn the plugin runs a
-  seed-query `ct recall` and renders the result into OpenClaw's
+- **Bootstrap memory block.** On a session's first turn the plugin runs
+  `ct wisdom brief` (company-only; falling back to a seed-query `ct recall`)
+  and renders the result into OpenClaw's
   provider-cacheable system space (`prependSystemContext`). The bytes are
   memoized per session.
 - **Intuitive Wisdom live delivery.** On every genuine user turn the plugin asks
