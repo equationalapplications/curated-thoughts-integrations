@@ -1057,7 +1057,7 @@ class TestActivityState(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-def item(fid, title=None, text=None, supersedes=None, provenance="stated"):
+def item(fid, title=None, text=None, supersedes=None, provenance="user_stated"):
     return {"id": fid, "title": title if title is not None else "Title " + fid,
             "text": text if text is not None else "Body of " + fid,
             "supersedes": supersedes or [], "provenance": provenance}
@@ -1215,7 +1215,7 @@ class TestDelivery(Harness):
         m, t, b = block.index(ct_ledger.marker("f1")), block.index("**Title f1**"), block.index("word")
         self.assertLess(m, t)
         self.assertLess(t, b)
-        self.assertIn("(provenance: stated)", block)
+        self.assertIn("(provenance: user_stated)", block)
         self.assertEqual(block.count("ct-fact:"), 1)
 
     def test_one_fact_even_if_ct_returns_more(self):

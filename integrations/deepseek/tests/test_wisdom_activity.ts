@@ -82,7 +82,7 @@ const fact = (id: string, over: Record<string, unknown> = {}) => ({
   id,
   title: `T${id}`,
   text: `body ${id}`,
-  provenance: 'stated',
+  provenance: 'user_stated',
   supersedes: [] as string[],
   ...over,
 });

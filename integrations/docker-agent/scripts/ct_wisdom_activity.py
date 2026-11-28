@@ -996,9 +996,9 @@ def render_activity_block(item, superseded, activity):
     text = ct_wisdom._sanitize(item["text"])
     if not title and not text.strip():
         return ""
-    title_line = "%s **%s** (provenance: %s)" % (
+    title_line = "%s **%s**%s" % (
         ct_ledger.marker(item["id"]), title,
-        _one_line(item["provenance"] or "unlabeled"))
+        ct_wisdom.label_suffix(item.get("provenance"), item.get("kind")))
     if superseded:
         title_line += " — supersedes " + ", ".join("ct-fact:%s" % s for s in superseded)
     remaining = ACTIVITY_MAX_BLOCK_CHARS - len(head)

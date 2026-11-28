@@ -19,7 +19,7 @@ const FIXTURE = fileURLToPath(new URL('../../../tests/fixtures/activity_blocks.j
 
 interface BlockCase {
   name: string;
-  item: { id: string; title: string; text: string; provenance: string | null };
+  item: { id: string; title: string; text: string; provenance: string | null; kind?: string };
   superseded: string[];
   line: string;
   expected: string;

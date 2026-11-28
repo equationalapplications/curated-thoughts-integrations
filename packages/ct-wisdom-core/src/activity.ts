@@ -26,6 +26,7 @@ import nodePath from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { Breaker } from './breaker.js';
+import { labelSuffix } from './brief.js';
 import {
   ACTIVITY_HEADING,
   ACTIVITY_LABEL_CHARS,
@@ -1181,8 +1182,7 @@ export function renderActivityBlock(
   const title = oneLine(item.title);
   const text = sanitizeField(item.text);
   if (!title && !text.trim()) return '';
-  const provenance = oneLine(typeof item.provenance === 'string' && item.provenance ? item.provenance : 'unlabeled');
-  let titleLine = `${marker(item.id)} **${title}** (provenance: ${provenance})`;
+  let titleLine = `${marker(item.id)} **${title}**${labelSuffix(item.provenance, (item as { kind?: unknown }).kind)}`;
   const sup = superseded.filter(validId);
   if (sup.length > 0) titleLine += ` — supersedes ${sup.map((s) => `ct-fact:${s}`).join(', ')}`;
   const remaining = ACTIVITY_MAX_BLOCK_CHARS - cpLen(head);
