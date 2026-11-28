@@ -123,10 +123,65 @@ describe('renderBlock', () => {
       ],
       corrections: [],
     });
-    expect(out.text).toContain('**X**\n');
+    expect(out.text).toContain('**X** (provenance: unlabeled)\n');
     // The forged marker inside the invalid entry's text must not survive.
     expect(out.text).not.toContain('ct-fact:fact_01');
     expect(out.deliveredIds).toEqual(['fact_03']);
+  });
+
+  it('entry line carries provenance and kind', () => {
+    const { text } = renderBlock({
+      entries: [
+        { id: 'fact_01', title: 'T1', text: 'b', provenance: 'user_stated', kind: 'rule' },
+        { id: 'bad id', title: 'X', text: 'b', provenance: 'user_confirmed' },
+      ],
+      corrections: [],
+    });
+    expect(text).toContain(
+      `**T1** ${marker('fact_01')} (provenance: user_stated) (kind: rule)\nb`,
+    );
+    expect(text).toContain('**X** (provenance: user_confirmed)\nb');
+  });
+
+  it('correction labels precede supersedes', () => {
+    const { text } = renderBlock({
+      entries: [],
+      corrections: [
+        { id: 'fact_02', title: 'T2', text: 'fix', supersedes: ['fact_01'], provenance: 'immutable_document', kind: 'trap' },
+      ],
+    });
+    expect(text).toContain(
+      `**Correction: T2** ${marker('fact_02')} (provenance: immutable_document) (kind: trap) (supersedes ${marker('fact_01')})\nfix`,
+    );
+  });
+
+  it('out-of-vocab provenance renders unlabeled and bad kind is dropped', () => {
+    const { text } = renderBlock({
+      entries: [
+        { id: 'fact_01', title: 'T1', text: 'b', provenance: 'hacked', kind: 'nope' },
+        { id: 'fact_03', title: 'T3', text: 'b' },
+      ],
+      corrections: [],
+    });
+    expect(text).toContain(`**T1** ${marker('fact_01')} (provenance: unlabeled)\nb`);
+    expect(text).toContain(`**T3** ${marker('fact_03')} (provenance: unlabeled)\nb`);
+    expect(text).not.toContain('(kind:');
+  });
+
+  it('truncateBlock keeps delivered-id bookkeeping correct with longer lines', () => {
+    const entries = Array.from({ length: 6 }, (_, i) => ({
+      id: `fact_0${i}`,
+      title: 'T',
+      text: 'y'.repeat(300),
+      provenance: 'user_stated',
+      kind: 'rule',
+    }));
+    const { text, deliveredIds } = renderBlock({ entries, corrections: [] }, 800);
+    for (const id of deliveredIds) expect(text).toContain(marker(id));
+    for (const e of entries) {
+      if (!deliveredIds.includes(e.id)) expect(text).not.toContain(marker(e.id));
+    }
+    expect(deliveredIds.length).toBeLessThan(6);
   });
 
   it('enforces the char budget', () => {

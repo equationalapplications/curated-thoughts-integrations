@@ -362,8 +362,9 @@ else
   FACT_TITLE='E2E live wisdom — fleet tire pressure'
   FACT_TEXT='The fleet tire pressure for the e2e fleet is 42 psi.'
   # The block the plugin must render for that entry (ct-wisdom-core
-  # renderBlock: bold title + marker, newline, text).
-  EXPECTED_BLOCK=$(printf '**%s** <!-- ct-fact:%s -->\n%s' "$FACT_TITLE" "$FACT_ID" "$FACT_TEXT")
+  # renderBlock: bold title + marker + provenance label, newline, text; the
+  # fixture's provenance is null, so the label is "unlabeled").
+  EXPECTED_BLOCK=$(printf '**%s** <!-- ct-fact:%s --> (provenance: unlabeled)\n%s' "$FACT_TITLE" "$FACT_ID" "$FACT_TEXT")
   live_path="$PATH"
   MATCH_ARGV="$OUT/wisdom-match.argv"
   : >"$MATCH_ARGV"

@@ -9,6 +9,7 @@
  */
 
 import { MAX_BLOCK_CHARS } from './constants.js';
+import { labelSuffix } from './brief.js';
 import { marker, stripForged, validId } from './ledger.js';
 import type { Correction, FactEntry, WisdomMatchResult } from './types.js';
 
@@ -41,7 +42,9 @@ function renderEntry(entry: FactEntry): RenderedEntry | null {
   const cleanText = stripForged(safeString(entry.text));
   if (!cleanTitle && !cleanText.trim()) return null; // no usable content
   const id = validId(entry.id) ? entry.id : null;
-  const titleLine = `**${cleanTitle}**${id ? ` ${marker(id)}` : ''}`;
+  const titleLine =
+    `**${cleanTitle}**${id ? ` ${marker(id)}` : ''}` +
+    labelSuffix(entry.provenance, entry.kind);
   return { body: `${titleLine}\n${cleanText}`, id };
 }
 
@@ -55,6 +58,7 @@ function renderCorrection(correction: Correction): RenderedEntry | null {
   const id = validId(correction.id) ? correction.id : null;
   const titleLine =
     `**Correction: ${cleanTitle}**${id ? ` ${marker(id)}` : ''}` +
+    labelSuffix(correction.provenance, correction.kind) +
     (supersedes.length
       ? ` (supersedes ${supersedes.map((s) => marker(s)).join(' ')})`
       : '');
