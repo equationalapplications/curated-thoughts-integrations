@@ -1,7 +1,7 @@
 # Session-start brief + provenance/kind labels (CTI PR A)
 
 **Date:** 2026-11-27
-**Status:** Reviewed (Fable 5.2: APPROVE WITH NITS on rev 4, nits folded inline; rev 4: Fable delta re-review folded, 1 MAJOR / 3 MINOR / nits; rev 3: owner ruling A on rule 6; rev 2: folds Fable 5.2 design review, REQUEST CHANGES, 5 MAJOR / 7 MINOR / nits, 2026-11-27)
+**Status:** Implemented (feat/session-brief, 2026-11-28). Reviewed (Fable 5.2: APPROVE WITH NITS on rev 4, nits folded inline; rev 4: Fable delta re-review folded, 1 MAJOR / 3 MINOR / nits; rev 3: owner ruling A on rule 6; rev 2: folds Fable 5.2 design review, REQUEST CHANGES, 5 MAJOR / 7 MINOR / nits, 2026-11-27)
 **Depends on:** curated-thoughts #404 (`ct recall` eligibility + provenance + `kind`) and #405 (`ct wisdom brief`). PR A is tested against a `ct` built from CT `main` once both merge; until then, against `feat/wisdom-brief`.
 **Followed by:** CTI PR B (real `--path=`/`--command=`/`--pattern=` activity delivery, `wisdom match` spawned in the project root).
 
