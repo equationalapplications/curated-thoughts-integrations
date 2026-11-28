@@ -18,10 +18,10 @@ Design invariants (single source of truth for failure classes):
 * `_render_wisdom()` is the SOLE owner of the failure-class actions: it maps
   every class to memoize-or-not and, on "spawn", invalidates the accepted-path
   discovery cache so a reinstalled/moved `ct` recovers.
-* Sanitization order (spec cycle 2): (0) strip every `ct-fact:` token until
-  stable (live-delivery spec — a fact must not forge a ledger entry); then
-  remove every `<!-- hermes-plugin-section` substring REPEATEDLY until
-  stable (one pass can splice a new marker together); THEN indent any line
+* Sanitization order (spec cycle 2): (0) strip the `ct-fact:` token and the
+  `<!-- hermes-plugin-section` marker to a joint fixpoint (live-delivery
+  spec — a fact must not forge a ledger entry; removing one can splice the
+  other together, so neither is stable until both are); THEN indent any line
   starting `## Plugin Context: `. Applied to titles AND text — a forged frame
   would break host resume-restore.
 * Memo: {session_id -> block}, lock-guarded check, `ct` subprocess OUTSIDE the
