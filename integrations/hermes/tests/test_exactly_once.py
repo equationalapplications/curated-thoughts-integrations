@@ -215,9 +215,11 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
     def test_no_fact_twice_with_activity(self):
         rng = random.Random(20261016)
         restored = set()
-        for mod, name in [(ct_wisdom, "recall_wiki"), (ct_wisdom_live, "match_wisdom"),
-                          (ct_wisdom, "bootstrap_block")]:
+        for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
+                          (ct_wisdom_live, "match_wisdom"), (ct_wisdom, "bootstrap_block")]:
             self.addCleanup(setattr, mod, name, getattr(mod, name))
+        ct_wisdom.has_brief_capability = lambda p: True
+        rendered = []
         orig_bootstrap = ct_wisdom.bootstrap_block
         ct_wisdom.bootstrap_block = lambda sid: None if sid in restored else orig_bootstrap(sid)
 
@@ -264,6 +266,7 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
                                     "Covered: x")
             ct_wisdom.run_brief = lambda p, cwd, br=brief: (br, None)
             system_block = ct_wisdom._render_wisdom({"session_id": sid})
+            rendered.append(system_block)
             history = []
             for turn in range(rng.randint(1, 6)):
                 if history and rng.random() < 0.15:
@@ -312,6 +315,7 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
                     self.assertEqual(dupes, {}, "session %s turn %d step %d" % (sid, turn, step))
                 history.append({"role": "assistant", "content": "done"})
         self.assertGreater(activity_blocks, 50)  # the property was actually exercised
+        self.assertTrue(any(rendered), "no session rendered a bootstrap block")
 
 
 if __name__ == "__main__":

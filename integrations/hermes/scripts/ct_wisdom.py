@@ -426,6 +426,7 @@ BootResult = namedtuple("BootResult", "entries index source failure brief scope_
 
 _brief_capability = {}
 _brief_lock = threading.Lock()
+_probe_local = threading.local()  # last probe outcome for THIS thread: "spawn" | None
 
 
 def reset_brief_capability_cache():
@@ -440,6 +441,7 @@ def has_brief_capability(ct_path):
     True (exit 0) / False (positive exit) are memoized per path; timeout,
     OSError or a negative exit (killed by signal) -> None, not memoized.
     """
+    _probe_local.failure = None
     with _brief_lock:
         if ct_path in _brief_capability:
             return _brief_capability[ct_path]
@@ -451,7 +453,10 @@ def has_brief_capability(ct_path):
             timeout=PROBE_TIMEOUT,
             cwd=os.path.expanduser("~"),
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError:
+        _probe_local.failure = "spawn"  # lets fetch_bootstrap tell it from a timeout
         return None
     if proc.returncode < 0:
         return None
@@ -513,7 +518,9 @@ def run_brief(ct_path, cwd):
     statements = data.get("statements")
     if not isinstance(statements, list):
         return None, None
-    scope = data.get("scope") if isinstance(data.get("scope"), str) else "none"
+    scope = data.get("scope")
+    if not isinstance(scope, str):
+        return None, None
     entries = []
     for st in statements:
         if not isinstance(st, dict):
@@ -540,7 +547,8 @@ def fetch_bootstrap(ct_path, session_cwd, *, env=None, deadline=None,
                     recall_on_none=True):
     """Get the session-start entries: the brief when `ct` supports it, else
     (or on scope "none") the seed recall. `deadline` is a time.monotonic()
-    value (None = no limit); a step starts only if its timeout fits."""
+    value (None = no limit); a step starts only if its timeout fits. `env` is
+    used only for the cwd-safety check; the child process inherits os.environ."""
     env = os.environ if env is None else env
 
     def fits(timeout):
@@ -560,7 +568,8 @@ def fetch_bootstrap(ct_path, session_cwd, *, env=None, deadline=None,
             return not_started(None)
         capable = has_brief_capability(ct_path)
         if capable is None:
-            return BootResult(None, "", None, "probe_timeout", None, False)
+            failure = "spawn" if getattr(_probe_local, "failure", None) == "spawn" else "probe_timeout"
+            return BootResult(None, "", None, failure, None, False)
     if capable and not scope_none:
         if not fits(BRIEF_TIMEOUT):
             return not_started(capable)

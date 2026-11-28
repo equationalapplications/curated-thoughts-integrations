@@ -1578,6 +1578,42 @@ class TestBrief(unittest.TestCase):
         big = [("T", "x" * 3000, "f1", None, None)]
         self.assertEqual(ct_wisdom.render_block(big, "Covered: x", whole_only=True), "")
 
+    def test_scope_missing_or_not_string_is_parse_error(self):
+        for bad in (None, 5, ["repo"]):
+            d = _brief([_stmt("f1")])
+            d["scope"] = bad
+            ct = self._ct(brief=d)
+            self.assertEqual(ct_wisdom.run_brief(ct, self.proj), (None, None))
+        d = _brief([_stmt("f1")])
+        del d["scope"]
+        ct = self._ct(brief=d)
+        self.assertEqual(ct_wisdom.run_brief(ct, self.proj), (None, None))
+
+    def test_probe_oserror_is_spawn_and_resets_discovery(self):
+        missing = os.path.join(self.tmp, "no-such-ct")
+        r = ct_wisdom.fetch_bootstrap(missing, self.proj, env={})
+        self.assertEqual((r.failure, r.entries), ("spawn", None))
+        # Hermes: discovery cache reset on this class
+        ct_wisdom._accepted_ct_path = missing
+        self.addCleanup(ct_wisdom.reset_discovery_cache)
+        orig = ct_wisdom.discover_ct
+        ct_wisdom.discover_ct = lambda env=None: (missing, None)
+        self.addCleanup(setattr, ct_wisdom, "discover_ct", orig)
+        orig_memo = ct_wisdom._MODULE_MEMO
+        ct_wisdom._MODULE_MEMO = ct_wisdom.WisdomMemo()
+        self.addCleanup(setattr, ct_wisdom, "_MODULE_MEMO", orig_memo)
+        self.assertEqual(ct_wisdom._render_wisdom({"session_id": "sp", "cwd": self.proj}), "")
+        self.assertIsNone(ct_wisdom._accepted_ct_path)
+        self.assertNotIn("sp", ct_wisdom._MODULE_MEMO._store)
+
+    def test_probe_timeout_stays_probe_timeout(self):
+        orig = ct_wisdom.PROBE_TIMEOUT
+        ct_wisdom.PROBE_TIMEOUT = 0.3
+        self.addCleanup(setattr, ct_wisdom, "PROBE_TIMEOUT", orig)
+        ct = self._ct(probe="sleep 5")
+        r = ct_wisdom.fetch_bootstrap(ct, self.proj, env={})
+        self.assertEqual(r.failure, "probe_timeout")
+
     def test_hermes_memo_concurrent_first_render(self):
         ct = self._ct(brief=_brief([_stmt("f1")], index_text="Covered: x"))
         orig = ct_wisdom.discover_ct
