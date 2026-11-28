@@ -120,13 +120,16 @@ function deliveries(transcript: Msg[], bootIds: string[], unreadable: string[]):
   return counts;
 }
 
-interface Stats { live: number; salvaged: number; drained: number; stubs: number; metaStubs: number; compactions: number; restarts: number; activity: number; midRunRestarts: number; corrections: number; midRunCompactions: number }
+interface Stats { live: number; salvaged: number; drained: number; stubs: number; metaStubs: number; compactions: number; restarts: number; activity: number; midRunRestarts: number; corrections: number; midRunCompactions: number; bootSessions: number; briefFacts: number }
 
 async function runSession(seed: number, turns: number, stats: Stats): Promise<{ violations: string[]; maxLive: number }> {
   const rnd = mulberry32(seed);
   const pick = <T>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)];
   const ct = new FakeCt();
   ct.bootstrap = BOOT;
+  // odd seeds start from the brief (labelled statements), even seeds from the recall fallback
+  if (seed % 2 === 1) ct.briefStatements = [{ ...BOOT[0], source_type: 'user_stated', kind: 'rule' }, { ...BOOT[1], source_type: 'librarian_inferred' }];
+  ct.briefIndex = 'Areas: ops, release';
   ct.pool = () => [...POOL].sort(() => rnd() - 0.5);
   // activity answers (`--max 1`) and user-turn answers (`--max 2`) differ;
   // a CT that disagrees with the ledger ignores --exclude in half the sessions
@@ -282,7 +285,11 @@ async function runSession(seed: number, turns: number, stats: Stats): Promise<{ 
       stats.compactions++;
     }
 
-    const bootIds = (result?.prependSystemContext ?? '').match(MARKER_RE) ? BOOT.map((b) => b.id) : [];
+    // count labelled bootstrap facts by the fact marker itself (a label may follow it on the line)
+    const bootText = result?.prependSystemContext ?? '';
+    const bootIds = [...bootText.matchAll(MARKER_RE)].map((m) => m[1]);
+    if (bootIds.length) stats.bootSessions++;
+    if (/ <!-- ct-fact:[A-Za-z0-9._:-]+ --> \(provenance: user_stated\) \(kind: rule\)/.test(bootText)) stats.briefFacts++;
     const unreadable: string[] = [];
     const counts = deliveries(transcript, bootIds, unreadable);
     for (const u of unreadable) violations.push(`seed ${seed} turn ${t}: ${u}`);
@@ -312,7 +319,7 @@ describe('exactly-once across prependContext, salvage injections, the N3 middlew
   it('holds over 150 randomized sessions with retries, compaction and restarts', async () => {
     const all: string[] = [];
     let maxLive = 0;
-    const stats: Stats = { live: 0, salvaged: 0, drained: 0, stubs: 0, metaStubs: 0, compactions: 0, restarts: 0, activity: 0, midRunRestarts: 0, corrections: 0, midRunCompactions: 0 };
+    const stats: Stats = { live: 0, salvaged: 0, drained: 0, stubs: 0, metaStubs: 0, compactions: 0, restarts: 0, activity: 0, midRunRestarts: 0, corrections: 0, midRunCompactions: 0, bootSessions: 0, briefFacts: 0 };
     for (let seed = 1; seed <= 150; seed++) {
       const r = await runSession(seed, 14, stats);
       all.push(...r.violations);
@@ -334,6 +341,9 @@ describe('exactly-once across prependContext, salvage injections, the N3 middlew
     expect(stats.midRunRestarts).toBeGreaterThan(5);
     expect(stats.corrections).toBeGreaterThan(5);
     expect(stats.midRunCompactions).toBeGreaterThan(5);
+    // the suite really ran with a bootstrap, and a brief-sourced labelled fact was seen
+    expect(stats.bootSessions).toBeGreaterThan(0);
+    expect(stats.briefFacts).toBeGreaterThan(0);
     if (process.env.CT_EO_STATS) console.log(JSON.stringify({ ...stats, maxLive }));
   }, 120_000);
 });

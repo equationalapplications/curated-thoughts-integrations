@@ -13,13 +13,23 @@
  * (Hermes: two attempts per session).
  */
 
-import { Breaker, scanIds, type SpawnFn } from '@equational-applications/ct-wisdom-core';
+import {
+  BRIEF_ARGS,
+  BRIEF_PROBE_ARGS,
+  BRIEF_TIMEOUT_MS,
+  Breaker,
+  labelSuffix,
+  parseBrief,
+  scanIds,
+  type SpawnFn,
+} from '@equational-applications/ct-wisdom-core';
 
 export const SEED_QUERY = 'curated thoughts agent memory wisdom procedures';
 export const RECALL_K = 3;
 export const RECALL_TIMEOUT_MS = 5000;
 export const BOOTSTRAP_MAX_CHARS = 2500;
 export const BLOCK_HEADING = '## Curated Thoughts — relevant memory';
+export const BRIEF_PROBE_TIMEOUT_MS = 3000;
 export const MEMO_MAX = 256;
 const MAX_ATTEMPTS = 2;
 
@@ -33,6 +43,8 @@ export interface WikiEntry {
   id: string;
   title: string;
   text: string;
+  source_type?: string;
+  kind?: string;
 }
 
 export interface BootstrapRecord {
@@ -58,19 +70,35 @@ export function sanitize(value: unknown): string {
   return v.replace(/\{(?=\{)/g, '{ ');
 }
 
-export function renderBootstrapBlock(entries: WikiEntry[]): string {
+/**
+ * Per entry `**title** <marker> (provenance: P)[ (kind: K)]\ntext`. `wholeOnly`
+ * (the brief): statements are added whole, stopping at the first that misses,
+ * never truncated. `indexText` is collapsed to one line (before sanitizing, so
+ * the collapse cannot re-form a frame marker), its room reserved inside the
+ * cap, and appended only when at least one entry rendered.
+ */
+export function renderBootstrapBlock(entries: WikiEntry[], indexText = '', wholeOnly = false): string {
   if (!entries.length) return '';
   const parts: string[] = [];
+  let indexLine = indexText ? sanitize(indexText.split(/\s+/).filter(Boolean).join(' ')) : '';
+  if (!indexLine.trim()) indexLine = '';
   let used = BLOCK_HEADING.length + 2;
-  for (const { title, text, id } of entries) {
+  if (indexLine) used += indexLine.length + 2;
+  for (const { title, text, id, source_type, kind } of entries) {
     const cleanTitle = sanitize(title).trim();
     const cleanText = sanitize(text);
     if (!cleanTitle && !cleanText.trim()) continue;
-    const titleLine = `**${cleanTitle}**${validId(id) ? ` <!-- ct-fact:${id} -->` : ''}`;
+    const titleLine = `**${cleanTitle}**${validId(id) ? ` <!-- ct-fact:${id} -->` : ''}${labelSuffix(source_type, kind)}`;
     const sep = parts.length ? 2 : 0;
     const remaining = BOOTSTRAP_MAX_CHARS - used - sep;
-    if (remaining <= titleLine.length + 1) continue;
     const body = `${titleLine}\n${cleanText}`;
+    if (wholeOnly) {
+      if (body.length > remaining) break; // whole statements only: stop at the first that misses
+      parts.push(body);
+      used += sep + body.length;
+      continue;
+    }
+    if (remaining <= titleLine.length + 1) continue;
     if (body.length <= remaining) {
       parts.push(body);
       used += sep + body.length;
@@ -83,7 +111,8 @@ export function renderBootstrapBlock(entries: WikiEntry[]): string {
     break;
   }
   if (!parts.length) return '';
-  return `${BLOCK_HEADING}\n\n${parts.join('\n\n')}`;
+  const block = `${BLOCK_HEADING}\n\n${parts.join('\n\n')}`;
+  return indexLine ? `${block}\n\n${indexLine}` : block;
 }
 
 /** `ct recall --json` stdout → entries with valid ids; null when malformed. */
@@ -99,13 +128,16 @@ export function parseRecall(stdout: string): WikiEntry[] | null {
   const out: WikiEntry[] = [];
   for (const item of wiki) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
-    const o = item as { id?: unknown; title?: unknown; text?: unknown };
+    const o = item as { id?: unknown; title?: unknown; text?: unknown; source_type?: unknown; kind?: unknown };
     if (!validId(o.id)) continue;
-    out.push({
+    const entry: WikiEntry = {
       id: o.id,
       title: typeof o.title === 'string' ? o.title : '',
       text: typeof o.text === 'string' ? o.text : '',
-    });
+    };
+    if (typeof o.source_type === 'string') entry.source_type = o.source_type;
+    if (typeof o.kind === 'string') entry.kind = o.kind;
+    out.push(entry);
   }
   return out;
 }
@@ -123,6 +155,8 @@ export class BootstrapMemo {
   private readonly attempts = new Map<string, number>();
   private readonly inflight = new Map<string, Promise<BootstrapRecord | undefined>>();
   private readonly breaker: Breaker;
+  /** null until probed; a definite false is a property of the ct build (no breaker tick). */
+  private briefCapable: boolean | null = null;
 
   constructor(private readonly deps: BootstrapDeps) {
     this.breaker = deps.breaker ?? new Breaker();
@@ -177,6 +211,33 @@ export class BootstrapMemo {
       return this.fail(key);
     }
     if (path === null) return this.settle(key, EMPTY); // discovery miss: a property of the machine
+    if (this.briefCapable === null) {
+      const probe = await this.deps.spawnFn({ command: path, args: [...BRIEF_PROBE_ARGS], timeoutMs: BRIEF_PROBE_TIMEOUT_MS });
+      if (probe.spawnError) {
+        this.deps.onSpawnFailure?.();
+        return this.fail(key);
+      }
+      if (probe.timedOut || probe.code === null) return this.fail(key);
+      this.briefCapable = probe.code === 0;
+    }
+    if (this.briefCapable) {
+      // cwd stays home (core spawnFn default): OpenClaw has no project folder at session start.
+      const b = await this.deps.spawnFn({ command: path, args: [...BRIEF_ARGS], timeoutMs: BRIEF_TIMEOUT_MS });
+      if (b.spawnError) {
+        this.deps.onSpawnFailure?.();
+        return this.fail(key);
+      }
+      if (b.timedOut || b.code !== 0) return this.fail(key);
+      this.breaker.recordSuccess();
+      const brief = parseBrief(b.stdout);
+      if (brief === null) return this.settle(key, EMPTY);
+      if (brief.scope !== 'none') {
+        if (brief.entries.length === 0) return this.settle(key, EMPTY);
+        const block = renderBootstrapBlock(brief.entries, brief.index, true);
+        return this.settle(key, block ? { block, ids: scanIds(block) } : EMPTY);
+      }
+      // scope none: fall through to today's recall
+    }
     const r = await this.deps.spawnFn({
       command: path,
       args: ['recall', SEED_QUERY, '--json', '--k', String(RECALL_K)],
