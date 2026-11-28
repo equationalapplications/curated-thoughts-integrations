@@ -25,8 +25,9 @@ docs/superpowers/specs/2026-10-16-claude-code-wisdom-parity-leg-design.md, D7).
 
 Read-only toward the brain, fail-open: any unexpected error exits 0
 silently rather than blocking session start. The status section stays
-<200ms; the bootstrap adds at most one `ct` identity probe (3 s) and one
-`ct recall` (5 s), inside the 15 s hooks.json timeout. Its only write is the
+<200ms; the bootstrap is held to a 14 s budget (the `ct` identity probe and
+brief-capability probe, `ct wisdom brief`, then the `ct recall` fallback; a
+step starts only if its timeout still fits), inside the 15 s hooks.json timeout. Its only write is the
 plugin's own ${CLAUDE_PLUGIN_DATA} store.
 """
 

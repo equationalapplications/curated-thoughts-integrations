@@ -514,9 +514,30 @@ class BriefSessionStartTests(AdapterTestCase):
         self.assertEqual(self.start("compact"), block)
         self.assertEqual(len(self.brief_calls), 1)
 
+    def test_cwd_safety_check_reads_os_environ_not_the_overlay(self):
+        # Today's behaviour (Task 3): the child inherits os.environ, so the
+        # brain-path check sees os.environ; an overlay-only variable (present
+        # in the merged view, absent from os.environ) is not seen.
+        from unittest import mock
+        self.set_brief(["a"])
+        proj = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, proj)
+        payload = {"session_id": SID, "hook_event_name": "SessionStart",
+                   "source": "startup", "cwd": proj}
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("CURATED_BRAIN_")}
+        overlay = dict(self.env, CURATED_BRAIN_DIR="rel/brain")
+        with mock.patch.dict(os.environ, clean, clear=True):
+            cc.session_start(payload, env=overlay)
+        self.assertEqual(self.brief_calls[-1][1], proj)
+        for value in ("rel/brain", ""):
+            with self.subTest(os_environ=value):
+                with mock.patch.dict(os.environ, dict(clean, CURATED_BRAIN_DIR=value), clear=True):
+                    cc.session_start(dict(payload, session_id="s-" + value), env=self.env)
+                self.assertEqual(self.brief_calls[-1][1], os.path.expanduser("~"))
+
     def test_no_data_dir_probes_each_time(self):
         self.set_brief(["a"])
-        env = {}
+        env = {"CLAUDE_PLUGIN_DATA": ""}
         for _ in range(2):
             out = cc.session_start({"session_id": SID, "hook_event_name": "SessionStart",
                                     "source": "startup", "cwd": "/tmp/project"}, env=env)

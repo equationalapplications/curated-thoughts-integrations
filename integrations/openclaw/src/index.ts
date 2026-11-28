@@ -57,7 +57,10 @@ import { openclawVerboseRecorder } from './wisdom/verbose.js';
 export const PLUGIN_ID = 'curated-thoughts';
 /** Mirrors package.json#version (a test keeps them equal); part of the state key. */
 export const PLUGIN_VERSION = '0.3.8';
-/** First-turn worst case is ~14 s (spec "Budgets"); the default is 15 s. */
+/**
+ * First-turn worst case: ~14 s on a configured brain, ~19 s on an unconfigured
+ * one (locate 3 + probe 3 + brief 5 + recall 5 + match 3); the default is 15 s.
+ */
 export const PROMPT_HOOK_TIMEOUT_MS = 20_000;
 /** Salvaged blocks expire if the session never takes another turn. */
 export const SALVAGE_TTL_MS = 30 * 60_000;

@@ -180,7 +180,10 @@ class HostContractTests(unittest.TestCase):
         self.assertEqual(MARKER_RE.findall(system), ["br1", "br2"])
         self.assertIn("<!-- ct-fact:br1 --> (provenance: user_confirmed) (kind: rule)", system)
         self.assertIn("<!-- ct-fact:br2 --> (provenance: unlabeled)", system)
-        self.assertTrue(system.rstrip().endswith("Covers: testing, networking"))
+        # host versions differ in what trails the block, so check order only:
+        # the index line comes after the last brief fact line
+        self.assertIn("Covers: testing, networking", system)
+        self.assertGreater(system.index("Covers: testing, networking"), system.index("No raw sockets."))
 
     def test_streamed_shell_output_keeps_the_block_in_the_final_result(self):
         # The shell tool runs tool_response_transform on each streamed chunk
