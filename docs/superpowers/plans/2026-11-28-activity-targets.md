@@ -32,9 +32,9 @@
 4. **Two activity calls racing the first probe on a long-lived host** → one probe, both calls see the same target answer. Pinned in Task 6 (OpenClaw's shared `warming`) and Task 4.
 5. **A session folder reached through a symlink** (macOS `/tmp` → `/private/tmp`) → cwd is the real root that `projectRoot` / `project_root` returned, and the relative path is relative to that same root. Pinned in Task 3 and Task 7.
 
-## Orchestrator gate (not for the implementer)
+## Latency gate (Task 1b, owner decision point)
 
-Spec 6.5's latency check needs a `ct` built from CT `main` and an API key for `external:qwen/qwen3-embedding-4b`. The implementer has neither. The orchestrator runs it locally (or gets the owner's call) and records the numbers in the PR body. If target-flag p95 is close to the 3 s budget or above CT's 1.5 s `SKIP_AFTER`, the owner decides before merge. Implementation does not wait on it.
+Spec 6.5's latency check needs a `ct` built from CT `main` (`equationalapplications/curated-thoughts`) and an API key for the `external:qwen/qwen3-embedding-4b` profile (OpenRouter). Load the key from the owner's secret store into the environment; never print, log, commit or paste its value. If either the build or the key is unavailable, stop and ask the owner (spec 6.5). If target-flag p95 is close to the 3 s budget or above CT's 1.5 s `SKIP_AFTER`, stop and bring the numbers to the owner before Task 2. CTI does not retune the budget itself.
 
 ## Corrections to spec citations (found while planning)
 
@@ -51,7 +51,20 @@ Spec 6.5's latency check needs a `ct` built from CT `main` and an API key for `e
 - [ ] **Step 1:** For every `[V]` and `[R]` CTI citation in spec sections 6 and 8, open the cited lines and confirm the claim. CT citations: read with `git -C <curated-thoughts checkout> show origin/main:<path>` after a fetch if a checkout is available; otherwise mark them "not re-checked (no CT checkout)".
 - [ ] **Step 2:** If any claim is wrong in a way that changes a task below, stop and report it to the orchestrator before Task 2. Line-number drift alone is not a stop.
 
-### Task 2: Core spawn cwd, root safety check, target flags and `cwd_gone`
+### Task 1b: Build CT and time target-flag calls
+
+**Files:** none in CTI. Results go in a PR comment and in the final report.
+
+- [ ] **Step 1:** Clone or fetch CT, check out `origin/main`, and build the `ct` CLI in release mode (follow CT's README / CONTRIBUTING for the build command). Record the CT commit and `ct --version`. Keep the absolute binary path for Task 11 (`CT_E2E_REAL_CT`).
+- [ ] **Step 2:** Make a scratch brain (scratch `HOME` / `CURATED_BRAIN_DIR`, never the live brain) embedded under `external:qwen/qwen3-embedding-4b` (raw scheme). Give it a realistic size, at least a few hundred facts, and one configured checkout (`wisdom.areas_paths`) pointing at a real local repo, for example this CTI checkout.
+- [ ] **Step 3:** Time, with 20+ runs each, cold (first call after a fresh shell) and warm:
+  - (a) `ct wisdom match --json --max 1 -- <q>` with cwd = home;
+  - (b) `--command=<q>` with cwd = home;
+  - (c) `--pattern=<q>` with cwd = home;
+  - (d) `--path=<rel path>` with cwd = the bound checkout root.
+
+  Report p50 and p95 per form.
+- [ ] **Step 4: Gate.** If any target-flag p95 is above 1.5 s (CT's `SKIP_AFTER`; this also covers anything close to the 3 s budget), stop and report the table to the owner. Otherwise post the table as a PR comment and continue.
 
 **Files:**
 - Create: `packages/ct-wisdom-core/src/root_cwd.ts`
@@ -325,7 +338,7 @@ Spec 6.5's latency check needs a `ct` built from CT `main` and an API key for `e
   7. **Leak check:** grep the verbose and debug logs for the checkout path and expect no match.
 
   The hook is started from a cwd that is not the checkout.
-- [ ] **Step 2: Run** it unset → `SKIP`, exit 0. Run `shellcheck` on it (a policy gate). If a real `ct` is available, run it and paste the summary into the task report. Otherwise report "not run: no CT build" so the orchestrator runs it.
+- [ ] **Step 2: Run** it unset → `SKIP`, exit 0. Run `shellcheck` on it (a policy gate). Then run it with `CT_E2E_REAL_CT` set to the Task 1b build. It must pass. Paste the summary, with the CT commit, into a PR comment.
 - [ ] **Step 3: Commit** `test(claude-code): opt-in real-ct scoping e2e`
 
 ### Task 12: Docs, versions, changelogs
@@ -350,4 +363,4 @@ Spec 6.5's latency check needs a `ct` built from CT `main` and an API key for `e
 
 - [ ] Run every suite: core (`pnpm test`, `typecheck`, `build`); for each TS integration, `pnpm run build && pnpm run test && pnpm exec tsc --noEmit`; each Python integration's `python -m unittest discover -s tests`; the repo-root `tests/tools`; ruff; and the policy commands from Task 12. Paste the pass counts into the final report.
 - [ ] `git grep -n` for any new code path that formats an `Activity` whole, or that logs `exc_info` around a match call. Expected: none.
-- [ ] Push the branch and report the final SHA to the orchestrator. Do not open the PR: the orchestrator does.
+- [ ] Push to `feat/activity-targets` (the existing draft PR). Report the final SHA to the orchestrator. Do not mark the PR ready, merge it, or force-push.
