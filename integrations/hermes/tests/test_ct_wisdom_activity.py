@@ -34,6 +34,11 @@ import ct_wisdom_verbose  # noqa: E402
 
 ORIGINAL_SEAM = dlv._record_activity_delivery
 
+# The fake ct path, absolute on the RUNNING platform (see test_ct_wisdom_live:
+# on Windows py3.13 ntpath.isabs("/fake/ct") is False, so root_cwd_ok would
+# refuse it and the flag-form tests would take the positional fallback).
+FAKE_CT = "C:\\fake\\ct" if os.name == "nt" else "/fake/ct"
+
 
 class HarnessFree:
     """The real _ct_warm, captured before any Harness stub replaces it."""
@@ -1087,7 +1092,7 @@ class Harness(unittest.TestCase):
             return self.match_result
 
         for mod, name, value in [
-            (ct_wisdom, "discover_ct", lambda env=None: ("/fake/ct", None)),
+            (ct_wisdom, "discover_ct", lambda env=None: (FAKE_CT, None)),
             (ct_wisdom_live, "has_match_capability", lambda p: True),
             (ct_wisdom_live, "match_wisdom", fake_match),
             (dlv, "_spawn", lambda target: target()),
@@ -1679,13 +1684,13 @@ class TestBudgetBreaker(Harness):
         ct_wisdom._accepted_ct_path = None
         ct_wisdom_live.reset_capability_cache()
         self.assertFalse(real())
-        ct_wisdom._accepted_ct_path = "/fake/ct"
+        ct_wisdom._accepted_ct_path = FAKE_CT
         self.assertFalse(real(), "discovery cached, probe not run yet")
         with ct_wisdom_live._capability_lock:
-            ct_wisdom_live._capability["/fake/ct"] = True
+            ct_wisdom_live._capability[FAKE_CT] = True
         self.assertTrue(real())
         with ct_wisdom_live._capability_lock:
-            ct_wisdom_live._capability["/fake/ct"] = False
+            ct_wisdom_live._capability[FAKE_CT] = False
         self.assertFalse(real())
 
     def test_worker_finishing_as_the_wait_times_out_is_used(self):
@@ -1961,7 +1966,7 @@ class TestUnusableCt(Harness):
         self.addCleanup(setattr, act, "_clock", orig_clock)
         self.discovered = []
         self.probed = []
-        self.discover_answer = ("/fake/ct", None)
+        self.discover_answer = (FAKE_CT, None)
         self.probe_answer = True
         self.probe_hangs = True  # None after PROBE_TIMEOUT; False: an instant OSError
         ct_wisdom.discover_ct = lambda env=None: self.discovered.append(1) or self.discover_answer
@@ -2025,7 +2030,7 @@ class TestUnusableCt(Harness):
         self.assertEqual(len(self.discovered), 1)
         self.assertEqual(self.breaker.failures, 0, "a missing ct is not a sick CT")
         with mock.patch.dict(os.environ, {"PATH": "/opt/new/bin"}):
-            self.discover_answer = ("/fake/ct", None)
+            self.discover_answer = (FAKE_CT, None)
             self.assertIsNotNone(self.step(7), "a PATH change retries at once")
 
     def test_capability_missing_is_memoized(self):
@@ -2380,7 +2385,7 @@ class TestActivityTargetFlags(Harness):
     def seed_targets(self, value=True):
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
         with ct_wisdom_live._capability_lock:
-            ct_wisdom_live._targets["/fake/ct"] = value
+            ct_wisdom_live._targets[FAKE_CT] = value
 
     def setUp(self):
         super().setUp()
@@ -2414,7 +2419,7 @@ class TestActivityTargetFlags(Harness):
         ct_ledger.LEDGER_CACHE.clear()
         ct_ledger.LEDGER_CACHE.put("s1", set())
         with ct_wisdom_live._capability_lock:
-            ct_wisdom_live._targets.pop("/fake/ct", None)
+            ct_wisdom_live._targets.pop(FAKE_CT, None)
         self.post(READ_RESULT, call="c2", req="r2")
         self.assertEqual(self.calls[1]["kind"], None)
         self.assertIsNone(self.calls[1]["cwd"])
@@ -2444,7 +2449,7 @@ class TestActivityTargetFlags(Harness):
         self.addCleanup(setattr, ct_wisdom_live, "has_match_capability", orig_probe)
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1, "exit is charged once")
-        self.assertNotIn("/fake/ct", ct_wisdom_live._targets,
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets,
                          "exit forgets the target memos for a re-probe")
         self.assertEqual(len(probes), 1, "one cold probe before the exit")
         self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
@@ -2472,15 +2477,15 @@ class TestActivityTargetFlags(Harness):
         self.match_result = (None, "exit")
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1, "the exit still charges once")
-        self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
+        self.assertEqual(ct_wisdom_live._targets.get(FAKE_CT), True,
                          "the positional fallback's exit keeps the memos")
         with ct_wisdom_live._capability_lock:
-            self.assertIsNone(ct_wisdom_live._capability.get("/fake/ct"),
+            self.assertIsNone(ct_wisdom_live._capability.get(FAKE_CT),
                               "_capability untouched too")
         # The sibling true-flag-call exit still forgets.
         ct_wisdom.root_cwd_ok = orig_ok
         self.post(READ_RESULT, call="c2", req="r2")
-        self.assertNotIn("/fake/ct", ct_wisdom_live._targets,
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets,
                          "a true flag call's exit still forgets")
 
     def test_timeout_on_a_flag_call_does_not_forget(self):
@@ -2489,7 +2494,7 @@ class TestActivityTargetFlags(Harness):
         self.match_result = (None, "timeout")
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1)
-        self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
+        self.assertEqual(ct_wisdom_live._targets.get(FAKE_CT), True,
                          "a timeout says nothing about the flags")
         self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
         self.post(READ_RESULT, call="c2", req="r2")
@@ -2512,7 +2517,7 @@ class TestActivityTargetFlags(Harness):
         self.assertEqual(breaker.successes, 0,
                          "the worker's outcome is None: the breaker hears nothing")
         self.assertEqual(unusable, [], "cwd_gone does not mark ct unusable")
-        self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
+        self.assertEqual(ct_wisdom_live._targets.get(FAKE_CT), True,
                          "cwd_gone does not reset the capability caches")
         key = dlv.builder.activity_for("read_file", {"path": "src/x.py"}).key
         with dlv._STATE._lock:

@@ -16,7 +16,11 @@ import { ACTIVITY_HEADING, BREAKER_FAILS, type SpawnFn } from '@equational-appli
 import { FakeApi, FakeCt, TIMEOUT, boot, ok, type Fact } from './fake_host.js';
 import { createPlugin, processStateHolder, type PluginDeps } from '../src/index.js';
 
-const PROJECT = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-act-')));
+// Canonicalize like the producer does (core's realpathWindows walks existing
+// prefixes with `realpathSync.native`, which on Windows expands 8.3 short
+// names — `RUNNER~1` → `runneradmin` — while plain realpathSync keeps them),
+// so both sides of the root equality spell the tmpdir the same way.
+const PROJECT = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-act-')));
 mkdirSync(join(PROJECT, '.git'));
 const MAIN = 'agent:main:main';
 const FACT = (id: string, text = `body of ${id}`): Fact => ({ id, title: `Title ${id}`, text });

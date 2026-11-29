@@ -190,7 +190,10 @@ describe.skipIf(process.platform === 'win32')('shared activity-target vectors th
       expect(a, c.name).not.toBeNull();
       expect(activityQuery(a!), c.name).toBe(c.expected_query);
       expect(a!.line, c.name).toBe(c.expected_line);
-      expect(JSON.stringify(a), c.name).not.toContain(tmp);
+      // `root` is process-cwd material that must never reach a log, verbose
+      // record or store (same pin as core's activity_vectors runner and the
+      // openclaw TS twin); everything else on the Activity stays absolute-path-free.
+      expect(JSON.stringify({ ...a, root: undefined }), c.name).not.toContain(tmp);
       for (const secret of ['SECRET-CONTENT', '/somewhere/else']) expect(JSON.stringify(a), c.name).not.toContain(secret);
       const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a!);
       let label = c.expected_line!;

@@ -28,7 +28,12 @@ import ct_ledger  # noqa: E402
 import ct_wisdom  # noqa: E402
 import ct_wisdom_live  # noqa: E402
 
-CT = "/fake/ct"
+# A path that is absolute on the RUNNING platform: on Windows, Python 3.13's
+# ntpath.isabs rejects drive-less rooted paths like "/fake/ct" (no drive), so
+# root_cwd_ok would correctly refuse it and every flag-form test would
+# downgrade to the positional fallback. "C:\\fake\\ct" is Windows-valid and
+# POSIX tests never see it.
+CT = "C:\\fake\\ct" if os.name == "nt" else "/fake/ct"
 
 
 def _item(fid, title="T", text="x", supersedes=None, provenance="user_stated"):
