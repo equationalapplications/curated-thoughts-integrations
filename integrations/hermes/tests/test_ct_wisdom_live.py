@@ -165,9 +165,20 @@ class TestTargetFlags(unittest.TestCase, RunPatch):
         self._patch_run(handler)
         self.assertTrue(ct_wisdom_live.has_match_capability(CT))
         self.assertEqual(calls, [[CT, "wisdom", "match", "--help"]])
-        # One probe run fills both memos; has_target_flags reads memo only.
+        # One probe run fills both memos.
         self.assertIs(ct_wisdom_live._targets.get(CT), True)
         self.assertIs(ct_wisdom_live._capability.get(CT), True)
+        # has_target_flags reads memo only: no extra probe, returns True.
+        self.assertTrue(ct_wisdom_live.has_target_flags(CT))
+        self.assertEqual(calls, [[CT, "wisdom", "match", "--help"]])
+
+    def test_nonzero_help_with_flags_gates_targets_false(self):
+        # A non-zero --help that still prints the flags must not memoize
+        # targets True; the returncode gate at the memo line pins it False.
+        # Falsifiable: reverting to `_targets = flags` fails the last assert.
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 2, CLAP_FLAGS.encode(), b""))
+        self.assertFalse(ct_wisdom_live.has_match_capability(CT))
+        self.assertIs(ct_wisdom_live._targets.get(CT), False)
 
     def test_help_without_flags_memoizes_false(self):
         self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, b"usage", b""))

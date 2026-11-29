@@ -196,8 +196,8 @@ def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
     except subprocess.TimeoutExpired:
         return None, "timeout"
     except OSError:
-        # Looser than the TS launchError check: any OSError while the root
-        # cwd has vanished (ct still a file) classes as cwd_gone.
+        # Any OSError here classes as cwd_gone when the root cwd vanished
+        # (ct still a file) — see match_wisdom docstring.
         if (cwd is not None and spawn_cwd == cwd
                 and not os.path.isdir(cwd) and os.path.isfile(ct_path)):
             return None, "cwd_gone"
