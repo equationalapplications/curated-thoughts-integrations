@@ -87,6 +87,7 @@ class Base(unittest.TestCase):
         # The target-flag answer known before the batch (False: known off, so
         # Phase B stays positional without a probe; None: unknown → probe).
         self.flags = False
+        self.probe_fills_memo = True  # an honest probe fills the memo, see TargetFlagTests
         self._patch(ct_wisdom, "discover_ct", self._discover)
         self._patch(ct_wisdom_live, "has_match_capability", self._probe)
         self._patch(ct_wisdom_live, "match_wisdom", self._match)
@@ -95,6 +96,7 @@ class Base(unittest.TestCase):
         self._patch(ct_wisdom, "recall_wiki",
                     lambda p, q: ([("T" + f, "body " + f, f) for f in self.boot], None))
         ct_wisdom_activity.reset_caches()
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
 
     def _patch(self, mod, name, value):
         orig = getattr(mod, name)
@@ -107,7 +109,13 @@ class Base(unittest.TestCase):
 
     def _probe(self, path):
         self.calls.append(("probe", None, None, None))
-        return self.capable
+        # An honest probe mirrors the real one: it fills the target-flag
+        # memo (probe_answer None: the probe said nothing, fills nothing).
+        answer = getattr(self, "probe_answer", self.capable)
+        if answer is not None and getattr(self, "probe_fills_memo", True):
+            with ct_wisdom_live._capability_lock:
+                ct_wisdom_live._targets[path] = answer
+        return answer
 
     def _flags(self, path):
         return self.flags
@@ -452,6 +460,7 @@ class FailureTests(Base):
                 self.assertIn("ct-fact:a1", self.block(self.batch([call()], sid=sid)))
 
     def test_discovery_and_probe_failures_release_the_key(self):
+        self.probe_fills_memo = False  # probes here say nothing about the flags
         self.match = {"src/a.py": [fact("a1")]}
         self.start()
         self.discovered = (None, "discovery_miss")
@@ -653,6 +662,7 @@ class TargetFlagTests(Base):
         for flags in (False, None):
             with self.subTest(flags=flags):
                 self.flags = flags
+                self.probe_fills_memo = False  # legacy memo: nothing about the flags
                 self.match = {"src/a.py": [fact("a1")]}
                 sid = "pos-%s" % flags
                 self.start(sid=sid)
@@ -677,9 +687,19 @@ class TargetFlagTests(Base):
         self.assertIs(cached["capable"], True, "only the targets answer is dropped")
         with ct_wisdom_live._capability_lock:
             self.assertNotIn(self.ct, ct_wisdom_live._targets)
+        probes_before = [c[0] for c in self.calls].count("probe")
         self.assertIn("ct-fact:b1",
                       self.block(self.batch([call(args={"file_path": "src/b.py"})])))
-        self.assertIsNone(self.calls[-1][4], "the next hook re-probes: positional")
+        # The next batch must re-probe (the honest fake fills the memo the
+        # way the real probe does), persist the re-learned answer to ct.json,
+        # and thread kind/cwd again on the call after the probe.
+        counts = [c[0] for c in self.calls]
+        self.assertEqual(counts.count("probe"), probes_before + 1,
+                         "the next hook re-probes")
+        self.assertEqual(counts[-2:], ["probe", "match"])
+        self.assertIs(self.cache()["targets"], True, "the re-probe persists its answer")
+        self.assertEqual(self.calls[-1][4], "path")
+        self.assertEqual(self.calls[-1][5], os.path.realpath(PROJECT))
 
     def test_exit_on_a_positional_fallback_keeps_targets_and_the_memo(self):
         self.seed()

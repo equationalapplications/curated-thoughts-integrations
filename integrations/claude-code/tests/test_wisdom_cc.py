@@ -15,6 +15,7 @@ import ast
 import inspect
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -689,6 +690,34 @@ class UserTurnPathTests(unittest.TestCase):
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 self.assertNotEqual(node.func.id, "activity_targets")
+
+    def test_the_user_turn_match_call_is_positional_behaviorally(self):
+        # Behavioral pin: one real user turn reaches match_wisdom with
+        # kind=None and cwd=None (the positional form whose child runs at
+        # home) — regardless of how _user_prompt_submit is factored.
+        calls = []
+        self.data = tempfile.mkdtemp(prefix="ct-ut-")
+        self.addCleanup(shutil.rmtree, self.data, True)
+        self.env = {"CLAUDE_PLUGIN_DATA": self.data}
+        orig_match = ct_wisdom_live.match_wisdom
+        orig_discover = ct_wisdom.discover_ct
+        orig_capable = ct_wisdom_live.has_match_capability
+        self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig_match)
+        self.addCleanup(setattr, ct_wisdom, "discover_ct", orig_discover)
+        self.addCleanup(setattr, ct_wisdom_live, "has_match_capability", orig_capable)
+        ct_wisdom.discover_ct = lambda env=None: ("/fake/ct", None)
+        ct_wisdom_live.has_match_capability = lambda path: True
+        ct_wisdom_live.match_wisdom = \
+            lambda path, text, max_n, exclude, kind=None, cwd=None: \
+            (calls.append((kind, cwd)),
+             ({"entries": [item("a")], "corrections": [],
+               "gate": "semantic-v1:test"}, None))[1]
+        cc.session_start({"session_id": SID, "hook_event_name": "SessionStart",
+                          "source": "startup", "cwd": "/tmp/project"}, env=self.env)
+        out = cc.user_prompt_submit(prompt_payload(), env=self.env)
+        self.assertEqual(calls, [(None, None)],
+                         "the user turn matches positionally, never with a kind")
+        self.assertIsNotNone(out)
 
 
 class BriefSessionStartTests(AdapterTestCase):
