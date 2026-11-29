@@ -28,12 +28,12 @@ Curated Thoughts installed yet, start there.
 
 | Harness | Directory | Status | Version |
 |---------|-----------|--------|---------|
-| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.7.3](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
-| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.6.12](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
-| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.4.12](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
-| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.3.8](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
-| Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.4.5](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
-| [Docker Agent](https://github.com/docker/docker-agent) | [`integrations/docker-agent/`](integrations/docker-agent/) | implemented | [0.1.4](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=docker-agent) |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.8.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
+| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.7.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
+| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.5.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
+| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.4.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
+| Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.5.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
+| [Docker Agent](https://github.com/docker/docker-agent) | [`integrations/docker-agent/`](integrations/docker-agent/) | implemented | [0.2.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=docker-agent) |
 
 Each version links to that integration's releases.
 
@@ -283,14 +283,19 @@ records. Each integration's README gives the exact path.
   `CURATED_BRAIN_CONFIG`) is set to a relative or empty value.
 - **Long-lived hosts (Hermes, DeepSeek Harness, OpenCode and OpenClaw)
   remember whether a `ct` path supports `ct wisdom brief`** until the host
-  restarts or discovery resets. After an in-place CT upgrade, restart the
-  host to move from the `ct recall` fallback to the brief.
-- **Concept rules reached only via paths need CT activity mode.** From a
-  bare path, CT's gate reaches facts about that file or command, but not a
-  concept-level rule the path only implies (for example a migration rule
-  from a migration file's path). That needs a CT-side activity query mode
-  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282));
-  the integrations add no query expansion of their own.
+  restarts or discovery resets. The same probe answer covers the activity
+  target flags: after an in-place CT downgrade at the same path, the next
+  activity call forgets the target answer and re-probes, falling back to
+  the positional form until the probe answers again.
+- **Activity delivery now uses CT's activity mode**
+  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282),
+  resolved by the target flags `--path=`/`--command=`/`--pattern=`),
+  on CT 3.8+; path activity is scoped to the configured project on
+  CT 3.14+. Concept-level reach needs a calibrated activity floor for the
+  brain's embedding profile. On Windows, scoping is unverified, because
+  CT's own scoped tests are POSIX-only; also on Windows, a running `ct`
+  whose cwd is the project root blocks renaming or removing that folder
+  for the call's short life.
 - The per-turn limits above cap how much arrives on one turn, even when
   more is relevant.
 

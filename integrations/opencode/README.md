@@ -74,11 +74,16 @@ works as before.
   never receive the per-message block (their only "message" is the prompt
   the parent model wrote). Their recall results are still deduped against
   the parent's context.
-- **Known limits.** A rule that is about a concept and reached only through a
-  path (an applied migration under `src/db/migrations/`) needs CT's activity
-  mode
-  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)).
-  `apply_patch` calls give no activity.
+- **Known limits.** Activity delivery uses CT's activity mode when the
+  probed `ct` advertises the target flags (`--path=`, `--command=`,
+  `--pattern=`), resolving
+  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
+  a path target is sent as `--path=` with the project root as cwd, command
+  and search targets as `--command=`/`--pattern=` from home; an older `ct`
+  gets the positional form, and a downgrade at the same path re-probes on
+  the next call. Concept-level reach still needs a calibrated activity
+  floor for the brain's embedding profile. `apply_patch` calls give no
+  activity.
 - **Failure handling.** Failures are silent and bounded:
   - if `ct` is missing, or lacks `wisdom match`, the plugin does nothing;
   - three consecutive failures pause it for five minutes;

@@ -138,8 +138,13 @@ unreadable state means no delivery, never a repeat.
 had. `/clear` starts a fresh session.
 
 **Autonomous-work limits.** A path reaches facts that name the file or
-command; a rule about a concept reached only through a path does not yet
-(CT activity mode, curated-thoughts#282). Only the first new file, command
+command; a rule about a concept reached only through a path is reached by
+CT's activity mode when the probed `ct` advertises the target flags
+(`--path=`, `--command=`, `--pattern=`; resolving curated-thoughts#282):
+a path target is scoped with `--path=` in the project root, command and
+search targets run `--command=`/`--pattern=` from home, an older `ct` gets
+the positional form, and a downgrade at the same path re-probes on the
+next call. Only the first new file, command
 or search of a step queries. Each file, command or search tool call starts
 one short hook process (no CT call), and a step that queries waits for one
 `ct wisdom match` (a 9 s budget in all, usually under 3 s once the `ct`

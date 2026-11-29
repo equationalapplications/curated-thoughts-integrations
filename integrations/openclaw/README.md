@@ -151,7 +151,8 @@ Since 0.3.0, on the embedded runtime (spec:
   same privacy rules as Hermes and DeepSeek Harness (a path relative to the
   project around the agent's workspace, a bare program name or a known
   subcommand, a plain-word search pattern; nothing naming you, never file
-  contents, output, flags or the agent's words).
+  contents, output, flags or the agent's words; scoping applies only when
+  the workspace has a project marker).
 - **Delivered as:** at most 1 fact in at most 600 characters, as an extra text
   block at the end of that tool's result, under
   `## Curated Thoughts — relevant to this step`, marker first. OpenClaw
