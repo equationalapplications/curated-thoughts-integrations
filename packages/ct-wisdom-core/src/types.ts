@@ -4,8 +4,10 @@
  * all policy (budgets, breaker, rendering, sanitize, corrections rule).
  */
 
-import type { TargetKind } from './match.js';
 import type { VerboseTurn } from './verbose.js';
+
+/** The CT >= 3.4 match target kinds (`ct wisdom match --path/--command/--pattern`). */
+export type TargetKind = 'path' | 'command' | 'pattern';
 
 /** A wiki fact as returned by `ct wisdom match` (subset the core needs). */
 export interface FactEntry {

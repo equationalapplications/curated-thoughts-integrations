@@ -11,7 +11,7 @@
 
 import { TIMEOUT_MS } from './constants.js';
 import { isDir, isFile, rootCwdOk } from './root_cwd.js';
-import type { MatchOutcome, WisdomMatchResult } from './types.js';
+import type { MatchOutcome, TargetKind, WisdomMatchResult } from './types.js';
 
 export interface SpawnLike {
   /** The CT entry point to execute (absolute ct path from discovery). */
@@ -51,8 +51,9 @@ export interface SpawnOutcome {
 
 export type SpawnFn = (spec: SpawnLike) => Promise<SpawnOutcome>;
 
-/** The CT >= 3.4 match target kinds (`ct wisdom match --path/--command/--pattern`). */
-export type TargetKind = 'path' | 'command' | 'pattern';
+// Re-export for existing consumers — TargetKind is defined in types.ts to keep
+// the types.ts ↔ match.ts dependency one-way (no import cycle).
+export type { TargetKind };
 
 /** Optional target selection for one match call (spec §4). */
 export interface MatchOpts {

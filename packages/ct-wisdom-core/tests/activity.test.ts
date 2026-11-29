@@ -783,7 +783,20 @@ describe('activity root and target threading', () => {
   writeFileSync(nodePath.join(APP, 'package.json'), '{}');
   writeFileSync(nodePath.join(SRC, 'x.ts'), 'export {};\n');
   symlinkSync(SRC, LINK, 'dir');
-  afterAll(() => rmSync(MONO, { recursive: true, force: true }));
+  // Symlinked ANCESTOR of the root (the macOS /tmp → /private/tmp shape): the
+  // cwd goes through a linked prefix of the whole root, not just the leaf.
+  const REAL_ROOT = realpathSync.native(mkdtempSync(nodePath.join(tmpdir(), 'ct-act-anc-')));
+  const REAL_SRC = nodePath.join(REAL_ROOT, 'src');
+  const LINK_PREFIX = nodePath.join(nodePath.dirname(REAL_ROOT), `link-${nodePath.basename(REAL_ROOT)}`);
+  mkdirSync(nodePath.join(REAL_ROOT, '.git'), { recursive: true });
+  mkdirSync(REAL_SRC, { recursive: true });
+  writeFileSync(nodePath.join(REAL_SRC, 'y.ts'), 'export {};\n');
+  symlinkSync(REAL_ROOT, LINK_PREFIX, 'dir');
+  afterAll(() => {
+    rmSync(MONO, { recursive: true, force: true });
+    rmSync(REAL_ROOT, { recursive: true, force: true });
+    rmSync(LINK_PREFIX, { recursive: true, force: true });
+  });
 
   const RUN = buildActivity({ verb: 'run', command: 'pnpm test' }, PROJ, ENV)!;
   const SEARCH = buildActivity({ verb: 'search', pattern: 'TODO' }, PROJ, ENV)!;
@@ -798,6 +811,12 @@ describe('activity root and target threading', () => {
     const a = buildActivity({ verb: 'read', path: 'x.ts' }, LINK, ENV)!;
     expect(a.root).toBe(APP);
     expect(a.query).toBe('src/x.ts');
+  });
+
+  it('a root under a symlinked ancestor: root is the real path and query is relative to it', () => {
+    const a = buildActivity({ verb: 'read', path: 'y.ts' }, nodePath.join(LINK_PREFIX, 'src'), ENV)!;
+    expect(a.root).toBe(REAL_ROOT);
+    expect(a.query).toBe('src/y.ts');
   });
 
   it('run and search activities have no root', () => {
@@ -850,6 +869,10 @@ describe('activity root and target threading', () => {
     const match = await (start as { match: Promise<unknown> }).match;
     finishActivity(host, { id: 's-vrb' }, READ, match as never);
     expect(state.turns.length).toBeGreaterThan(0);
-    expect(JSON.stringify(state.turns)).not.toContain('root');
+    // Privacy amendment 4, value-based pins: assert on the VALUES (the tmp
+    // project roots), not the literal word "root" — a leak under any key is
+    // caught, including the nested-root activity's APP path.
+    expect(JSON.stringify(state.turns)).not.toContain(PROJ);
+    expect(JSON.stringify(state.turns)).not.toContain(APP);
   });
 });

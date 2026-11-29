@@ -1029,7 +1029,7 @@ export function buildActivity(
   }
   const [target, , local, root] = pathOf(spec.path);
   if (target === null) return null;
-  return { verb: spec.verb, target, key: `${VERB_CLASS[spec.verb]}\u0000${local}`, line: `${spec.verb} ${target}`, query: target, root: root ?? undefined };
+  return { verb: spec.verb, target, key: `${VERB_CLASS[spec.verb]}\u0000${local}`, line: `${spec.verb} ${target}`, query: target, ...(root ? { root } : {}) };
 }
 
 
