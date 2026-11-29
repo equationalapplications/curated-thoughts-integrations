@@ -3,9 +3,9 @@
  * brief helpers in `integrations/hermes/scripts/ct_wisdom.py`).
  */
 
-import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { validId } from './ledger.js';
+import { isDir, rootCwdOk } from './root_cwd.js';
 
 export const PROVENANCE_VOCAB: readonly string[] = [
   'librarian_inferred',
@@ -81,14 +81,6 @@ export function parseBrief(stdout: string): Brief | null {
   return { scope: d.scope, entries, index: typeof indexText === 'string' ? indexText : '' };
 }
 
-function isDir(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 /**
  * The folder to spawn `ct wisdom brief` in: the session folder only when it
  * is an absolute existing directory, `ctPath` is absolute and no brain path
@@ -101,14 +93,7 @@ export function briefCwd(
   env: NodeJS.ProcessEnv,
   home: string,
 ): string {
-  if (typeof sessionCwd !== 'string' || !sessionCwd) return home;
-  if (!isAbsolute(sessionCwd) || !isDir(sessionCwd)) return home;
-  if (typeof ctPath !== 'string' || !isAbsolute(ctPath)) return home;
-  for (const name of BRAIN_PATH_VARS) {
-    const value = env?.[name];
-    if (value !== undefined && !(typeof value === 'string' && isAbsolute(value))) return home;
-  }
-  return sessionCwd;
+  return typeof sessionCwd === 'string' && rootCwdOk(sessionCwd, ctPath, env) ? sessionCwd : home;
 }
 
 /**

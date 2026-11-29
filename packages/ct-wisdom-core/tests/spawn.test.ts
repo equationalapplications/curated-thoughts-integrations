@@ -447,6 +447,8 @@ describe('nodeSpawnFn (every OS)', { timeout: 30_000 }, () => {
     });
     expect(r.spawnError).toBe(true);
     expect(r.aborted).toBeUndefined();
+    // An overflow kill happens AFTER the child started: never a launch error.
+    expect(r.launchError).not.toBe(true);
   });
 
   it('stops collecting both streams once the cap is passed (contiguous prefix; PR #76 review)', async () => {
@@ -549,5 +551,65 @@ describe('windowsTreeKill (pure; every platform)', () => {
 
   it.each([0, -1, 1.5, Number.NaN])('returns null for pid %s', (pid) => {
     expect(windowsTreeKill(pid, { SystemRoot: 'C:\\Windows' })).toBeNull();
+  });
+});
+
+describe('nodeSpawnFn cwd', { timeout: 30_000 }, () => {
+  /** A fake ct that prints its own working directory. */
+  async function pwdCt() {
+    const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'ct-spawn-cwd-'));
+    const script = join(dir, 'fake-ct');
+    writeFileSync(script, '#!/bin/sh\nprintf %s "$PWD"\n');
+    chmodSync(script, 0o755);
+    return script;
+  }
+
+  it.skipIf(process.platform === 'win32')('honours spec.cwd: the child runs in the given directory', async () => {
+    const { mkdtempSync, realpathSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join, dirname } = await import('node:path');
+    const script = await pwdCt();
+    const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), 'ct-cwd-root-')));
+    try {
+      const out = await nodeSpawnFn()({ command: script, args: [], timeoutMs: 3000, cwd: tmpRoot });
+      expect(out.spawnError).toBe(false);
+      expect(out.stdout).toBe(tmpRoot);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+      rmSync(dirname(script), { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('without spec.cwd the child runs in home', async () => {
+    const script = await pwdCt();
+    const { rmSync } = await import('node:fs');
+    const { dirname } = await import('node:path');
+    try {
+      const out = await nodeSpawnFn()({ command: script, args: [], timeoutMs: 3000 });
+      expect(out.spawnError).toBe(false);
+      expect(out.stdout).toBe(process.env.HOME);
+    } finally {
+      rmSync(dirname(script), { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('a deleted spec.cwd is a launch error: the child never started', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const script = await pwdCt();
+    const { dirname } = await import('node:path');
+    const gone = mkdtempSync(join(tmpdir(), 'ct-cwd-gone-'));
+    rmSync(gone, { recursive: true, force: true });
+    try {
+      const out = await nodeSpawnFn()({ command: script, args: [], timeoutMs: 3000, cwd: gone });
+      expect(out.spawnError).toBe(true);
+      expect(out.launchError).toBe(true);
+    } finally {
+      rmSync(dirname(script), { recursive: true, force: true });
+    }
   });
 });
