@@ -12,6 +12,7 @@ Run: python3 -m unittest tests.test_wisdom_cc -v
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import os
 import sys
@@ -449,7 +450,8 @@ class CtCacheTests(AdapterTestCase):
     def test_cache_record_without_capable_is_accepted(self):
         cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
         self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
-                         {"path": self.ct, "capable": None, "brief": True})
+                         {"path": self.ct, "capable": None, "brief": True,
+                          "targets": None})
 
     def test_cache_merge_preserves_brief_on_match_write(self):
         cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
@@ -457,7 +459,8 @@ class CtCacheTests(AdapterTestCase):
         path, failure = cc.find_ct(self.wdir, self.view, cc._clock() + 60)
         self.assertEqual((path, failure), (self.ct, None))
         self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
-                         {"path": self.ct, "capable": True, "brief": True})
+                         {"path": self.ct, "capable": True, "brief": True,
+                          "targets": None})
 
     def test_miss_write_drops_brief(self):
         cc.write_ct_cache(self.wdir, self.view, self.ct, brief=True)
@@ -501,7 +504,8 @@ class CtCacheTests(AdapterTestCase):
         self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
         cc.write_ct_cache(self.wdir, self.view, self.ct, capable=False)
         self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
-                         {"path": self.ct, "capable": False, "brief": None})
+                         {"path": self.ct, "capable": False, "brief": None,
+                          "targets": None})
 
     def test_view_mismatch_replaces(self):
         other = dict(self.view, PATH="/elsewhere")
@@ -509,7 +513,182 @@ class CtCacheTests(AdapterTestCase):
         cc.write_ct_cache(self.wdir, other, self.ct, capable=False)
         self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
         self.assertEqual(cc.read_ct_cache(self.wdir, other),
-                         {"path": self.ct, "capable": False, "brief": None})
+                         {"path": self.ct, "capable": False, "brief": None,
+                          "targets": None})
+
+
+class CtTargetsTests(AdapterTestCase):
+    """Task 9: the `targets` answer in ct.json — persisted next to
+    `capable`/`brief`, merged like them, dropped by a sig change or a miss
+    write, and droppable on its own (`drop_ct_targets`) for the flag-call
+    exit downgrade."""
+
+    def setUp(self):
+        super().setUp()
+        self.wdir = os.path.join(self.data, "wisdom")
+        self.ct = os.path.join(self.data, "ct-bin")
+        Path(self.ct).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.view = cc.ct_env.merged_env(self.env)
+
+    def record(self):
+        return cc.read_ct_cache(self.wdir, self.view)
+
+    def write(self, **kw):
+        kw.setdefault("sig", cc._file_sig(self.ct))
+        cc.write_ct_cache(self.wdir, self.view, self.ct, **kw)
+
+    def test_targets_persist_and_merge_with_capable_and_brief(self):
+        self.write(capable=True, targets=True)
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": None, "targets": True})
+        self.write(brief=True)  # a merge keeps the other fields' answers
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": True})
+
+    def test_a_sig_change_drops_targets_with_the_rest(self):
+        self.write(capable=True, targets=True)
+        Path(self.ct).write_text("#!/bin/sh\n# changed\nexit 0\n", encoding="utf-8")
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=False)
+        self.assertEqual(self.record(), {"path": self.ct, "capable": False,
+                                         "brief": None, "targets": None})
+
+    def test_a_miss_write_drops_targets(self):
+        self.write(capable=True, targets=True)
+        cc.write_ct_miss(self.wdir, self.view, "discovery_miss")
+        self.assertIsNone(self.record())
+
+    def test_find_ct_stores_neither_capable_nor_targets_for_a_binary_replaced_during_the_probe(self):
+        # The probe answered for the old binary: neither answer may be stored
+        # under the new binary's signature.
+        self.discovered = (self.ct, None)
+
+        def probe(path):
+            Path(self.ct).write_text("#!/bin/sh\n# upgraded in place\nexit 0\n",
+                                     encoding="utf-8")
+            return True
+
+        self._patch(ct_wisdom_live, "has_match_capability", probe)
+        path, failure = cc.find_ct(self.wdir, self.view, cc._clock() + 60)
+        self.assertEqual((path, failure), (self.ct, None))
+        cached = self.record()
+        self.assertTrue(cached is None or (cached["capable"] is None
+                                           and cached["targets"] is None), cached)
+
+    def test_drop_ct_targets_keeps_capable_brief_and_at(self):
+        self.write(capable=True, brief=True, targets=True)
+        before = json.loads(Path(cc._ct_cache_path(self.wdir)).read_text(encoding="utf-8"))
+        cc.drop_ct_targets(self.wdir, self.view, self.ct)
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": None})
+        after = json.loads(Path(cc._ct_cache_path(self.wdir)).read_text(encoding="utf-8"))
+        self.assertEqual(after["at"], before["at"],
+                         "a drop never extends the other fields' life")
+
+    def test_drop_ct_targets_is_a_no_op_without_a_matching_record(self):
+        cc.drop_ct_targets(self.wdir, self.view, self.ct)  # no file at all
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+        self.write(capable=True, targets=True)
+        cc.drop_ct_targets(self.wdir, self.view, os.path.join(self.data, "other-ct"))
+        self.assertIs(self.record()["targets"], True)
+
+
+class ActivityTargetsTests(AdapterTestCase):
+    """Task 9: `activity_targets` answers in order — the in-process memo,
+    the ct.json `targets` field, else a probe started only while
+    PROBE_TIMEOUT + LIVE_TIMEOUT fits before the deadline."""
+
+    def setUp(self):
+        super().setUp()
+        self.wdir = os.path.join(self.data, "wisdom")
+        self.ct = os.path.join(self.data, "ct-bin")
+        Path(self.ct).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.view = cc.ct_env.merged_env(self.env)
+        self.probes = []
+        self.probe_answer = True
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+
+        def probe(path):
+            # Mirror the real probe: it fills the target-flag memo.
+            self.probes.append(path)
+            if self.probe_answer is not None:
+                with ct_wisdom_live._capability_lock:
+                    ct_wisdom_live._targets[path] = self.probe_answer
+            return self.probe_answer
+
+        self._patch(ct_wisdom_live, "has_match_capability", probe)
+
+    def seed(self, value):
+        """Seed the real in-process memo (capture-before-clean: the reset is
+        registered BEFORE the mutation)."""
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        with ct_wisdom_live._capability_lock:
+            ct_wisdom_live._targets[self.ct] = value
+
+    def test_the_memo_answers_first_and_never_reaches_ct_json(self):
+        self.seed(True)
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (True, None))
+        self.assertEqual(self.probes, [])
+        self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
+
+    def test_the_ct_json_targets_field_answers_second(self):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=True,
+                          targets=False, sig=cc._file_sig(self.ct))
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (False, None))
+        self.assertEqual(self.probes, [])
+
+    def test_a_probe_writes_capable_and_targets_under_the_pre_probe_sig(self):
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (True, None))
+        self.assertEqual(self.probes, [self.ct])
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
+                         {"path": self.ct, "capable": True, "brief": None,
+                          "targets": True})
+
+    def test_a_not_capable_probe_writes_and_skips_with_capability_missing(self):
+        self.probe_answer = False
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60),
+                         (False, "capability_missing"))
+        self.assertEqual(cc.read_ct_cache(self.wdir, self.view),
+                         {"path": self.ct, "capable": False, "brief": None,
+                          "targets": False})
+
+    def test_a_probe_timeout_or_spawn_failure_writes_nothing_and_charges_nothing(self):
+        # has_match_capability returns None on a probe timeout AND on an
+        # OSError; both say nothing about the flags.
+        self.probe_answer = None
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (False, None))
+        self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
+        self.assertFalse(cc.PersistedBreaker(cc.breaker_path(self.data)).is_open())
+
+    def test_a_probe_needs_the_full_probe_plus_live_budget_before_the_deadline(self):
+        deadline = cc._clock() + ct_wisdom.PROBE_TIMEOUT + ct_wisdom_live.LIVE_TIMEOUT - 0.01
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct, deadline),
+                         (False, None))
+        self.assertEqual(self.probes, [])
+        self.assertIsNone(cc.read_ct_cache(self.wdir, self.view))
+
+    def test_a_deadline_just_above_the_bound_still_probes(self):
+        budget = ct_wisdom.PROBE_TIMEOUT + ct_wisdom_live.LIVE_TIMEOUT
+        deadline = cc._clock() + budget + 0.05
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct, deadline),
+                         (True, None))
+        self.assertEqual(self.probes, [self.ct])
+
+
+class UserTurnPathTests(unittest.TestCase):
+    """The user-turn live path keeps the positional `… -- <text>` form with
+    cwd = home on every host: it never consults the activity target flags."""
+
+    def test_the_user_turn_path_never_calls_activity_targets(self):
+        source = inspect.getsource(cc._user_prompt_submit)
+        self.assertNotIn("activity_targets", source)
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                self.assertNotEqual(node.func.id, "activity_targets")
 
 
 class BriefSessionStartTests(AdapterTestCase):

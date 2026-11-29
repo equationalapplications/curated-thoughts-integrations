@@ -270,13 +270,18 @@ class SharedVectorTests(unittest.TestCase):
                 self.assertIsNotNone(a)
                 self.assertEqual(act.query_for(a), case["expected_query"])
                 self.assertEqual(a.line, case["expected_line"])
-                self.assertNotIn(tmp, repr(a))
+                # root is process-cwd material by design (namedtuple repr is
+                # diagnostic); everything else — verb, target, key, line,
+                # query — and the rendered block must stay free of the
+                # world's temp path.
+                self.assertNotIn(tmp, repr(a._replace(root=None)))
                 block = act.render_activity_block(
                     {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
                 label = case["expected_line"]
                 if len(label) > ct_wisdom_activity.LABEL_CHARS:
                     label = label[:ct_wisdom_activity.LABEL_CHARS - 1] + "…"
                 self.assertIn("_for: %s_" % label, block)
+                self.assertNotIn(tmp, block)
         self.assertEqual(ran, len(cases))
 
     def test_keys_distinct(self):
