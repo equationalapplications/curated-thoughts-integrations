@@ -4,6 +4,7 @@
  * all policy (budgets, breaker, rendering, sanitize, corrections rule).
  */
 
+import type { TargetKind } from './match.js';
 import type { VerboseTurn } from './verbose.js';
 
 /** A wiki fact as returned by `ct wisdom match` (subset the core needs). */
@@ -60,6 +61,17 @@ export const EMPTY_LEDGER: Ledger = {
   knownBootstrap: false,
 };
 
+/**
+ * The match target for one activity: which CT flag carries the query
+ * (`--path` / `--command` / `--pattern`) and, for `--path` calls, the real
+ * project root the child runs in. The root is process-cwd material only —
+ * never logged, never serialized into a verbose record or a store.
+ */
+export interface ActivityTarget {
+  kind: TargetKind;
+  root?: string;
+}
+
 /** Anything a host must supply for one turn of the algorithm. */
 export interface HostAdapter {
   /**
@@ -88,13 +100,16 @@ export interface HostAdapter {
   /**
    * Run `ct wisdom match` under the core's timeout; never throws. `signal`
    * (optional; activity delivery passes it) aborts the call and kills the
-   * child when the caller's budget runs out.
+   * child when the caller's budget runs out. `target` (optional; activity
+   * delivery passes it) selects the flag form and, for `--path`, the root
+   * the child's cwd is safety-checked against.
    */
   wisdomMatch(
     query: string,
     max: number,
     exclude: string[],
     signal?: AbortSignal,
+    target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }>;
 
   /** True when a tool result is an agent-initiated CT recall (m4). */

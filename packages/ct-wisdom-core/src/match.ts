@@ -95,10 +95,10 @@ export function matchArgs(
 
 /**
  * True when the CT help text advertises all three target flags
- * (`--path`, `--command`, `--pattern`). Approximate flag-name matching —
- * flag occurrences anywhere in the text (a rough argv-kind detector, not an
- * exact parser): a longer flag that merely starts with one (`--path-prefix`)
- * is not a match.
+ * (`--path`, `--command`, `--pattern`). Approximate flag-name matching:
+ * it finds each flag wherever it appears in the help text, so a mention
+ * in prose counts, but it does respect where the flag name ends — a
+ * longer flag that merely starts with one (`--path-prefix`) is not a match.
  */
 export function hasTargetFlags(helpStdout: string): boolean {
   return (['path', 'command', 'pattern'] as const).every((flag) =>
