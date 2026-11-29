@@ -214,17 +214,13 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
 
     def test_no_fact_twice_with_activity(self):
         rng = random.Random(20261016)
-        restored = set()
         for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
                           (ct_wisdom_live, "match_wisdom"), (ct_wisdom, "bootstrap_block")]:
             self.addCleanup(setattr, mod, name, getattr(mod, name))
-        ct_wisdom.has_brief_capability = lambda p: True
-        rendered = []
-        orig_bootstrap = ct_wisdom.bootstrap_block
-        ct_wisdom.bootstrap_block = lambda sid: None if sid in restored else orig_bootstrap(sid)
 
-        def fake_match(path, text, max_n, exclude):
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
             # Thread-safe, reproducible per call; ignores exclude half the time.
+            kinds[kind] += 1
             r = random.Random(zlib.crc32(("%s|%d" % (text, len(exclude))).encode()))
             pool = UNIVERSE if r.random() < 0.5 else [f for f in UNIVERSE if f not in exclude]
             entries = [item(f) for f in r.sample(pool, min(len(pool), max_n))]
@@ -233,7 +229,48 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
                 corrections.append(item(r.choice(UNIVERSE), supersedes=[r.choice(exclude)]))
             return {"entries": entries, "corrections": corrections}, None
 
+        kinds = Counter()
         ct_wisdom_live.match_wisdom = fake_match
+        self.run_randomized_sessions(rng)
+        self.assertGreater(kinds[None], 0, "the positional form was exercised")
+
+    def test_no_fact_twice_with_a_target_capable_share(self):
+        """A randomized share of sessions run target-capable (`_targets`
+        seeded): flag calls thread `kind`/`cwd`, and exactly-once still
+        holds across every delivery channel."""
+        rng = random.Random(20261128)
+        for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
+                          (ct_wisdom_live, "match_wisdom"), (ct_wisdom, "bootstrap_block")]:
+            self.addCleanup(setattr, mod, name, getattr(mod, name))
+
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
+            kinds[kind] += 1
+            r = random.Random(zlib.crc32(("%s|%d" % (text, len(exclude))).encode()))
+            pool = UNIVERSE if r.random() < 0.5 else [f for f in UNIVERSE if f not in exclude]
+            entries = [item(f) for f in r.sample(pool, min(len(pool), max_n))]
+            corrections = []
+            if exclude and r.random() < 0.3:
+                corrections.append(item(r.choice(UNIVERSE), supersedes=[r.choice(exclude)]))
+            return {"entries": entries, "corrections": corrections}, None
+
+        kinds = Counter()
+        ct_wisdom_live.match_wisdom = fake_match
+        self.run_randomized_sessions(rng, seed_targets=True)
+        self.assertGreater(kinds["path"] + kinds["command"] + kinds["pattern"], 0,
+                           "the target-capable share actually exercised the flags")
+        self.assertGreater(kinds[None], 0, "the positional share was exercised too")
+
+    def run_randomized_sessions(self, rng, seed_targets=False):
+        """The randomized multi-session property body (sessions, threads,
+        compaction, restore); exactly-once asserted after every step."""
+        restored = set()
+        for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
+                          (ct_wisdom, "bootstrap_block")]:
+            self.addCleanup(setattr, mod, name, getattr(mod, name))
+        ct_wisdom.has_brief_capability = lambda p: True
+        rendered = []
+        orig_bootstrap = ct_wisdom.bootstrap_block
+        ct_wisdom.bootstrap_block = lambda sid: None if sid in restored else orig_bootstrap(sid)
         paths = ["src/m%d.py" % i for i in range(10)]
         commands = ["pytest tests/t%d" % i for i in range(4)] + ["npm test", "make build"]
         activity_blocks = 0
@@ -261,6 +298,12 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
 
         for s in range(self.SESSIONS):
             sid = "act-%d" % s
+            # A randomized share of sessions run target-capable.
+            with ct_wisdom_live._capability_lock:
+                if seed_targets and rng.random() < 0.5:
+                    ct_wisdom_live._targets["/fake/ct"] = True
+                else:
+                    ct_wisdom_live._targets.pop("/fake/ct", None)
             boot = rng.sample(UNIVERSE, rng.randint(0, 3))
             brief = ct_wisdom.Brief("repo", [("T" + f, "body " + f, f, None, None) for f in boot],
                                     "Covered: x")

@@ -320,14 +320,18 @@ def _run_prefetch(p):
             failure = "probe_timeout" if capable is None else "capability_missing"
             outcome = "failure" if capable is None else None
             return
+        kind = builder.target_kind(p.activity) if ct_wisdom_live.has_target_flags(path) else None
+        cwd = p.activity.root if kind == "path" else None
         answer, rclass = ct_wisdom_live.match_wisdom(
-            path, p.query, builder.ACTIVITY_MAX_PER_STEP, p.exclude)
+            path, p.query, builder.ACTIVITY_MAX_PER_STEP, p.exclude, kind=kind, cwd=cwd)
         if rclass is not None:
             if rclass in ("timeout", "exit"):
                 outcome = "failure"
             elif rclass == "spawn":
                 ct_wisdom.reset_discovery_cache()
                 ct_wisdom_live.reset_capability_cache()
+            if rclass == "exit" and kind is not None:
+                ct_wisdom_live.forget_targets(path)
             failure = rclass
             return
         result, outcome = answer, "success"

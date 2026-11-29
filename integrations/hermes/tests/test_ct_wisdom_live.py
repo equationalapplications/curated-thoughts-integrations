@@ -179,6 +179,8 @@ class TestTargetFlags(unittest.TestCase, RunPatch):
         self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 2, CLAP_FLAGS.encode(), b""))
         self.assertFalse(ct_wisdom_live.has_match_capability(CT))
         self.assertIs(ct_wisdom_live._targets.get(CT), False)
+        # Public surface: distinguish a probed False from the not-probed None.
+        self.assertIs(ct_wisdom_live.has_target_flags(CT), False)
 
     def test_help_without_flags_memoizes_false(self):
         self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, b"usage", b""))

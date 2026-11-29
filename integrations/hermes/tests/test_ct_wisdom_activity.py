@@ -1081,8 +1081,9 @@ class Harness(unittest.TestCase):
         self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
         self.deliveries = []
 
-        def fake_match(path, text, max_n, exclude):
-            self.calls.append({"text": text, "max_n": max_n, "exclude": list(exclude)})
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
+            self.calls.append({"text": text, "max_n": max_n, "exclude": list(exclude),
+                               "kind": kind, "cwd": cwd})
             return self.match_result
 
         for mod, name, value in [
@@ -1123,7 +1124,9 @@ class TestDelivery(Harness):
         self.assertIn(ct_ledger.marker("f1"), out)  # raw text: the ledger scan finds it
         self.assertEqual(ct_ledger.scan_ids(out), ["f1"])
         self.assertIn("f1", ct_ledger.LEDGER_CACHE.get("s1"))
-        self.assertEqual(self.calls, [{"text": "src/x.py", "max_n": 1, "exclude": ["old1"]}])
+        self.assertEqual(self.calls, [{"text": "src/x.py", "max_n": 1,
+                                       "exclude": ["old1"], "kind": None,
+                                       "cwd": None}])
         self.assertTrue(out.startswith(READ_RESULT[:-1]))  # original bytes kept
 
     def test_write_file_still_landed(self):
@@ -2358,6 +2361,104 @@ class TestActivityRoot(unittest.TestCase):
                            ("run", "command"), ("search", "pattern")):
             a = act.Activity(verb, "t", (verb, "t"), verb + " t", "t")
             self.assertEqual(act.target_kind(a), kind, verb)
+
+
+# ---------------------------------------------------------------------------
+# Task 8: activity target flags with exit-class re-probe
+# ---------------------------------------------------------------------------
+
+
+class TestActivityTargetFlags(Harness):
+    """When the `ct` probe says the target flags exist (`_targets` True),
+    `_run_prefetch` threads `kind`/`cwd` into `match_wisdom`: `--path=` for
+    file verbs (cwd = the activity root), `--command=` for run, `--pattern=`
+    for search (cwd = None, home). Otherwise the positional form is byte-
+    identical to today. An `exit` on a flag call forgets the target memos
+    (re-probe next time); a timeout does not; `cwd_gone` charges no breaker
+    and resets nothing."""
+
+    def seed_targets(self, value=True):
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        with ct_wisdom_live._capability_lock:
+            ct_wisdom_live._targets["/fake/ct"] = value
+
+    def setUp(self):
+        super().setUp()
+        ct_ledger.LEDGER_CACHE.put("s1", set())
+
+    def count_breaker(self):
+        breaker = CountingBreaker()
+        ct_wisdom_live._BREAKER = breaker
+        return breaker
+
+    def test_read_prefetch_threads_path_kind_and_root_cwd(self):
+        self.seed_targets()
+        out = self.post(READ_RESULT)
+        call = self.calls[0]
+        self.assertEqual(call["kind"], "path")
+        self.assertEqual(call["cwd"], os.path.realpath(PROJ))
+        self.assertIsNotNone(out)
+
+    def test_run_prefetch_threads_command_kind_without_cwd(self):
+        self.seed_targets()
+        self.post(TERMINAL_OK, tool="terminal", args={"command": "pnpm test"})
+        self.assertEqual(self.calls[0]["kind"], "command")
+        self.assertIsNone(self.calls[0]["cwd"])
+
+    def test_targets_false_and_unprobed_stay_positional(self):
+        self.seed_targets(False)
+        self.post(READ_RESULT)
+        self.assertEqual(self.calls[0]["kind"], None)
+        self.assertIsNone(self.calls[0]["cwd"])
+        dlv.reset_state()
+        ct_ledger.LEDGER_CACHE.clear()
+        ct_ledger.LEDGER_CACHE.put("s1", set())
+        with ct_wisdom_live._capability_lock:
+            ct_wisdom_live._targets.pop("/fake/ct", None)
+        self.post(READ_RESULT, call="c2", req="r2")
+        self.assertEqual(self.calls[1]["kind"], None)
+        self.assertIsNone(self.calls[1]["cwd"])
+
+    def test_exit_on_a_flag_call_forggets_and_reprobes(self):
+        breaker = self.count_breaker()
+        self.seed_targets()
+        self.match_result = (None, "exit")
+        self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1, "exit is charged once")
+        self.assertNotIn("/fake/ct", ct_wisdom_live._targets,
+                         "exit forgets the target memos for a re-probe")
+        self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
+        self.post(READ_RESULT, call="c2", req="r2")
+        self.assertEqual(self.calls[1]["kind"], None, "re-probe: positional again")
+        self.assertIsNone(self.calls[1]["cwd"])
+
+    def test_timeout_on_a_flag_call_does_not_forget(self):
+        breaker = self.count_breaker()
+        self.seed_targets()
+        self.match_result = (None, "timeout")
+        self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1)
+        self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
+                         "a timeout says nothing about the flags")
+        self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
+        self.post(READ_RESULT, call="c2", req="r2")
+        self.assertEqual(self.calls[1]["kind"], "path")
+
+    def test_cwd_gone_charges_nothing_and_resets_nothing(self):
+        breaker = self.count_breaker()
+        self.seed_targets()
+        self.match_result = (None, "cwd_gone")
+        unusable = []
+        orig_mark = dlv._mark_unusable
+        dlv._mark_unusable = lambda reason: unusable.append(reason)
+        self.addCleanup(setattr, dlv, "_mark_unusable", orig_mark)
+        self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 0, "cwd_gone is not a breaker charge")
+        self.assertEqual(unusable, [], "cwd_gone does not mark ct unusable")
+        self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
+                         "cwd_gone does not reset the capability caches")
+        self.post(READ_RESULT, call="c2", req="r2")
+        self.assertEqual(self.calls[1]["kind"], "path")
 
 
 if __name__ == "__main__":
