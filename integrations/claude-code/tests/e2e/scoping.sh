@@ -42,6 +42,13 @@ if [ -z "${CT_E2E_REAL_CT:-}" ]; then
   exit 0
 fi
 
+case "$CT_E2E_REAL_CT" in
+  /*) ;;
+  *)
+    echo "FAIL setup: CT_E2E_REAL_CT must be an ABSOLUTE path, got: $CT_E2E_REAL_CT"
+    exit 1
+    ;;
+esac
 CT="$(cd "$(dirname "$CT_E2E_REAL_CT")" && pwd)/$(basename "$CT_E2E_REAL_CT")"
 if [ ! -x "$CT" ]; then
   echo "FAIL setup: CT_E2E_REAL_CT is not an executable file: $CT_E2E_REAL_CT"
@@ -57,7 +64,8 @@ if [ ! -f "$HOOK" ] || [ ! -f "$SESSION_HOOK" ]; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ct-cc-scoping-XXXXXX")"
-cleanup() { rm -rf "$WORK"; }
+KEEP_WORK=0 # set to 1 on failure so the operator keeps the evidence
+cleanup() { [ "$KEEP_WORK" -eq 1 ] || rm -rf "$WORK"; }
 trap cleanup EXIT
 
 HOME_S="$WORK/home"
@@ -72,16 +80,19 @@ mkdir -p "$HOME_S" "$BRAIN" "$VAULT" "$DATA" "$OUT" \
 
 fails=0
 section() { printf '\n== %s ==\n' "$*"; }
-check() { # check <name> <command...>
-  local name="$1"; shift
-  if "$@" >/dev/null 2>&1; then
+check() { # check <name> <command...> — on failure, print the command's captured output.
+  local name="$1" out; shift
+  if out="$("$@" 2>&1)"; then
     echo "ok    $name"
   else
     echo "FAIL  $name"
+    if [ -n "$out" ]; then
+      printf '%s\n' "$out" | sed 's/^/      /' | head -20
+    fi
     fails=$((fails + 1))
   fi
 }
-die() { echo "FAIL setup: $*"; exit 1; }
+die() { KEEP_WORK=1; echo "FAIL setup: $*"; echo "failure evidence kept in: $WORK"; exit 1; }
 
 # --------------------------------------------------------------------------
 # Scenario 1: scratch brain (one configured checkout, area covers nested/
@@ -191,6 +202,10 @@ CURATED_EMBED_STUB=constant8 HOME="$HOME_S" CURATED_BRAIN_DIR="$BRAIN" \
   || die "smoke match failed: $(cat "$OUT/smoke.err")"
 check '1 brain: config, areas file (nested/ only), ingest + fixture facts (area, 12 repo, org, foreign); the real gate opens' \
   jq -e '.entries | length == 1' "$OUT/smoke.json"
+check '1 fixture count: exactly 15 wisdom facts seeded (1 area + 12 repo + org + foreign)' \
+  test "$(sqlite3 "$BRAIN/brain.db" 'select count(*) from llm_wiki_entries')" -eq 15
+check '1 fixture count: exactly 3 entities seeded (hub-demo, org-demo, hub-other)' \
+  test "$(sqlite3 "$BRAIN/brain.db" 'select count(*) from curated_entities')" -eq 3
 
 # --------------------------------------------------------------------------
 # Scenario 2: the tap — a transparent `ct` first on PATH (deepseek e2e model)
@@ -200,20 +215,26 @@ section 'scenario 2: the tap (records argv, PWD, rc, stdout)'
 TAP="$OUT/tap.log"
 : >"$TAP"
 mkdir -p "$HOME_S/ct-tap"
-cat >"$HOME_S/ct-tap/ct" <<EOF
-#!/usr/bin/env bash
-# e2e tap: exec the real ct; record wisdom-match traffic only. Never alters it.
-if [ "\$1" = wisdom ] && [ "\$2" = match ] && [ "\${3:-}" != --help ]; then
-  o=\$(mktemp); e=\$(mktemp)
-  '$CT' "\$@" >"\$o" 2>"\$e"; rc=\$?
-  { printf 'ARGV'; for a in "\$@"; do printf '\t%s' "\$a"; done; printf '\n'
-    printf 'PWD\t%s\n' "\$PWD"
-    printf 'RC\t%s\n' "\$rc"
-    printf 'OUT\t%s\n' "\$(jq -c . "\$o" 2>/dev/null || cat "\$o")"; } >>'$TAP'
-  cat "\$o"; cat "\$e" >&2; rm -f "\$o" "\$e"; exit "\$rc"
+# The tap script is generated with printf %q so any ct path or tap path
+# (even one containing single quotes) is safely quoted inside it.
+{
+  printf '#!/usr/bin/env bash\n'
+  printf '# e2e tap: exec the real ct; record wisdom-match traffic only. Never alters it.\n'
+  printf 'CT=%q\n' "$CT"
+  printf 'TAP=%q\n' "$TAP"
+  cat <<'EOF'
+if [ "$1" = wisdom ] && [ "$2" = match ] && [ "${3:-}" != --help ]; then
+  o=$(mktemp); e=$(mktemp)
+  "$CT" "$@" >"$o" 2>"$e"; rc=$?
+  { printf 'ARGV'; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'
+    printf 'PWD\t%s\n' "$PWD"
+    printf 'RC\t%s\n' "$rc"
+    printf 'OUT\t%s\n' "$(jq -c . "$o" 2>/dev/null || cat "$o")"; } >>"$TAP"
+  cat "$o"; cat "$e" >&2; rm -f "$o" "$e"; exit "$rc"
 fi
-exec '$CT' "\$@"
+exec "$CT" "$@"
 EOF
+} >"$HOME_S/ct-tap/ct"
 chmod +x "$HOME_S/ct-tap/ct"
 TAPPATH="$HOME_S/ct-tap:$PATH"
 echo "tap installed in front of $CT"
@@ -273,6 +294,7 @@ tap_last_pwd() { awk -F'\t' '/^PWD\t/{p=$NF} END{print p}' "$TAP"; }
 # Scenario 3: scoped read — session cwd IS the checkout.
 # --------------------------------------------------------------------------
 section 'scenario 3: scoped read (session cwd = the checkout)'
+: >"$TAP" # per-scenario tap: argv checks see only THIS scenario's records
 printf 'notes\n' >"$CHECKOUT/docs/notes.md"
 SID_ROOT="scoped-root-$$"
 session s3-boot "$SID_ROOT" "$CHECKOUT"
@@ -300,6 +322,7 @@ check '3 every raw entries item carries band ∈ {area, repo, org}' \
 # marker, same file name. UNSCOPED fence: no band anywhere in entries.
 # --------------------------------------------------------------------------
 section 'scenario 4: unscoped control (outside folder, same file name)'
+: >"$TAP" # per-scenario tap
 printf 'notes\n' >"$OUTSIDE/notes.md"
 SID_OUT="outside-$$"
 session s4-boot "$SID_OUT" "$OUTSIDE"
@@ -320,6 +343,7 @@ check '4 the unscoped call sent the bare relative target' \
 # area) delivers an area-band entry.
 # --------------------------------------------------------------------------
 section 'scenario 5: nested session (band == area)'
+: >"$TAP" # per-scenario tap
 printf 'notes\n' >"$CHECKOUT/nested/notes.md"
 SID_NESTED="nested-$$"
 session s5-boot "$SID_NESTED" "$CHECKOUT"
@@ -331,6 +355,8 @@ check '5 an activity block was delivered' delivered s5-batch
 tap_last_out >"$OUT/s5-ct.json"
 check '5 the delivered entry has band == "area"' \
   jq -e '.entries[0].band == "area"' "$OUT/s5-ct.json"
+check '5 the DELIVERED block in s5-batch.out pins the area fact (a-area-fact)' \
+  grep -qF 'a-area-fact' "$OUT/s5-batch.out"
 check '5 CT received the nested relative target' \
   tap_has_argv '--path=nested/notes.md'
 
@@ -338,6 +364,7 @@ check '5 CT received the nested relative target' \
 # Scenario 6: shell command — --command= runs at $HOME.
 # --------------------------------------------------------------------------
 section 'scenario 6: shell command (--command= at scratch HOME)'
+: >"$TAP" # per-scenario tap
 SID_SHELL="shell-$$"
 session s6-boot "$SID_SHELL" "$CHECKOUT"
 executed s6-exec "$SID_SHELL" uid-shell Bash '{"command": "pnpm test"}'
@@ -352,21 +379,29 @@ check '6 the tap recorded its own cwd as the scratch HOME (the child ran at home
 # Scenario 7: leak check — the checkout path in NO log the hook writes.
 # --------------------------------------------------------------------------
 section 'scenario 7: leak check (checkout path in no verbose/debug record)'
-# Every debug/stderr stream the hook produced, plus the verbose JSONL and
+# EVERY captured stdout/stderr stream the hook produced — including the
+# per-scenario *.out files where CT_WISDOM_VERBOSE notices land in the
+# top-level systemMessage (s*-exec.out, s*-batch.out, s*-boot.out) — plus
 # every store/cache file under the plugin data dir. (The tap log is the
 # harness's own evidence file, not a hook log; it records only relative
 # targets and the tap's cwd.)
 grep -R -F "$CHECKOUT" \
-  "$DATA" "$OUT"/s*.err "$OUT"/s*-boot.out 2>/dev/null >"$OUT/leak-hits.txt"
+  "$DATA" "$OUT"/s*.out "$OUT"/s*.err 2>/dev/null >"$OUT/leak-hits.txt"
 if [ -s "$OUT/leak-hits.txt" ]; then
-  echo "FAIL  7 the checkout path leaked into a hook log or store:"
+  echo "FAIL  7 the checkout path leaked into a hook stdout/stderr stream, log or store:"
   sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
   fails=$((fails + 1))
 else
-  echo "ok    7 no verbose record, debug/stderr stream, store or ct.json names the checkout path"
+  echo "ok    7 no verbose record, stdout/stderr stream, debug log, store or ct.json names the checkout path"
 fi
 
 echo
 echo "scenarios: 7  failures: $fails"
-[ "$fails" -eq 0 ] || exit 1
-echo "RESULT PASS"
+if [ "$fails" -eq 0 ]; then
+  rm -rf "$WORK"
+  echo "RESULT PASS"
+else
+  KEEP_WORK=1
+  echo "failure evidence kept in: $WORK"
+  exit 1
+fi

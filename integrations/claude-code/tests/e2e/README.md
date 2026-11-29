@@ -54,7 +54,8 @@ always started from a cwd that is NOT the checkout.
    area) delivers an entry with `band == "area"`.
 6. **Shell command** — `--command=pnpm test`: the child always runs at
    `$HOME` (the tap's recorded PWD proves it).
-7. **Leak check** — no verbose record, debug/stderr stream, session store or
+7. **Leak check** — no verbose record, captured stdout/stderr stream (every
+   `s*.out` / `s*.err` file, where verbose notices land), session store or
    `ct.json` ever names the checkout path: the lane's core privacy rule,
    proven e2e.
 
@@ -63,8 +64,12 @@ always started from a cwd that is NOT the checkout.
 - Requires on PATH: `bash`, `python3`, `jq`, `sqlite3` (for the scratch-brain
   fixture seed), and the `ct` binary pointed at by `CT_E2E_REAL_CT`.
 - Intermediate artifacts (tap log, CT stdout per scenario, hook stdout/stderr,
-  verbose JSONL) live under the harness's temp dir and are removed on exit;
-  each check's evidence is printed inline as it runs.
-- If a scenario fails, the harness exits 1 and names the failing check — for
-  a hook or script bug, STOP and report with the printed evidence; do not fix
+  verbose JSONL) live under the harness's temp dir. Each failed check prints
+  its captured output inline before the failure is recorded, and on a failing
+  run (or failed setup) the temp dir is KEPT — its path is printed so the
+  operator can inspect the tap log, CT JSON and hook stderr; only a fully
+  passing run removes it.
+- If a scenario fails, the harness exits 1, names the failing check, prints
+  the captured evidence and keeps the workdir (path printed) — for a hook or
+  script bug, STOP and report with the printed evidence; do not fix
   shared scripts/hooks in a task that only owns this harness.
