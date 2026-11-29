@@ -50,7 +50,7 @@ _ELLIPSIS = "…"
 # Never used as a target: our own block text (self-trigger guard).
 _OWN_TEXT = ("ct-fact:", "## Curated Thoughts —")
 
-Activity = namedtuple("Activity", "verb target key line query")
+Activity = namedtuple("Activity", "verb target key line query root", defaults=(None,))
 
 # ---------------------------------------------------------------------------
 # activity line builder (deterministic; no semantics, INTENT rule 8)
@@ -60,6 +60,8 @@ _FILE_TOOLS = {"read_file": "read", "write_file": "write", "patch": "edit"}
 _OTHER_ACTIVITY_TOOLS = ("search_files", "terminal")
 _VERB_CLASS = {"read": "file", "write": "file", "edit": "file",
                "search": "search", "run": "run"}
+_TARGET_KIND = {"read": "path", "write": "path", "edit": "path",
+                "run": "command", "search": "pattern"}
 
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _KEY_PREFIXES = ("sk-", "sk_", "pk_", "rk_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_",
@@ -655,39 +657,40 @@ def _digest(text):
 
 
 def _resolve(raw, cwd, env, names):
-    """P1 + P2 for one path argument: (target, hit, local). `target` is the
-    path relative to the project root, or None (also when it would exceed
+    """P1 + P2 for one path argument: (target, hit, local, root). `target` is
+    the path relative to the project root, or None (also when it would exceed
     TARGET_CHARS: never cut); `hit` is True when it names the user (the
     caller then gives no activity); `local` is a digest of the full path, for
-    de-duplication only, never sent."""
+    de-duplication only, never sent; `root` is the canonical project root the
+    target is relative to (the Activity's spawn cwd), None when no root."""
     base = _abs_cwd(cwd, env)
     raw = _git_bash(raw)
     path = None
     if ":" not in raw or (_OS.windows and _WIN_ABS_RE.match(raw) and ":" not in raw[2:]):
         path = _expand(raw if _OS.windows else raw.replace("\\", "/"), env)
     if path is None or (base is None and not os.path.isabs(path)):
-        return None, False, _digest(raw)
+        return None, False, _digest(raw), None
     joined = os.path.join(base, path) if base else path
     root, inner = _root_entry(cwd, env, start=base) if base else (None, ())
     if root is None:
         # No realpath needed: nothing is sent, the key only has to differ.
-        return None, False, _digest(os.path.normpath(joined))
+        return None, False, _digest(os.path.normpath(joined)), None
     full = _canon(joined)
     local = _digest(full or joined)
     rel = _below(full, root) if full else None
     if not rel:
-        return None, False, local
+        return None, False, local, None
     # A path inside ANY home that is itself inside the project root (a
     # sandbox HOME included) is never sent: that is someone's home content.
     if any(_same(x, h) or _below(x, h) is not None
            for h in inner for x in (full, os.path.normpath(joined))):
-        return None, False, local
+        return None, False, local, None
     target = "/".join(rel)
     if len(target) > TARGET_CHARS:
-        return None, False, local
+        return None, False, local, None
     if name_hit(target, names):
-        return None, True, local
-    return target, False, local
+        return None, True, local, None
+    return target, False, local, root
 
 
 def normalize_path(raw, cwd=None, env=None, names=None):
@@ -933,23 +936,30 @@ def activity_for(tool_name, args, cwd=None, env=None, task_id=None):
     def path_of(value):
         value = _clean_target(value)
         if value is None:
-            return None, False, None
+            return None, False, None, None
         return _resolve(value, the_cwd(), env, names)
 
     if verb is not None:
-        target, _, local = path_of(args.get("path"))
+        target, _, local, root = path_of(args.get("path"))
         if target is None:
             return None
         line = "%s %s" % (verb, target)
-        return Activity(verb, target, (_VERB_CLASS[verb], local), line, target)
+        return Activity(verb, target, (_VERB_CLASS[verb], local), line, target, root)
     pattern = search_target(args.get("pattern"), env, names)
     if pattern is None:
         return None
-    where, hit, local = path_of(args.get("path")) if args.get("path") else (None, False, None)
+    where, hit, local, _ = path_of(args.get("path")) if args.get("path") else (None, False, None, None)
     if hit:
         return None
     target = pattern + (" in " + where if where else "")
     return Activity("search", target, ("search", pattern, local), "search " + target, pattern)
+
+
+def target_kind(activity):
+    """The CT target kind for `activity`, from its verb: `--path=` for file
+    verbs (the only kind that may run in the project root), `--command=` for
+    run, `--pattern=` for search."""
+    return _TARGET_KIND.get(activity.verb)
 
 
 def query_for(activity):

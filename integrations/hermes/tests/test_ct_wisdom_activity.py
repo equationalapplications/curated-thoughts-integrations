@@ -2301,5 +2301,64 @@ class TestModuleSplit(unittest.TestCase):
             self.assertTrue(hasattr(builder, name), f"builder.{name} used by delivery is missing")
 
 
+class TestActivityRoot(unittest.TestCase):
+    """Task 7: Activity.root and target_kind."""
+
+    def setUp(self):
+        orig = act._system_identity
+        act._system_identity = lambda: ([], [], [])
+        self.addCleanup(setattr, act, "_system_identity", orig)
+        act.reset_caches()
+        self.addCleanup(act.reset_caches)
+
+    def test_nested_project_read_has_root_and_query(self):
+        base = temp_base()
+        outer = os.path.join(base, "outer")
+        nested = os.path.join(outer, "nested")
+        make_tree(outer, [".git/", "nested/.git/", "nested/src/x.ts"])
+        a = act.activity_for("read_file", {"path": "src/x.ts"}, cwd=nested, env={})
+        self.assertEqual(a.root, os.path.realpath(nested))
+        self.assertEqual(a.query, "src/x.ts")
+
+    def test_symlinked_session_cwd_gets_real_root(self):
+        base = temp_base()
+        real = os.path.join(base, "proj")
+        make_tree(real, [".git/", "src/x.ts"])
+        link = os.path.join(base, "link")
+        try:
+            os.symlink(real, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        a = act.activity_for("read_file", {"path": "src/x.ts"}, cwd=link, env={})
+        self.assertEqual(a.root, os.path.realpath(real))
+        self.assertEqual(a.query, "src/x.ts")
+
+    def test_session_subfolder_without_marker_uses_repo_root(self):
+        base = temp_base()
+        repo = os.path.join(base, "repo")
+        make_tree(repo, [".git/", "sub/x.ts"])
+        a = act.activity_for("read_file", {"path": "x.ts"}, cwd=os.path.join(repo, "sub"), env={})
+        self.assertEqual(a.root, os.path.realpath(repo))
+        self.assertEqual(a.query, "sub/x.ts")
+        self.assertNotEqual(a.root, os.path.realpath(os.path.join(repo, "sub")))
+
+    def test_run_and_search_have_no_root(self):
+        run = act.activity_for("terminal", {"command": "make all"}, cwd=PROJ)
+        self.assertIsNone(run.root)
+        search = act.activity_for("search_files", {"pattern": "TODO"}, cwd=PROJ)
+        self.assertIsNone(search.root)
+
+    def test_five_positional_activity_still_works(self):
+        a = act.Activity("read", "a.py", ("file", "x"), "read a.py", "a.py")
+        self.assertEqual(a[:5], ("read", "a.py", ("file", "x"), "read a.py", "a.py"))
+        self.assertIsNone(a.root)
+
+    def test_target_kind_per_verb(self):
+        for verb, kind in (("read", "path"), ("write", "path"), ("edit", "path"),
+                           ("run", "command"), ("search", "pattern")):
+            a = act.Activity(verb, "t", (verb, "t"), verb + " t", "t")
+            self.assertEqual(act.target_kind(a), kind, verb)
+
+
 if __name__ == "__main__":
     unittest.main()

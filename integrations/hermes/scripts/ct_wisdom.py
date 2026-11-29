@@ -473,23 +473,29 @@ def has_brief_capability(ct_path):
     return result
 
 
-def brief_cwd(session_cwd, ct_path, env):
-    """The folder to spawn `ct wisdom brief` in: the session folder only when
-    it is an absolute existing directory, `ct_path` is absolute and no brain
-    path variable in `env` is set to a non-absolute value (empty included:
-    CT resolves an empty one against the working folder); else home."""
-    home = os.path.expanduser("~")
+def root_cwd_ok(session_cwd, ct_path, env):
+    """True when `session_cwd` may be a CT child's process cwd: an absolute
+    existing directory, `ct_path` absolute, and no brain path variable in
+    `env` set to a non-absolute value (empty included: CT resolves an empty
+    one against the working folder). Shared by `brief_cwd` and the activity
+    target spawn (`match_wisdom(kind="path")`)."""
     if not isinstance(session_cwd, str) or not session_cwd:
-        return home
+        return False
     if not os.path.isabs(session_cwd) or not os.path.isdir(session_cwd):
-        return home
+        return False
     if not isinstance(ct_path, str) or not os.path.isabs(ct_path):
-        return home
+        return False
     for name in BRAIN_PATH_VARS:
         value = (env or {}).get(name)
         if value is not None and not (isinstance(value, str) and os.path.isabs(value)):
-            return home
-    return session_cwd
+            return False
+    return True
+
+
+def brief_cwd(session_cwd, ct_path, env):
+    """The folder to spawn `ct wisdom brief` in: the session folder when
+    `root_cwd_ok` allows it (root cwd safety check); else home."""
+    return session_cwd if root_cwd_ok(session_cwd, ct_path, env) else os.path.expanduser("~")
 
 
 def run_brief(ct_path, cwd):

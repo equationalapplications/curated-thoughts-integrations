@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -56,18 +57,51 @@ _ELLIPSIS = "…"
 # ---------------------------------------------------------------------------
 
 _capability = {}
+_targets = {}
 _capability_lock = threading.Lock()
 
 
 def reset_capability_cache():
-    """Clear the per-path capability memo (tests; spawn-failure recovery)."""
+    """Clear the per-path capability and target-flag memos (tests; spawn-
+    failure recovery)."""
     with _capability_lock:
         _capability.clear()
+        _targets.clear()
+
+
+def _help_has_target_flags(text):
+    """True when clap help text advertises all three target flags (`--path`,
+    `--command`, `--pattern`). Approximate flag-name matching (the Task 2
+    regex): each flag may appear anywhere, but a longer flag that merely
+    starts with one (`--path-prefix`) is not a match. CRLF help counts."""
+    return all(
+        re.search(r"(?:^|[\s\[,])--%s(?=[\s=<\]]|$)" % flag, text, re.M) is not None
+        for flag in ("path", "command", "pattern"))
+
+
+def has_target_flags(ct_path):
+    """The memoized target-flag answer for `ct_path` from its `--help` probe:
+    True/False, or None when it has not been probed. Memo read only, never
+    spawns."""
+    with _capability_lock:
+        if ct_path in _targets:
+            return _targets[ct_path]
+    return None
+
+
+def forget_targets(ct_path):
+    """Drop `ct_path` from the capability and target-flag memos (a flag call
+    that exited non-zero: re-probe before the next flag form)."""
+    with _capability_lock:
+        _capability.pop(ct_path, None)
+        _targets.pop(ct_path, None)
 
 
 def has_match_capability(ct_path):
     """True/False (memoized per path) whether `ct wisdom match` exists;
-    None on probe timeout or spawn failure (NOT memoized — retry next turn)."""
+    None on probe timeout or spawn failure (NOT memoized — retry next turn).
+    The same probe fills the parallel `_targets` memo: whether the help text
+    advertises the three target flags (`_help_has_target_flags`)."""
     with _capability_lock:
         if ct_path in _capability:
             return _capability[ct_path]
@@ -81,8 +115,12 @@ def has_match_capability(ct_path):
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
+    flags = _help_has_target_flags(proc.stdout.decode("utf-8", errors="replace"))
     with _capability_lock:
-        return _capability.setdefault(ct_path, proc.returncode == 0)
+        if ct_path not in _capability:
+            _capability[ct_path] = proc.returncode == 0
+            _targets[ct_path] = flags
+        return _capability[ct_path]
 
 
 # ---------------------------------------------------------------------------
@@ -115,28 +153,47 @@ def _normalize_item(item):
     return out
 
 
-def match_wisdom(ct_path, text, max_n, exclude):
+def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
     """Run `ct wisdom match` per the spec contract.
 
     Returns (result | None, failure_class | None); result is
     {"entries": [item], "corrections": [item]} with invalid items dropped.
-    `text` goes after `--` and ids use `--exclude=` so neither can be read as
-    a flag.
+    Without a target `kind`, `text` goes after `--` and ids use `--exclude=`
+    so neither can be read as a flag, and the child runs at home. With a
+    kind, the query rides `--<kind>=<text>`: `--path=` runs in `cwd` only
+    when `ct_wisdom.root_cwd_ok` allows it (the root is then the child's
+    process cwd and never appears in the argv); `--command=` and
+    `--pattern=` always run at home. An unsafe or missing root downgrades
+    to the positional form at home. On an OSError, the new class
+    `cwd_gone` means the root cwd vanished mid-call (no breaker charge, no
+    cache reset); anything else is `spawn`.
     """
+    home = os.path.expanduser("~")
+    tail = ["--", text]
+    spawn_cwd = home
+    if kind == "path":
+        if ct_wisdom.root_cwd_ok(cwd, ct_path, os.environ):
+            tail = ["--path=%s" % text]
+            spawn_cwd = cwd
+    elif kind in ("command", "pattern"):
+        tail = ["--%s=%s" % (kind, text)]
     argv = [ct_path, "wisdom", "match", "--json", "--max", str(max_n)]
     argv += ["--exclude=%s" % fact_id for fact_id in exclude]
-    argv += ["--", text]
+    argv += tail
     try:
         proc = subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=LIVE_TIMEOUT,
-            cwd=os.path.expanduser("~"),
+            cwd=spawn_cwd,
         )
     except subprocess.TimeoutExpired:
         return None, "timeout"
     except OSError:
+        if (cwd is not None and spawn_cwd == cwd
+                and not os.path.isdir(cwd) and os.path.isfile(ct_path)):
+            return None, "cwd_gone"
         return None, "spawn"
     if proc.returncode != 0:
         return None, "exit"
