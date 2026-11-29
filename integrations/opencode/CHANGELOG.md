@@ -4,7 +4,7 @@
 
 ## 0.5.0 — 2026-11-29
 
-- Changed: the TypeScript core and adapter send CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` in the project root, command and search targets run from home, on a `ct` whose probe advertises the flags; an older `ct` gets the positional form, and a spawn-class failure of a target-flag call clears the target answer so a downgrade re-probes.
+- Changed: the TypeScript core and adapter send CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` in the project root, command and search targets run from home, on a `ct` whose probe advertises the flags; an older `ct` gets the positional form, and a timeout-or-exit failure (not after a cancel) of a target-flag call clears the target answer so a downgrade re-probes.
 
 ## 0.4.12 — 2026-11-28
 

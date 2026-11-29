@@ -136,8 +136,8 @@ relevant fact per model step, keyed to what it is doing
 - **Limit.** A rule about a concept that a path only implies (for example a
   migration rule from a migration file's path) is reached by CT's activity
   mode when the probed `ct` advertises the target flags (`--path=`,
-  `--command=`, `--pattern=`), resolving
-  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
+  `--command=`, `--pattern=`; resolving
+  [curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
   a path target is scoped with `--path=` in the project root, command and
   search targets run `--command=`/`--pattern=` from home, an older `ct`
   gets the positional form, and a downgrade at the same path re-probes on

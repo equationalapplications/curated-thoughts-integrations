@@ -76,8 +76,8 @@ works as before.
   the parent's context.
 - **Known limits.** Activity delivery uses CT's activity mode when the
   probed `ct` advertises the target flags (`--path=`, `--command=`,
-  `--pattern=`), resolving
-  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
+  `--pattern=`; resolving
+  [curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
   a path target is sent as `--path=` with the project root as cwd, command
   and search targets as `--command=`/`--pattern=` from home; an older `ct`
   gets the positional form, and a downgrade at the same path re-probes on
