@@ -243,26 +243,46 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
     }
   });
 
-  it('resetDiscoveryAndProbeCaches clears targetFlags: the next target call re-probes and goes positional', async () => {
-    const log: Rec[] = [];
-    const a = flagAdapter(HELP_PLAIN, { env: () => ({}) }, log);
+  it('resetDiscoveryAndProbeCaches clears targetFlags: flag knowledge does not survive the reset', async () => {
+  const log: Rec[] = [];
+  let help = HELP_WITH_FLAGS;
+    const fn: SpawnFn = async (spec) => {
+      log.push({ args: [...spec.args] });
+      if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+      if (spec.args[2] === '--help') return ok(help);
+      return ok(JSON.stringify({ entries: [], corrections: [] }));
+    };
+    const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
+    const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
     expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
-    expect(log.find((r) => !isHelp(r))?.args.at(-1)).toBe('q'); // HELP_PLAIN: positional already
+    expect(log.find((r) => !isHelp(r))?.args.at(-1)).toBe('--command=q'); // flag form before reset
     a.resetDiscoveryAndProbeCaches();
+    help = HELP_PLAIN;
     expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
     expect(log.filter(isHelp)).toHaveLength(4); // reset also drops the locator cache: identity + probe again
-    expect(log.filter((r) => !isHelp(r))[1].args.slice(-2)).toEqual(['--', 'q']);
+    expect(log.filter((r) => !isHelp(r))[1].args.slice(-2)).toEqual(['--', 'q']); // positional: no flags survived the reset
   });
 
   it('downgrade: a flag call exiting non-zero (not aborted) clears capable and targetFlags; the next ready() re-probes', async () => {
     const log: Rec[] = [];
-    const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) , matchCode: 1 }, log);
+    let help = HELP_WITH_FLAGS;
+    const fn: SpawnFn = async (spec) => {
+      log.push({ args: [...spec.args] });
+      if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+      if (spec.args[2] === '--help') return ok(help);
+      return ok(JSON.stringify({ entries: [], corrections: [] }), help === HELP_PLAIN ? 0 : 1);
+    };
+    const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
+    const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
     expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('timeout_or_exit');
     expect(log.filter(isHelp)).toHaveLength(2); // identity + one probe
-    // the failed call is charged once: the next call re-probes once and goes positional
-    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('timeout_or_exit');
+    // the failed call is charged once: the next call re-probes once, gets plain
+    // help (ct downgraded), and goes positional
+    help = HELP_PLAIN;
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
     expect(log.filter(isHelp)).toHaveLength(3); // exactly one re-probe (the locator cache survives: capability probe only)
     expect(log.filter((r) => !isHelp(r))).toHaveLength(2); // no third match spawn
+    expect(log.filter((r) => !isHelp(r))[1].args.slice(-2)).toEqual(['--', 'q']); // positional on the downgraded ct
   });
 
   it('an aborted flag call does not clear targetFlags (no re-probe, still flag form)', async () => {

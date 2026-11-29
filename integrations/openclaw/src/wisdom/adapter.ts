@@ -433,10 +433,12 @@ export class OpenClawWisdomAdapter implements HostAdapter {
           }
         : undefined;
     const res = await coreWisdomMatch(path, query, max, exclude, this.deps.spawnFn, signal, opts);
-    // A FLAG-form failure re-probes on the next call: a ct downgraded in
-    // place must not keep sending the flag form it now rejects, so the
-    // capability and the flag answer are both dropped with the probe (the
-    // next ready() re-probes). Not after a core cancel: a child that exited
+    // After any timeout_or_exit on a call made while flags were advertised —
+    // including a positional fallback call (a `--path` target that failed the
+    // core root check) — we re-probe once: a ct downgraded in place must not
+    // keep sending the flag form it now rejects, so the capability and the
+    // flag answer are both dropped with the probe (the next ready()
+    // re-probes; the cost is one `--help` spawn). Not after a core cancel: a child that exited
     // non-zero inside the close grace as the cancel fired says nothing about
     // the capability, and the re-probe would spend the next query's budget.
     // A `cwd_gone` launch failure says nothing either and keeps both.

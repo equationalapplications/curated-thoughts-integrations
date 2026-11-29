@@ -139,7 +139,10 @@ describe.skipIf(process.platform === 'win32')('OpenClaw binding × shared activi
         expect(activity, c.name).not.toBeNull();
         expect(activityQuery(activity!), c.name).toBe(c.expected_query);
         expect(activity!.line, c.name).toBe(c.expected_line);
-        const json = JSON.stringify(activity);
+        // `root` is process-cwd material that must never reach a log, verbose
+        // record or store (same pin as core's activity_vectors.test.ts);
+        // everything else on the Activity stays absolute-path-free.
+        const json = JSON.stringify({ ...activity, root: undefined });
         expect(json, c.name).not.toContain(tmp);
         for (const never of ['never sent', '/never/sent', '*.never']) expect(json, c.name).not.toContain(never);
       }
