@@ -6,7 +6,7 @@
 
 import type { VerboseTurn } from './verbose.js';
 
-/** The CT >= 3.4 match target kinds (`ct wisdom match --path/--command/--pattern`). */
+/** The CT >= 3.8 match target kinds (`ct wisdom match --path/--command/--pattern`). */
 export type TargetKind = 'path' | 'command' | 'pattern';
 
 /** A wiki fact as returned by `ct wisdom match` (subset the core needs). */

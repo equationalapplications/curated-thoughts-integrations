@@ -225,7 +225,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   private capable: boolean | null = null;
   /**
    * null = not probed yet; true = the probe's help advertised the target
-   * flags (`--path/--command/--pattern`, spec §4); false = present ct
+   * flags (`--path/--command/--pattern`, spec §6.1/§6.3); false = present ct
    * without them. Decided alongside `capable` from the same help output.
    */
   private targetFlags: boolean | null = null;

@@ -55,7 +55,7 @@ export type SpawnFn = (spec: SpawnLike) => Promise<SpawnOutcome>;
 // the types.ts ↔ match.ts dependency one-way (no import cycle).
 export type { TargetKind };
 
-/** Optional target selection for one match call (spec §4). */
+/** Optional target selection for one match call (spec §6.1/§6.3). */
 export interface MatchOpts {
   kind?: TargetKind;
   /** Candidate working directory for `kind: 'path'`; used only when it passes the root safety check. */
@@ -86,7 +86,7 @@ export function matchArgs(
     // text can never parse as a flag.
     args.push('--', query);
   } else {
-    // CT >= 3.4 target form: the value rides `--<kind>=<query>`, which is
+    // CT >= 3.8 target form: the value rides `--<kind>=<query>`, which is
     // just as unambiguous as `--` (nothing after `=` parses as a flag) and
     // keeps query text out of the positional slot.
     args.push(`--${kind}=${query}`);
@@ -176,7 +176,7 @@ export async function wisdomMatch(
   // A launch error against a working directory that has since vanished, with
   // the CT binary itself still present, is a vanished session root, not a
   // broken CT: transient, so the engine neither resets caches nor trips the
-  // breaker for it (spec §8; runActivityMatch returns it before the 'spawn'
+  // breaker for it (spec §6.5; runActivityMatch returns it before the 'spawn'
   // branch that resets).
   if (outcome === 'spawn' && raw.launchError === true && cwd !== undefined && !isDir(cwd) && isFile(ctPath)) {
     outcome = 'cwd_gone';
