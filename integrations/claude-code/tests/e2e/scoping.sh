@@ -49,7 +49,7 @@ case "$CT_E2E_REAL_CT" in
     exit 1
     ;;
 esac
-CT="$(cd "$(dirname "$CT_E2E_REAL_CT")" && pwd)/$(basename "$CT_E2E_REAL_CT")"
+CT="$CT_E2E_REAL_CT"
 if [ ! -x "$CT" ]; then
   echo "FAIL setup: CT_E2E_REAL_CT is not an executable file: $CT_E2E_REAL_CT"
   exit 1
@@ -64,7 +64,7 @@ if [ ! -f "$HOOK" ] || [ ! -f "$SESSION_HOOK" ]; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ct-cc-scoping-XXXXXX")"
-KEEP_WORK=0 # set to 1 on failure so the operator keeps the evidence
+KEEP_WORK=1 # cleared to 0 ONLY on the fully-passing path, so aborts keep the evidence
 cleanup() { [ "$KEEP_WORK" -eq 1 ] || rm -rf "$WORK"; }
 trap cleanup EXIT
 
@@ -93,6 +93,14 @@ check() { # check <name> <command...> — on failure, print the command's captur
   fi
 }
 die() { KEEP_WORK=1; echo "FAIL setup: $*"; echo "failure evidence kept in: $WORK"; exit 1; }
+fixture_count() { # fixture_count <db> <table> <expected> — prints the real count so a failure shows the number.
+  local n; n=$(sqlite3 "$1" "select count(*) from $2")
+  printf 'got %s, expected %s\n' "$n" "$3"
+  [ "$n" -eq "$3" ]
+}
+delivered_marker() { # delivered_marker <out>: the directive's additionalContext carries the area-fact MARKER.
+  jq -r '.hookSpecificOutput.additionalContext // empty' "$1" | grep -qF 'ct-fact:a-area-fact'
+}
 
 # --------------------------------------------------------------------------
 # Scenario 1: scratch brain (one configured checkout, area covers nested/
@@ -203,9 +211,9 @@ CURATED_EMBED_STUB=constant8 HOME="$HOME_S" CURATED_BRAIN_DIR="$BRAIN" \
 check '1 brain: config, areas file (nested/ only), ingest + fixture facts (area, 12 repo, org, foreign); the real gate opens' \
   jq -e '.entries | length == 1' "$OUT/smoke.json"
 check '1 fixture count: exactly 15 wisdom facts seeded (1 area + 12 repo + org + foreign)' \
-  test "$(sqlite3 "$BRAIN/brain.db" 'select count(*) from llm_wiki_entries')" -eq 15
+  fixture_count "$BRAIN/brain.db" llm_wiki_entries 15
 check '1 fixture count: exactly 3 entities seeded (hub-demo, org-demo, hub-other)' \
-  test "$(sqlite3 "$BRAIN/brain.db" 'select count(*) from curated_entities')" -eq 3
+  fixture_count "$BRAIN/brain.db" curated_entities 3
 
 # --------------------------------------------------------------------------
 # Scenario 2: the tap — a transparent `ct` first on PATH (deepseek e2e model)
@@ -355,8 +363,8 @@ check '5 an activity block was delivered' delivered s5-batch
 tap_last_out >"$OUT/s5-ct.json"
 check '5 the delivered entry has band == "area"' \
   jq -e '.entries[0].band == "area"' "$OUT/s5-ct.json"
-check '5 the DELIVERED block in s5-batch.out pins the area fact (a-area-fact)' \
-  grep -qF 'a-area-fact' "$OUT/s5-batch.out"
+check '5 the DELIVERED block pins the area fact: ct-fact:a-area-fact inside additionalContext' \
+  delivered_marker "$OUT/s5-batch.out"
 check '5 CT received the nested relative target' \
   tap_has_argv '--path=nested/notes.md'
 
@@ -386,8 +394,13 @@ section 'scenario 7: leak check (checkout path in no verbose/debug record)'
 # harness's own evidence file, not a hook log; it records only relative
 # targets and the tap's cwd.)
 grep -R -F "$CHECKOUT" \
-  "$DATA" "$OUT"/s*.out "$OUT"/s*.err 2>/dev/null >"$OUT/leak-hits.txt"
-if [ -s "$OUT/leak-hits.txt" ]; then
+  "$DATA" "$OUT"/s[0-9]*.out "$OUT"/s[0-9]*.err 2>/dev/null >"$OUT/leak-hits.txt"
+rc=$? # rc 1 = no hit (pass); rc >= 2 = grep error (missing dir, unreadable file) — FAIL, do not treat as "no leak"
+if [ "$rc" -ge 2 ]; then
+  echo "FAIL  7 leak grep errored (rc=$rc); cannot prove the privacy rule:"
+  sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
+  fails=$((fails + 1))
+elif [ -s "$OUT/leak-hits.txt" ]; then
   echo "FAIL  7 the checkout path leaked into a hook stdout/stderr stream, log or store:"
   sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
   fails=$((fails + 1))
@@ -398,6 +411,7 @@ fi
 echo
 echo "scenarios: 7  failures: $fails"
 if [ "$fails" -eq 0 ]; then
+  KEEP_WORK=0 # the only path that clears the keep-on-failure default
   rm -rf "$WORK"
   echo "RESULT PASS"
 else
