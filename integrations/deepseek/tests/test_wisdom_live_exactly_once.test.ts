@@ -218,7 +218,20 @@ function assertNoDupes(sim: DshSim, where: string): void {
  * HostAdapter.wisdomMatch directly — this is one layer lower). Parses the
  * shipped 3.3.0 argv: `--exclude=<id>` flags, query last after `--`.
  */
-function fakeCtFor(matchFor: (query: string, max: number, exclude: string[]) => WisdomMatchResult): SpawnFn {
+function fakeCtFor(
+  matchFor: (query: string, max: number, exclude: string[]) => WisdomMatchResult,
+  opts: { flags?: boolean } = {},
+): SpawnFn {
+  // Flag-capable stub: the help advertises the target flags and the query may
+  // ride `--<kind>=<q>` (CT >= 3.4) instead of after `--`.
+  const help = opts.flags
+    ? 'Usage: ct wisdom match\n  --path=PATH\n  --command=CMD\n  --pattern=PAT\n'
+    : '';
+  const queryOf = (args: string[]): string => {
+    const last = args[args.length - 1] ?? '';
+    const m = /^--(?:path|command|pattern)=(.*)$/s.exec(last);
+    return m ? m[1] : (args[args.indexOf('--') + 1] ?? '');
+  };
   return (spec) =>
     Promise.resolve({
       code: 0,
@@ -227,11 +240,11 @@ function fakeCtFor(matchFor: (query: string, max: number, exclude: string[]) => 
       spawnError: false,
       timedOut: false,
       ...(spec.args[2] === '--help'
-        ? {}
+        ? { stdout: help }
         : {
             stdout: JSON.stringify(
               matchFor(
-                spec.args[spec.args.indexOf('--') + 1] ?? '',
+                queryOf(spec.args),
                 Number(spec.args[spec.args.indexOf('--max') + 1] ?? 0),
                 spec.args.filter((a) => a.startsWith('--exclude=')).map((a) => a.slice('--exclude='.length)),
               ),
@@ -392,13 +405,16 @@ describe('exactly-once with autonomous-work deliveries (DSH)', () => {
     for (let s = 0; s < SESSIONS; s++) {
       const rand = rng(0xa11ce + s);
       const r2 = rng(0x5eed + s);
+      // A randomized share of sessions runs against a flag-capable ct: the
+      // exactly-once property must hold under the `--<kind>=<q>` argv too.
+      const useFlags = rand() < 0.5;
       const fake: SpawnFn = fakeCtFor((_q, max, exclude) => {
         const pool = r2() < 0.5 ? UNIVERSE : UNIVERSE.filter((f) => !exclude.includes(f));
         const entries = sample(r2, pool, Math.min(pool.length, max)).map((f) => fact(f));
         const corrections: WisdomMatchResult['corrections'] = [];
         if (exclude.length > 0 && r2() < 0.3) corrections.push(fact(pick(r2, UNIVERSE), [pick(r2, exclude)]));
         return { entries, corrections };
-      });
+      }, { flags: useFlags });
       const sim = new ActivitySim(`act-${s}`, fake);
       sim.bootIds = sample(rand, UNIVERSE, Math.floor(rand() * 3));
       sim.boot();
