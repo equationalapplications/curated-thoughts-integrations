@@ -409,9 +409,9 @@ def drop_ct_targets(wdir, view, path):
     concurrent hook's update between the read and the write is lost (bounded:
     the next PROBE write in `activity_targets` heals the lost `targets`
     answer — `find_ct` only rewrites when it actually probes, so a cache hit
-    never writes). The drop also
-    does not re-check expiry/signature; that is harmless, since
-    `read_ct_cache` still treats an expired record as expired."""
+    never writes). The drop also does not re-check expiry or signature; that
+    is harmless, since `read_ct_cache` still treats an expired record as
+    expired."""
     try:
         with open(_ct_cache_path(wdir), encoding="utf-8") as handle:
             data = json.load(handle)

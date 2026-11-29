@@ -201,7 +201,7 @@ class ExactlyOnceTests(unittest.TestCase):
                     self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
-            kinds.update(fake.kinds)  # inside `try`: never masks a real failure
+            kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
         finally:
             e.cleanup()
 

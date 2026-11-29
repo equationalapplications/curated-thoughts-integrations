@@ -305,7 +305,7 @@ class TargetFlagTests(unittest.TestCase):
                                          "no memo, no usable ct.json answer: the activity probed")
                     else:
                         self.assertEqual(len(probes), 1,
-                                         "the cached False answers the activity: no probe")
+                                         "the in-process memo answers the activity: no probe")
                 finally:
                     e.cleanup()
 
@@ -324,9 +324,6 @@ class TargetFlagTests(unittest.TestCase):
         self.fake.has_match_capability = wrapped
 
     def test_a_probe_that_learns_the_flags_stores_under_the_pre_probe_sig(self):
-        # `reset_capability_cache` cleanup: the fake's memo stand-in mirrors
-        # the real `_targets` cache, so clear the real one too.
-        self.addCleanup(ct_wisdom_live.reset_capability_cache)
         self.fake.flags = None
         # Only the ACTIVITY probe (the second one) learns the flags: find_ct's
         # probe in the llm call leaves the memo unknown, so the activity
@@ -349,23 +346,67 @@ class TargetFlagTests(unittest.TestCase):
                       "the learning probe stored `targets` under the pre-probe signature")
 
     def test_a_binary_replaced_mid_probe_stores_nothing(self):
+        # Defensive: the fake never touches the real memo.
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
         self.fake.flags = None
-        self.fake.probe_sets_flags = True
-        self._probe_wrapper(
-            lambda: None,
-            lambda: open(FAKE_CT, "a").write("+"))  # the binary changes under the probe
+        # m1: the swap must not leak into later tests — snapshot the shared
+        # fixture binary and restore it via a registered cleanup (closed
+        # handle, no ResourceWarning).
+        with open(FAKE_CT, "rb") as handle:
+            fixture = handle.read()
+
+        def restore_fixture():
+            with open(FAKE_CT, "wb") as handle:
+                handle.write(fixture)
+
+        self.addCleanup(restore_fixture)
+        # Only the ACTIVITY probe (the second one) learns the flags and swaps
+        # the binary: find_ct's probe in the llm call sees an intact binary,
+        # so the tool event genuinely runs memo-miss -> ct.json-miss -> probe
+        # -> pre-probe-sig check -> skip-the-write.
+        seen = {"n": 0}
+
+        def learn_and_swap_from_second_probe():
+            seen["n"] += 1
+            if seen["n"] >= 2:
+                self.fake.probe_sets_flags = True
+                with open(FAKE_CT, "a", encoding="utf-8") as handle:
+                    handle.write("+")  # the binary changes under the probe
+
+        self._probe_wrapper(learn_and_swap_from_second_probe, lambda: None)
         self.h(llm("swap1"))
+        self.assertIsNone(self.cache().get("targets"), "no target answer learned yet")
+        probes_before = len([c for c in self.fake.calls if c[0] == "probe"])
         resp = self.h(tool("swap1", args={"path": "src/a.py"}))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "probe"]),
+                         probes_before + 1, "the activity probed during the tool event")
         # The flags were learned in-process, so the match still threads them.
         self.assertIn("ct-fact:a1", updated_response(resp))
         self.assertEqual(self.fake.kinds[-1], ("path", PROJECT))
-        self.assertIsNone(self.cache(),
-                          "neither `capable` nor `targets` stored: the answer belongs "
-                          "to a binary that is already gone")
+        with open(da._ct_cache_path(self.e.wdir), encoding="utf-8") as handle:
+            record = json.load(handle)
+        # read_ct_cache is None now (the record's sig predates the swap), so
+        # inspect the raw record: find_ct's earlier write, and nothing from
+        # the activity probe.
+        self.assertIs(record.get("capable"), True,
+                      "only find_ct's earlier `capable: True` is still there")
+        self.assertNotIn("targets", record,
+                         "neither `capable` nor `targets` from the activity probe "
+                         "reached ct.json: the answer belongs to a binary that is "
+                         "already gone")
+
+    def test_a_cached_targets_answer_answers_the_activity_without_a_probe(self):
+        # The ct.json `targets` branch in isolation: memo unknown, record fresh.
+        da.write_ct_cache(self.e.wdir, self.e.env, FAKE_CT, capable=True, targets=False)
+        self.h(llm("cached1"))
+        out = self.h(tool("cached1", args={"path": "src/a.py"}))
+        self.assertIn("ct-fact:a1", updated_response(out))
+        self.assertEqual(self.fake.kinds[-1], (None, None),
+                         "the cached False answered the activity: positional")
+        self.assertEqual([c for c in self.fake.calls if c[0] == "probe"], [],
+                         "the ct.json record answered the activity with no probe")
 
     def test_a_probe_that_finds_no_match_capability_propagates_the_skip(self):
-        self.addCleanup(ct_wisdom_live.reset_capability_cache)
         self.fake.flags = None
         self.h(llm("miss1"))  # find_ct probes once: `capable: True`, targets unknown
         self.assertIsNone(self.cache().get("targets"))
