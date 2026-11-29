@@ -494,8 +494,10 @@ describe('CT_STUB_MATCH_TARGETS stub knob', () => {
 describe.skipIf(!posix)('CT_STUB_MATCH_TARGETS=1 through the hooks (real stub)', () => {
   it('a read activity sends `--path=<q>` last and runs in the real session root', async () => {
     // Outside HOME and outside any username-bearing path (the privacy rules
-    // drop activities whose target names a user); /tmp keeps it neutral.
-    const work = realpathSync.native(mkdtempSync(join('/tmp', 'ct-oc-hooks-work-')));
+    // drop activities whose target names a user): prefer /tmp for that
+    // neutrality, falling back to tmpdir() only when /tmp is not writable.
+    const workRoot = existsSync('/tmp') ? '/tmp' : tmpdir();
+    const work = realpathSync.native(mkdtempSync(join(workRoot, 'ct-oc-hooks-work-')));
     mkdirSync(join(work, '.git'), { recursive: true }); // a project root marker
     try {
       const h = await makeHost({
