@@ -214,9 +214,6 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
 
     def test_no_fact_twice_with_activity(self):
         rng = random.Random(20261016)
-        for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
-                          (ct_wisdom_live, "match_wisdom"), (ct_wisdom, "bootstrap_block")]:
-            self.addCleanup(setattr, mod, name, getattr(mod, name))
 
         def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
             # Thread-safe, reproducible per call; ignores exclude half the time.
@@ -239,9 +236,6 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
         seeded): flag calls thread `kind`/`cwd`, and exactly-once still
         holds across every delivery channel."""
         rng = random.Random(20261128)
-        for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
-                          (ct_wisdom_live, "match_wisdom"), (ct_wisdom, "bootstrap_block")]:
-            self.addCleanup(setattr, mod, name, getattr(mod, name))
 
         def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
             kinds[kind] += 1
@@ -264,9 +258,14 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
         """The randomized multi-session property body (sessions, threads,
         compaction, restore); exactly-once asserted after every step."""
         restored = set()
+        # The stubs both bodies install, plus `match_wisdom` (the first body
+        # patches it), are restored here exactly once — and the seed below
+        # writes `_targets`, so the capability caches must be reset too.
         for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
-                          (ct_wisdom, "bootstrap_block")]:
+                          (ct_wisdom, "bootstrap_block"),
+                          (ct_wisdom_live, "match_wisdom")]:
             self.addCleanup(setattr, mod, name, getattr(mod, name))
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
         ct_wisdom.has_brief_capability = lambda p: True
         rendered = []
         orig_bootstrap = ct_wisdom.bootstrap_block

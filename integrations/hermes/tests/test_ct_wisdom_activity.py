@@ -2419,18 +2419,69 @@ class TestActivityTargetFlags(Harness):
         self.assertEqual(self.calls[1]["kind"], None)
         self.assertIsNone(self.calls[1]["cwd"])
 
-    def test_exit_on_a_flag_call_forggets_and_reprobes(self):
+    def test_exit_on_a_flag_call_forgets_and_reprobes(self):
+        """A counting fake probe simulates the real `ct --help` probe: the
+        forget drops the memos, the next prefetch re-probes EXACTLY once and
+        the fresh memo (no second probe) serves the prefetch after that."""
         breaker = self.count_breaker()
-        self.seed_targets()
         self.match_result = (None, "exit")
+        probes = []
+
+        def fake_probe(ct_path):
+            # The real probe: memoized — a memo hit spawns nothing; a cold
+            # probe fills both memos from one `ct --help` run.
+            with ct_wisdom_live._capability_lock:
+                cached = ct_wisdom_live._capability.get(ct_path)
+                if cached is not None:
+                    return cached
+                ct_wisdom_live._capability[ct_path] = True
+                ct_wisdom_live._targets[ct_path] = True
+            probes.append(ct_path)
+            return True
+
+        ct_wisdom_live.has_match_capability = fake_probe
+        self.addCleanup(setattr, ct_wisdom_live, "has_match_capability",
+                        getattr(ct_wisdom_live, "has_match_capability"))
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1, "exit is charged once")
         self.assertNotIn("/fake/ct", ct_wisdom_live._targets,
                          "exit forgets the target memos for a re-probe")
+        self.assertEqual(len(probes), 1, "one cold probe before the exit")
         self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
         self.post(READ_RESULT, call="c2", req="r2")
-        self.assertEqual(self.calls[1]["kind"], None, "re-probe: positional again")
-        self.assertIsNone(self.calls[1]["cwd"])
+        self.assertEqual(len(probes), 2,
+                         "the forget triggered exactly one re-probe; a "
+                         "nothing-re-probes regression stays at 1")
+        self.assertEqual(self.calls[1]["kind"], "path",
+                         "the re-probe refilled the memos: flags again")
+        self.assertEqual(self.calls[1]["cwd"], os.path.realpath(PROJ))
+        self.post(READ_RESULT, call="c3", req="r3", args={"path": "src/y.py"})
+        self.assertEqual(len(probes), 2, "the memo serves the third prefetch")
+        self.assertEqual(self.calls[2]["kind"], "path")
+        self.assertEqual(self.calls[2]["cwd"], os.path.realpath(PROJ))
+
+    def test_exit_after_positional_fallback_keeps_the_memos(self):
+        """A path-kind activity whose root fails root_cwd_ok runs the
+        POSITIONAL form; an exit from that call says nothing about the
+        flags — `_capability` and `_targets` both stay as they were."""
+        breaker = self.count_breaker()
+        self.seed_targets()
+        orig_ok = ct_wisdom.root_cwd_ok
+        ct_wisdom.root_cwd_ok = lambda session_cwd, ct_path, env: False
+        self.addCleanup(setattr, ct_wisdom, "root_cwd_ok", orig_ok)
+        self.match_result = (None, "exit")
+        self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1, "the exit still charges once")
+        self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
+                         "the positional fallback's exit keeps the memos")
+        with ct_wisdom_live._capability_lock:
+            self.assertIsNone(ct_wisdom_live._capability.get("/fake/ct"),
+                              "_capability untouched too")
+        # The sibling true-flag-call exit still forgets.
+        ct_wisdom.root_cwd_ok = orig_ok
+        self.post(READ_RESULT, call="c2", req="r2")
+        self.assertNotIn("/fake/ct", ct_wisdom_live._targets,
+                         "a true flag call's exit still forgets")
 
     def test_timeout_on_a_flag_call_does_not_forget(self):
         breaker = self.count_breaker()
@@ -2452,11 +2503,23 @@ class TestActivityTargetFlags(Harness):
         orig_mark = dlv._mark_unusable
         dlv._mark_unusable = lambda reason: unusable.append(reason)
         self.addCleanup(setattr, dlv, "_mark_unusable", orig_mark)
+        skips = []
+        orig_skip_record = dlv._record_activity_skip
+        dlv._record_activity_skip = lambda event: skips.append(event)
+        self.addCleanup(setattr, dlv, "_record_activity_skip", orig_skip_record)
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 0, "cwd_gone is not a breaker charge")
+        self.assertEqual(breaker.successes, 0,
+                         "the worker's outcome is None: the breaker hears nothing")
         self.assertEqual(unusable, [], "cwd_gone does not mark ct unusable")
         self.assertEqual(ct_wisdom_live._targets.get("/fake/ct"), True,
                          "cwd_gone does not reset the capability caches")
+        key = dlv.builder.activity_for("read_file", {"path": "src/x.py"}).key
+        with dlv._STATE._lock:
+            self.assertNotIn(key, dlv._STATE._sessions["s1"][0],
+                             "the activity key is released (no stuck exactly-once hold)")
+        self.assertEqual([e["reason"] for e in skips], ["cwd_gone"],
+                         "the skip is recorded as cwd_gone")
         self.post(READ_RESULT, call="c2", req="r2")
         self.assertEqual(self.calls[1]["kind"], "path")
 
