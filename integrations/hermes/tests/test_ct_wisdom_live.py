@@ -9,8 +9,11 @@ Run: python3 -m unittest tests.test_ct_wisdom_live -v
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +28,12 @@ import ct_ledger  # noqa: E402
 import ct_wisdom  # noqa: E402
 import ct_wisdom_live  # noqa: E402
 
-CT = "/fake/ct"
+# A path that is absolute on the RUNNING platform: on Windows, Python 3.13's
+# ntpath.isabs rejects drive-less rooted paths like "/fake/ct" (no drive), so
+# root_cwd_ok would correctly refuse it and every flag-form test would
+# downgrade to the positional fallback. "C:\\fake\\ct" is Windows-valid and
+# POSIX tests never see it.
+CT = "C:\\fake\\ct" if os.name == "nt" else "/fake/ct"
 
 
 def _item(fid, title="T", text="x", supersedes=None, provenance="user_stated"):
@@ -138,6 +146,291 @@ class TestMatchWisdom(unittest.TestCase, RunPatch):
             result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
             self.assertIsNone(result)
             self.assertEqual(cls, expected)
+
+
+# ---------------------------------------------------------------------------
+# Task 7: target-flag probe memo, match_wisdom kind/cwd
+# ---------------------------------------------------------------------------
+
+CLAP_FLAGS = "      --path <PATH>\n      --command <COMMAND>\n      --pattern <PATTERN>\n"
+
+
+class TestTargetFlags(unittest.TestCase, RunPatch):
+    def setUp(self):
+        ct_wisdom_live.reset_capability_cache()
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+
+    def test_probe_with_flags_memoizes_capability_and_targets(self):
+        calls = []
+
+        def handler(cmd, *a, **k):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, CLAP_FLAGS.encode(), b"")
+
+        self._patch_run(handler)
+        self.assertTrue(ct_wisdom_live.has_match_capability(CT))
+        self.assertEqual(calls, [[CT, "wisdom", "match", "--help"]])
+        # One probe run fills both memos.
+        self.assertIs(ct_wisdom_live._targets.get(CT), True)
+        self.assertIs(ct_wisdom_live._capability.get(CT), True)
+        # has_target_flags reads memo only: no extra probe, returns True.
+        self.assertTrue(ct_wisdom_live.has_target_flags(CT))
+        self.assertEqual(calls, [[CT, "wisdom", "match", "--help"]])
+
+    def test_nonzero_help_with_flags_gates_targets_false(self):
+        # A non-zero --help that still prints the flags must not memoize
+        # targets True; the returncode gate at the memo line pins it False.
+        # Falsifiable: reverting to `_targets = flags` fails the last assert.
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 2, CLAP_FLAGS.encode(), b""))
+        self.assertFalse(ct_wisdom_live.has_match_capability(CT))
+        self.assertIs(ct_wisdom_live._targets.get(CT), False)
+        # Public surface: distinguish a probed False from the not-probed None.
+        self.assertIs(ct_wisdom_live.has_target_flags(CT), False)
+
+    def test_help_without_flags_memoizes_false(self):
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, b"usage", b""))
+        self.assertTrue(ct_wisdom_live.has_match_capability(CT))
+        self.assertIs(ct_wisdom_live._targets.get(CT), False)
+
+    def test_prefix_only_flags_are_not_targets(self):
+        text = "--path-prefix <P>\n--command-line <C>\n--pattern-file <F>\n"
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, text.encode(), b""))
+        self.assertTrue(ct_wisdom_live.has_match_capability(CT))
+        self.assertIs(ct_wisdom_live._targets.get(CT), False)
+
+    def test_crlf_clap_text_still_has_flags(self):
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(
+            cmd, 0, CLAP_FLAGS.replace("\n", "\r\n").encode(), b""))
+        self.assertTrue(ct_wisdom_live.has_match_capability(CT))
+        self.assertIs(ct_wisdom_live._targets.get(CT), True)
+
+    def test_timeout_and_oserror_memoize_neither_dict(self):
+        def timeout(cmd, *a, **k):
+            raise subprocess.TimeoutExpired(cmd, 3)
+
+        def spawn(cmd, *a, **k):
+            raise OSError("gone")
+
+        for handler in (timeout, spawn):
+            self._patch_run(handler)
+            self.assertIsNone(ct_wisdom_live.has_match_capability(CT))
+            self.assertNotIn(CT, ct_wisdom_live._capability)
+            self.assertNotIn(CT, ct_wisdom_live._targets)
+
+    def test_ct_warm_style_bool_read_still_works(self):
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, CLAP_FLAGS.encode(), b""))
+        ct_wisdom_live.has_match_capability(CT)
+        self.assertTrue(ct_wisdom_live._capability.get(CT) is True)
+
+    def test_has_target_flags_is_memo_read_only(self):
+        self.assertIsNone(ct_wisdom_live.has_target_flags(CT))
+        ct_wisdom_live._capability[CT] = True
+        self.assertIsNone(ct_wisdom_live.has_target_flags(CT))
+
+        def no_spawn(cmd, *a, **k):
+            self.fail("has_target_flags must never spawn")
+
+        self._patch_run(no_spawn)
+        ct_wisdom_live._targets[CT] = True
+        self.assertTrue(ct_wisdom_live.has_target_flags(CT))
+        ct_wisdom_live._targets[CT] = False
+        self.assertFalse(ct_wisdom_live.has_target_flags(CT))
+
+    def test_reset_capability_cache_clears_targets(self):
+        ct_wisdom_live._capability[CT] = True
+        ct_wisdom_live._targets[CT] = True
+        ct_wisdom_live.reset_capability_cache()
+        self.assertEqual(ct_wisdom_live._capability, {})
+        self.assertEqual(ct_wisdom_live._targets, {})
+
+    def test_forget_targets_pops_both(self):
+        ct_wisdom_live._capability[CT] = True
+        ct_wisdom_live._targets[CT] = True
+        ct_wisdom_live.forget_targets(CT)
+        self.assertNotIn(CT, ct_wisdom_live._capability)
+        self.assertNotIn(CT, ct_wisdom_live._targets)
+        ct_wisdom_live.forget_targets(CT)  # idempotent
+
+    def test_help_has_target_flags_regex(self):
+        f = ct_wisdom_live._help_has_target_flags
+        self.assertTrue(f(CLAP_FLAGS))
+        self.assertTrue(f(CLAP_FLAGS.replace("\n", "\r\n")))
+        self.assertTrue(f("--path=X\n--command=Y\n--pattern=Z\n"))
+        self.assertFalse(f("      --path <PATH>\n      --command <COMMAND>\n"))
+        self.assertFalse(f("--path-prefix <P>\n--command-line <C>\n--pattern-file <F>\n"))
+        self.assertFalse(f(""))
+
+
+class TestMatchKindCwd(unittest.TestCase, RunPatch):
+    def setUp(self):
+        # F7: a developer shell with a relative/empty CURATED_BRAIN_DB (or
+        # the other brain path vars) would downgrade kind="path" to the
+        # positional form for an unrelated reason — unset the three
+        # BRAIN_PATH_VARS for every test in the class, restoring prior
+        # presence/value afterwards.
+        saved_brain_vars = {name: os.environ.get(name)
+                            for name in ct_wisdom.BRAIN_PATH_VARS}
+        for name in ct_wisdom.BRAIN_PATH_VARS:
+            os.environ.pop(name, None)
+
+        def restore_brain_vars():
+            for name, value in saved_brain_vars.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.addCleanup(restore_brain_vars)
+
+        self.home = os.path.expanduser("~")
+        self.root = os.path.realpath(self._mkdtemp("ct-live-kind-"))
+        self.fancy = os.path.join(self._mkdtemp("ct-live kind-"), "répertoire")
+        os.makedirs(self.fancy)
+
+    def _mkdtemp(self, prefix, **kwargs):
+        # F6: every temp dir registers its cleanup immediately.
+        d = tempfile.mkdtemp(prefix=prefix, **kwargs)
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def _seen(self):
+        seen = []
+        self._patch_run(self._ok({"entries": [], "corrections": []}, seen))
+        return seen
+
+    def test_kind_path_runs_in_safe_root(self):
+        seen = self._seen()
+        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        self.assertIsNone(cls)
+        self.assertEqual(result, {"entries": [], "corrections": []})
+        cmd, kwargs = seen[0]
+        self.assertTrue(cmd[-1] == "--path=q" and "--" not in cmd)
+        self.assertEqual(kwargs["cwd"], self.root)
+
+    def test_kind_command_runs_at_home(self):
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="command", cwd=self.root)
+        cmd, kwargs = seen[0]
+        self.assertTrue(cmd[-1] == "--command=q" and "--" not in cmd)
+        self.assertEqual(kwargs["cwd"], self.home)
+
+    def test_kind_pattern_runs_at_home(self):
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="pattern")
+        cmd, kwargs = seen[0]
+        self.assertTrue(cmd[-1] == "--pattern=q" and "--" not in cmd)
+        self.assertEqual(kwargs["cwd"], self.home)
+
+    def test_unsafe_path_kind_downgrades_to_positional_home(self):
+        unsafe = [None, "relative/dir", os.path.join(self.root, "gone")]
+        envs = [{}, {"CURATED_BRAIN_DB": ""}]
+        for cwd in unsafe:
+            for env in envs:
+                seen = self._seen()
+                with mock.patch.dict(os.environ, env):
+                    ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=cwd)
+                cmd, kwargs = seen[0]
+                self.assertEqual(cmd[-2:], ["--", "q"], cwd)
+                self.assertEqual(kwargs["cwd"], self.home)
+
+    def test_safe_root_empty_brain_db_downgrades_but_clean_env_keeps_flags(self):
+        # F8: force the brain check to matter — a SAFE root with an EMPTY
+        # CURATED_BRAIN_DB must downgrade to the home `-- q` positional
+        # form, and the SAME root with no brain override must keep the
+        # flag form (so the assertions fail if the matcher ignored
+        # CURATED_BRAIN_DB).
+        seen = self._seen()
+        with mock.patch.dict(os.environ, {"CURATED_BRAIN_DB": ""}):
+            ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        cmd, kwargs = seen[0]
+        self.assertEqual(cmd[-2:], ["--", "q"])
+        self.assertEqual(kwargs["cwd"], self.home)
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        cmd, kwargs = seen[0]
+        self.assertEqual(cmd[-1], "--path=q")
+        self.assertNotIn("--", cmd)
+        self.assertEqual(kwargs["cwd"], self.root)
+
+    def test_relative_ct_downgrades(self):
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom("ct", "q", 2, [], kind="path", cwd=self.root)
+        cmd, kwargs = seen[0]
+        self.assertEqual(cmd[-2:], ["--", "q"])
+        self.assertEqual(kwargs["cwd"], self.home)
+
+    def test_flag_value_keeps_dash_text(self):
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom(CT, "-weird", 2, [], kind="path", cwd=self.root)
+        self.assertEqual(seen[0][0][-1], "--path=-weird")
+
+    def test_root_with_space_and_accent(self):
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.fancy)
+        cmd, kwargs = seen[0]
+        self.assertEqual(cmd[-1], "--path=q")
+        self.assertNotIn("--", cmd)
+        self.assertNotIn(self.fancy, cmd)
+        self.assertNotIn("répertoire", cmd)
+        self.assertEqual(kwargs["cwd"], self.fancy)
+
+    def test_removed_root_is_cwd_gone_when_ct_is_a_file(self):
+        # F6: the removed root and the ctbin dir live inside a MANAGED
+        # parent, so cleanup still removes them even if the mock never
+        # fires.
+        parent = self._mkdtemp("ct-live-gone-parent-")
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-", dir=parent))
+        ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-ct-", dir=parent))
+        fake_ct = os.path.join(ct_dir, "ctbin")
+        with open(fake_ct, "w") as handle:
+            handle.write("#!/bin/sh\n")
+        seen = []
+
+        def handler(cmd, *a, **k):
+            seen.append((cmd, k))
+            shutil.rmtree(root)
+            raise OSError("cwd vanished")
+
+        self._patch_run(handler)
+        result, cls = ct_wisdom_live.match_wisdom(fake_ct, "q", 2, [], kind="path", cwd=root)
+        self.assertIsNone(result)
+        self.assertEqual(cls, "cwd_gone")
+
+    def test_removed_root_with_missing_ct_is_spawn(self):
+        parent = self._mkdtemp("ct-live-gone2-parent-")
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone2-", dir=parent))
+
+        def handler(cmd, *a, **k):
+            shutil.rmtree(root)
+            raise OSError("gone")
+
+        self._patch_run(handler)
+        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=root)
+        self.assertIsNone(result)
+        self.assertEqual(cls, "spawn")
+
+    def test_downgraded_oserror_is_spawn(self):
+        self._patch_run(lambda cmd, *a, **k: (_ for _ in ()).throw(OSError("gone")))
+        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="command", cwd=self.root)
+        self.assertIsNone(result)
+        self.assertEqual(cls, "spawn")
+
+    def test_no_log_record_contains_the_root(self):
+        seen = self._seen()
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        logger = logging.getLogger("ct_wisdom_live")
+        old_level = logger.level
+        logger.setLevel(logging.DEBUG)
+        logger.addHandler(handler)
+        try:
+            ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.fancy)
+            self._patch_run(lambda cmd, *a, **k: (_ for _ in ()).throw(OSError("gone")))
+            ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.fancy)
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(old_level)
+        self.assertNotIn(self.fancy, stream.getvalue())
+        self.assertNotIn("répertoire", stream.getvalue())
 
 
 class TestLabels(unittest.TestCase):

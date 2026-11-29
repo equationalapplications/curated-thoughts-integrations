@@ -42,7 +42,7 @@ const TEST_ENV = { USER: 'alice', HOME: '/Users/alice' };
  * to a project root it resolves inside of): temp dirs holding a `.git`.
  */
 function projectDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   mkdirSync(join(dir, '.git'));
   return dir;
 }

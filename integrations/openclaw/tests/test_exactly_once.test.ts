@@ -41,6 +41,13 @@ function mulberry32(seed: number): () => number {
 }
 
 const POOL: Fact[] = Array.from({ length: 40 }, (_, i) => ({ id: `f${i}`, title: `Fact ${i}`, text: `body ${i}` }));
+/** Help text of a ct that understands the `--<kind>=` target form (spec §6.1/§6.2). */
+const HELP_WITH_FLAGS = [
+  'Usage: ct wisdom match [options]',
+  '  --path=PATH      match facts relevant to a file path',
+  '  --command=CMD    match facts relevant to a shell command',
+  '  --pattern=PAT    match facts relevant to a search pattern',
+].join('\n');
 const BOOT: Fact[] = [{ id: 'f0', title: 'Boot 0', text: 'b0' }, { id: 'f1', title: 'Boot 1', text: 'b1' }];
 const MARKER_RE = /<!-- ct-fact:([A-Za-z0-9._:-]+) -->/g;
 /** A user-turn correction names the ids it replaces with markers too; those are not deliveries. */
@@ -120,7 +127,7 @@ function deliveries(transcript: Msg[], bootIds: string[], unreadable: string[]):
   return counts;
 }
 
-interface Stats { live: number; salvaged: number; drained: number; stubs: number; metaStubs: number; compactions: number; restarts: number; activity: number; midRunRestarts: number; corrections: number; midRunCompactions: number; bootSessions: number; briefFacts: number }
+interface Stats { live: number; salvaged: number; drained: number; stubs: number; metaStubs: number; compactions: number; restarts: number; activity: number; midRunRestarts: number; corrections: number; midRunCompactions: number; bootSessions: number; briefFacts: number; flagCapable: number }
 
 async function runSession(seed: number, turns: number, stats: Stats): Promise<{ violations: string[]; maxLive: number }> {
   const rnd = mulberry32(seed);
@@ -135,6 +142,12 @@ async function runSession(seed: number, turns: number, stats: Stats): Promise<{ 
   // a CT that disagrees with the ledger ignores --exclude in half the sessions
   ct.poolFor = (_q, max) => (max === 1 ? [...POOL].sort(() => rnd() - 0.5).slice(0, 3) : [...POOL].sort(() => rnd() - 0.5));
   ct.ignoreExclude = rnd() < 0.5;
+  // A randomized share of sessions sit behind a flag-capable ct: activity
+  // targets ride `--<kind>=` there (user turns stay positional), and
+  // exactly-once must hold on both forms.
+  const flagCapable = rnd() < 0.5;
+  if (flagCapable) ct.matchHelp = HELP_WITH_FLAGS;
+  if (flagCapable) stats.flagCapable++;
   ct.corrections = rnd() < 0.5
     ? [{ id: `c${seed}a`, supersedes: [pick(POOL).id], title: 'Newer', text: 'replaces' }, { id: `c${seed}b`, supersedes: [pick(POOL).id], title: 'Newer 2', text: 'replaces' }]
     : [];
@@ -319,7 +332,7 @@ describe('exactly-once across prependContext, salvage injections, the N3 middlew
   it('holds over 150 randomized sessions with retries, compaction and restarts', async () => {
     const all: string[] = [];
     let maxLive = 0;
-    const stats: Stats = { live: 0, salvaged: 0, drained: 0, stubs: 0, metaStubs: 0, compactions: 0, restarts: 0, activity: 0, midRunRestarts: 0, corrections: 0, midRunCompactions: 0, bootSessions: 0, briefFacts: 0 };
+    const stats: Stats = { live: 0, salvaged: 0, drained: 0, stubs: 0, metaStubs: 0, compactions: 0, restarts: 0, activity: 0, midRunRestarts: 0, corrections: 0, midRunCompactions: 0, bootSessions: 0, briefFacts: 0, flagCapable: 0 };
     for (let seed = 1; seed <= 150; seed++) {
       const r = await runSession(seed, 14, stats);
       all.push(...r.violations);
@@ -344,6 +357,8 @@ describe('exactly-once across prependContext, salvage injections, the N3 middlew
     // the suite really ran with a bootstrap, and a brief-sourced labelled fact was seen
     expect(stats.bootSessions).toBeGreaterThan(0);
     expect(stats.briefFacts).toBeGreaterThan(0);
+    // the randomized share of flag-capable sessions really ran
+    expect(stats.flagCapable).toBeGreaterThan(20);
     if (process.env.CT_EO_STATS) console.log(JSON.stringify({ ...stats, maxLive }));
   }, 120_000);
 });

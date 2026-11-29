@@ -91,7 +91,10 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 turn() {
-  CT_WISDOM_VERBOSE=1 PATH="$WORK/bin:$PATH" "$OPENCLAW_BIN" agent --local --agent main \
+  # CT_STUB_TARGETS=1 (spec 2026-11-28 activity-targets §8) makes the stub
+  # advertise the target flags and log {args, cwd} lines; the verdict below
+  # expects the positional array form, so keep it 0 for the gated run.
+  CT_STUB_TARGETS="${CT_STUB_TARGETS:-0}" CT_WISDOM_VERBOSE=1 PATH="$WORK/bin:$PATH" "$OPENCLAW_BIN" agent --local --agent main \
     --session-key agent:main:ct-activity --message "$1" --timeout 300 --json > "$WORK/$2.json" 2> "$WORK/$2.err"
 }
 turn "Work through these steps strictly one at a time, one tool call per step, waiting for each result: \

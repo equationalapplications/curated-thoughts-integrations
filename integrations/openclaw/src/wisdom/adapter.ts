@@ -28,10 +28,12 @@
 
 import {
   EXCLUDE_MAX,
+  hasTargetFlags,
   marker,
   validId,
   scanIds,
   wisdomMatch as coreWisdomMatch,
+  type ActivityTarget,
   type HostAdapter,
   type Ledger,
   type MatchOutcome,
@@ -163,6 +165,13 @@ export interface AdapterDeps {
   locator: CtLocator;
   /** Verbose-mode recorder; set only when CT_WISDOM_VERBOSE is on. */
   recordVerbose?: (turn: VerboseTurn) => void;
+  /**
+   * The child env for a flag-form match (the root safety check reads the
+   * brain path variables from it). Read per call; absent → core fails the
+   * root-cwd safety check and every `--path` target downgrades to the
+   * positional form in home.
+   */
+  env?: () => NodeJS.ProcessEnv;
 }
 
 const LRU_MAX = 256;
@@ -214,6 +223,12 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   private readonly bases = new Map<string, { scan: string[]; set: Set<string> }>();
   /** null = not probed yet; true = `ct wisdom match` present; false = absent (latched). */
   private capable: boolean | null = null;
+  /**
+   * null = not probed yet; true = the probe's help advertised the target
+   * flags (`--path/--command/--pattern`, spec §6.1/§6.3); false = present ct
+   * without them. Decided alongside `capable` from the same help output.
+   */
+  private targetFlags: boolean | null = null;
   private warming: Promise<void> | null = null;
 
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
@@ -386,6 +401,10 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     if (probe.spawnError || probe.timedOut) return 'spawn';
     // Non-zero exit: deterministic absence (CT < 3.3.0), latched OFF.
     this.capable = probe.code === 0;
+    // Whether the same ct understands the `--<kind>=<query>` target form,
+    // read from the same help output (CRLF help included; `--path-prefix`
+    // does not count as `--path`).
+    this.targetFlags = probe.code === 0 && hasTargetFlags(probe.stdout);
     return null;
   }
 
@@ -394,6 +413,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     max: number,
     exclude: string[],
     signal?: AbortSignal,
+    target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
     if (this.capable === false) return { outcome: 'timeout_or_exit' };
     await this.ready(); // the shared in-flight warm: one probe, never a second
@@ -401,7 +421,32 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     if (capable === false) return { outcome: 'timeout_or_exit' }; // just latched OFF
     const path = capable === true ? await this.deps.locator.locate() : null;
     if (path === null) return { outcome: 'spawn' }; // no ct, or the probe could not run
-    return coreWisdomMatch(path, query, max, exclude, this.deps.spawnFn, signal);
+    // Flag form only when the probe advertised the flags; the env is read
+    // per call (a missing one fails the root cwd check inside core, so a
+    // `--path` target degrades to the positional form — never an unsafe cwd).
+    const opts =
+      target && this.targetFlags
+        ? {
+            kind: target.kind,
+            ...(target.root ? { cwd: target.root } : {}),
+            env: this.deps.env?.(),
+          }
+        : undefined;
+    const res = await coreWisdomMatch(path, query, max, exclude, this.deps.spawnFn, signal, opts);
+    // After any timeout_or_exit on a call made while flags were advertised —
+    // including a positional fallback call (a `--path` target that failed the
+    // core root check) — we re-probe once: a ct downgraded in place must not
+    // keep sending the flag form it now rejects, so the capability and the
+    // flag answer are both dropped with the probe (the next ready()
+    // re-probes; the cost is one `--help` spawn). Not after a core cancel: a child that exited
+    // non-zero inside the close grace as the cancel fired says nothing about
+    // the capability, and the re-probe would spend the next query's budget.
+    // A `cwd_gone` launch failure says nothing either and keeps both.
+    if (opts !== undefined && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+      this.capable = null;
+      this.targetFlags = null;
+    }
+    return res;
   }
 
   isCtRecallResult(result: unknown): boolean {
@@ -452,6 +497,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   resetDiscoveryAndProbeCaches(): void {
     this.deps.locator.invalidate();
     if (this.capable === true) this.capable = null;
+    if (this.targetFlags !== null) this.targetFlags = null;
   }
 
   wisdomMatchAbsent(): boolean {

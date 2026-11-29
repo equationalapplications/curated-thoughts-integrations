@@ -20,6 +20,7 @@ import random
 import re
 import threading
 import unittest
+from collections import Counter
 
 from _support import BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched
 
@@ -127,19 +128,56 @@ class ExactlyOnceTests(unittest.TestCase):
     def test_randomized_sessions(self):
         # Requests whose bootstrap system block carried a boot fact, by source.
         self.from_brief = self.from_recall = 0
+        kinds = Counter()
         for seed in range(self.SESSIONS):
             with self.subTest(seed=seed):
-                self.run_session(seed)
+                self.run_session(seed, kinds)
         # Guard: the property is vacuous unless both sources actually rendered.
         self.assertGreater(self.from_brief, 0)
         self.assertGreater(self.from_recall, 0)
+        self.assertEqual(sum(count for k, count in kinds.items() if k[0] is not None), 0,
+                         "this lane never seeds the flags: all matches positional")
+        self.assertGreater(kinds[(None, None)], 0)
 
-    def run_session(self, seed):
+    def test_no_fact_twice_with_a_target_capable_share(self):
+        """Task 10: a randomized share of sessions run flag-capable (the
+        fake's target-flag memo is flipped per session): flag calls thread
+        `kind`/`cwd`, and exactly-once still holds across every channel."""
+        kinds = Counter()
+        self.from_brief = self.from_recall = 0
+        # F4 guard: the flag-form match-kind counts are vacuous if the hook
+        # drops every flag-form activity block. Track the facts from
+        # flag-form matches and the fact ids that actually reach the model
+        # in tool responses; at least one flag-form fact must be delivered.
+        flag_facts, delivered = set(), set()
+        for seed in range(self.SESSIONS):
+            with self.subTest(seed=seed):
+                self.run_session(seed, kinds, share=0.5,
+                                 flag_facts=flag_facts, delivered=delivered)
+        self.assertGreater(sum(count for k, count in kinds.items() if k[0] is not None),
+                           0, "the flag-capable share actually exercised the flags")
+        self.assertGreater(kinds[(None, None)], 0, "the positional share was exercised too")
+        self.assertGreater(len(flag_facts & delivered), 0,
+                           "at least one fact from a flag-form match reached the "
+                           "model in a tool response")
+
+    def run_session(self, seed, kinds=None, share=0.0, flag_facts=None,
+                    delivered=None):
+        kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
+        # A separate generator for the share draw: the main `rng` sequence
+        # stays byte-identical to the pre-Task-10 sessions, so past seed
+        # failures stay reproducible even where share is 0.0.
+        share_rng = random.Random(seed ^ 0xA11CE)
         e = Env()
         try:
             def match(query):
-                return [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
+                facts = [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
+                if flag_facts is not None and fake.kinds and fake.kinds[-1] != (None, None):
+                    # match_wisdom appended THIS call's (kind, cwd) just before
+                    # invoking the callable: the match was flag-form.
+                    flag_facts.update(f["id"] for f in facts)
+                return facts
 
             boot = rng.sample(UNIVERSE, 3)
             brief = None
@@ -148,7 +186,11 @@ class ExactlyOnceTests(unittest.TestCase):
                     "repo", [("T " + x, "text " + x, x, "user_stated", "rule") for x in boot],
                     "Covers: things")
             fake = FakeCT(recall=[fact(x) for x in boot], match=match, brief=brief,
-                          honor_exclude=rng.random() < 0.5)
+                          honor_exclude=rng.random() < 0.5,
+                          # The per-session target-flag memo answer: flag-capable
+                          # with probability `share`, else unknown → the hook
+                          # probes and falls back to the positional form.
+                          flags=True if share_rng.random() < share else None)
             host = Host(self, e.env, rng)
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
             with patched(fake):
@@ -169,11 +211,18 @@ class ExactlyOnceTests(unittest.TestCase):
                     for step in range(1, rng.randint(1, 5) + 1):
                         host.request(sid, history, step)
                         if rng.random() < 0.8:
-                            history.extend(host.batch(sid, rng.randint(1, 4)))
+                            batch_msgs = host.batch(sid, rng.randint(1, 4))
+                            if delivered is not None:
+                                for m in batch_msgs:
+                                    if m.get("role") == "tool":
+                                        delivered.update(
+                                            MARKER_RE.findall(m.get("content") or ""))
+                            history.extend(batch_msgs)
                     final = host.request(sid, history, 99)
                     self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
+            kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
         finally:
             e.cleanup()
 

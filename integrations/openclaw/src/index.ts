@@ -56,7 +56,7 @@ import { openclawVerboseRecorder } from './wisdom/verbose.js';
 
 export const PLUGIN_ID = 'curated-thoughts';
 /** Mirrors package.json#version (a test keeps them equal); part of the state key. */
-export const PLUGIN_VERSION = '0.3.8';
+export const PLUGIN_VERSION = '0.4.0';
 /**
  * First-turn worst case: ~14 s on a configured brain, ~19 s on an unconfigured
  * one (locate 3 + probe 3 + brief 5 + recall 5 + match 3); the default is 15 s.
@@ -173,6 +173,10 @@ function makeState(api: OpenClawApiLike, deps: PluginDeps): PluginState {
     spawnFn,
     locator,
     recordVerbose: openclawVerboseRecorder(logger, deps.env ?? process.env),
+    // The brain env the child of a flag-form `--path` match runs with (the
+    // root safety check reads it); read per call, so a later registration's
+    // env is honoured (see the state.env re-resolve in register()).
+    env: () => state.env,
   });
   const breaker = new Breaker(undefined, undefined, deps.now);
   const state: PluginState = {

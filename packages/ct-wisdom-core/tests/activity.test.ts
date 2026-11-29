@@ -22,6 +22,7 @@ import {
   BREAKER_FAILS,
   activityCandidates,
   activityQuery,
+  activityTarget,
   buildActivity,
   isCtTool,
   marker,
@@ -586,19 +587,28 @@ describe('activity block', () => {
 
 function fakeHost(over: Partial<HostAdapter> & { outcome?: MatchOutcome; result?: WisdomMatchResult } = {}) {
   const calls: Array<{ query: string; max: number; exclude: string[] }> = [];
+  // The full call shape, target included, so threading tests assert the 4th/5th arguments.
+  const matchArgs: Array<{
+    query: string;
+    max: number;
+    exclude: string[];
+    signal?: AbortSignal;
+    target?: unknown;
+  }> = [];
   let resets = 0;
   const host = {
     wisdomMatchAbsent: () => false,
     resetDiscoveryAndProbeCaches: () => {
       resets++;
     },
-    wisdomMatch: async (query: string, max: number, exclude: string[]) => {
+    wisdomMatch: async (query: string, max: number, exclude: string[], signal?: AbortSignal, target?: unknown) => {
       calls.push({ query, max, exclude });
+      matchArgs.push({ query, max, exclude, signal, target });
       return { outcome: over.outcome ?? 'ok', result: over.result };
     },
     ...over,
   } as unknown as HostAdapter;
-  return { host, calls, resets: () => resets };
+  return { host, calls, matchArgs, resets: () => resets };
 }
 
 /** A HostAdapter with every gate switchable (the onUserTurn preconditions). */
@@ -756,5 +766,113 @@ describe('runActivityMatch', () => {
     await runActivityMatch(fakeHost({ result: { entries: [], corrections: [] } }).host, READ, [], b);
     b.recordFailure();
     expect(b.isOpen()).toBe(false);
+  });
+});
+
+describe('activity root and target threading', () => {
+  // Nested workspace: /mono holds .git, an inner package holds package.json —
+  // the nearest marker wins, so reads in src/ are relative to the app root.
+  const MONO = realpathSync.native(mkdtempSync(nodePath.join(tmpdir(), 'ct-act-mono-')));
+  const APP = nodePath.join(MONO, 'packages', 'app');
+  const SRC = nodePath.join(APP, 'src');
+  // A session folder reached through a symlink (macOS /tmp → /private/tmp): the
+  // root and the relative path must agree on the REAL root.
+  const LINK = nodePath.join(APP, 'session-link');
+  mkdirSync(nodePath.join(MONO, '.git'), { recursive: true });
+  mkdirSync(SRC, { recursive: true });
+  writeFileSync(nodePath.join(APP, 'package.json'), '{}');
+  writeFileSync(nodePath.join(SRC, 'x.ts'), 'export {};\n');
+  symlinkSync(SRC, LINK, 'dir');
+  // Symlinked ANCESTOR of the root (the macOS /tmp → /private/tmp shape): the
+  // cwd goes through a linked prefix of the whole root, not just the leaf.
+  const REAL_ROOT = realpathSync.native(mkdtempSync(nodePath.join(tmpdir(), 'ct-act-anc-')));
+  const REAL_SRC = nodePath.join(REAL_ROOT, 'src');
+  const LINK_PREFIX = nodePath.join(nodePath.dirname(REAL_ROOT), `link-${nodePath.basename(REAL_ROOT)}`);
+  mkdirSync(nodePath.join(REAL_ROOT, '.git'), { recursive: true });
+  mkdirSync(REAL_SRC, { recursive: true });
+  writeFileSync(nodePath.join(REAL_SRC, 'y.ts'), 'export {};\n');
+  symlinkSync(REAL_ROOT, LINK_PREFIX, 'dir');
+  afterAll(() => {
+    rmSync(MONO, { recursive: true, force: true });
+    rmSync(REAL_ROOT, { recursive: true, force: true });
+    rmSync(LINK_PREFIX, { recursive: true, force: true });
+  });
+
+  const RUN = buildActivity({ verb: 'run', command: 'pnpm test' }, PROJ, ENV)!;
+  const SEARCH = buildActivity({ verb: 'search', pattern: 'TODO' }, PROJ, ENV)!;
+
+  it('a nested read is relative to the inner root, and root IS that root', () => {
+    const a = buildActivity({ verb: 'read', path: 'x.ts' }, SRC, ENV)!;
+    expect(a.query).toBe('src/x.ts');
+    expect(a.root).toBe(APP);
+  });
+
+  it('a symlinked session folder: root is the real path and query is relative to it', () => {
+    const a = buildActivity({ verb: 'read', path: 'x.ts' }, LINK, ENV)!;
+    expect(a.root).toBe(APP);
+    expect(a.query).toBe('src/x.ts');
+  });
+
+  it('a root under a symlinked ancestor: root is the real path and query is relative to it', () => {
+    const a = buildActivity({ verb: 'read', path: 'y.ts' }, nodePath.join(LINK_PREFIX, 'src'), ENV)!;
+    expect(a.root).toBe(REAL_ROOT);
+    expect(a.query).toBe('src/y.ts');
+  });
+
+  it('run and search activities have no root', () => {
+    expect(RUN.root).toBeUndefined();
+    expect(SEARCH.root).toBeUndefined();
+  });
+
+  it('activityTarget maps each verb to its kind; only file verbs carry the root', () => {
+    const READ_HERE = buildActivity({ verb: 'read', path: 'x.ts' }, SRC, ENV)!;
+    expect(activityTarget(READ_HERE)).toEqual({ kind: 'path', root: APP });
+    expect(activityTarget(RUN)).toEqual({ kind: 'command' });
+    expect(activityTarget(SEARCH)).toEqual({ kind: 'pattern' });
+  });
+
+  it('the fake host receives target as the 5th argument for each verb', async () => {
+    for (const [activity, target] of [
+      [READ, { kind: 'path', root: PROJ }],
+      [SEARCH, { kind: 'pattern' }],
+      [RUN, { kind: 'command' }],
+    ] as const) {
+      const f = fakeHost({ result: { entries: [item('f1')], corrections: [] } });
+      const m = await runActivityMatch(f.host, activity, ['a'], new Breaker());
+      expect(m.failure).toBeNull();
+      expect(f.matchArgs[0].target).toEqual(target);
+      expect(f.matchArgs[0].signal).toBeUndefined();
+    }
+  });
+
+  it('with a cancel control the signal rides as the 4th argument, target still 5th', async () => {
+    const f = fakeHost({ result: { entries: [], corrections: [] } });
+    const signal = new AbortController().signal;
+    await runActivityMatch(f.host, READ, [], new Breaker(), { signal, reason: () => null });
+    expect(f.matchArgs[0].signal).toBe(signal);
+    expect(f.matchArgs[0].target).toEqual({ kind: 'path', root: PROJ });
+  });
+
+  it('cwd_gone: reported as such, no cache reset, no breaker charge', async () => {
+    const g = fakeHost({ outcome: 'cwd_gone' });
+    const b = new Breaker();
+    for (let i = 0; i < BREAKER_FAILS - 1; i++) b.recordFailure();
+    expect((await runActivityMatch(g.host, READ, [], b)).failure).toBe('cwd_gone');
+    expect(g.resets()).toBe(0);
+    expect(b.isOpen()).toBe(false);
+  });
+
+  it('a reported verbose turn never contains the root', async () => {
+    const { host, state } = gateHost({ ids: ['f1'] });
+    const start = startActivity(host, { id: 's-vrb' }, READ, new Breaker());
+    expect(start.failure).toBeNull();
+    const match = await (start as { match: Promise<unknown> }).match;
+    finishActivity(host, { id: 's-vrb' }, READ, match as never);
+    expect(state.turns.length).toBeGreaterThan(0);
+    // Privacy amendment 4, value-based pins: assert on the VALUES (the tmp
+    // project roots), not the literal word "root" — a leak under any key is
+    // caught, including the nested-root activity's APP path.
+    expect(JSON.stringify(state.turns)).not.toContain(PROJ);
+    expect(JSON.stringify(state.turns)).not.toContain(APP);
   });
 });

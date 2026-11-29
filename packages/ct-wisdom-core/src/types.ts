@@ -6,6 +6,9 @@
 
 import type { VerboseTurn } from './verbose.js';
 
+/** The CT >= 3.8 match target kinds (`ct wisdom match --path/--command/--pattern`). */
+export type TargetKind = 'path' | 'command' | 'pattern';
+
 /** A wiki fact as returned by `ct wisdom match` (subset the core needs). */
 export interface FactEntry {
   id: string;
@@ -34,12 +37,15 @@ export interface WisdomMatchResult {
   gate?: string;
 }
 
-/** Outcome class of a subprocess attempt — drives breaker vs cache reset. */
 /**
+ * Outcome class of a subprocess attempt — drives breaker vs cache reset.
  * `aborted`: the caller's budget ran out and it killed the child (the spawn
  * reported `aborted: true`). Never a breaker failure: it says nothing about CT.
+ * `cwd_gone`: a `--path` call whose working directory (the session root)
+ * passed the safety check but vanished before the child started (a launch
+ * error against a now-missing directory). Transient — not a breaker failure.
  */
-export type MatchOutcome = 'ok' | 'timeout_or_exit' | 'spawn' | 'aborted';
+export type MatchOutcome = 'ok' | 'timeout_or_exit' | 'spawn' | 'aborted' | 'cwd_gone';
 
 /** The ledger: ids present in the session's context, newest first. */
 export interface Ledger {
@@ -56,6 +62,17 @@ export const EMPTY_LEDGER: Ledger = {
   has: () => false,
   knownBootstrap: false,
 };
+
+/**
+ * The match target for one activity: which CT flag carries the query
+ * (`--path` / `--command` / `--pattern`) and, for `--path` calls, the real
+ * project root the child runs in. The root is process-cwd material only —
+ * never logged, never serialized into a verbose record or a store.
+ */
+export interface ActivityTarget {
+  kind: TargetKind;
+  root?: string;
+}
 
 /** Anything a host must supply for one turn of the algorithm. */
 export interface HostAdapter {
@@ -85,13 +102,16 @@ export interface HostAdapter {
   /**
    * Run `ct wisdom match` under the core's timeout; never throws. `signal`
    * (optional; activity delivery passes it) aborts the call and kills the
-   * child when the caller's budget runs out.
+   * child when the caller's budget runs out. `target` (optional; activity
+   * delivery passes it) selects the flag form and, for `--path`, the root
+   * the child's cwd is safety-checked against.
    */
   wisdomMatch(
     query: string,
     max: number,
     exclude: string[],
     signal?: AbortSignal,
+    target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }>;
 
   /** True when a tool result is an agent-initiated CT recall (m4). */

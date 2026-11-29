@@ -353,26 +353,29 @@ def _read_ct_record(wdir, view, now):
 
 
 def read_ct_cache(wdir, view, now=None):
-    """{"path", "capable", "brief"} from a fresh cache written under this
-    discovery view whose binary is unchanged, else None. `capable` (`wisdom
-    match`) and `brief` are each True/False, or None when not yet learned."""
+    """{"path", "capable", "brief", "targets"} from a fresh cache written
+    under this discovery view whose binary is unchanged, else None. `capable`
+    (`wisdom match`), `brief` and `targets` (the three target flags) are each
+    True/False, or None when not yet learned."""
     now = time.time() if now is None else now
     data = _read_ct_record(wdir, view, now)
     if data is None or data["sig"] != _file_sig(data["path"]):
         return None
     return {"path": data["path"],
             "capable": data["capable"] if isinstance(data.get("capable"), bool) else None,
-            "brief": data["brief"] if isinstance(data.get("brief"), bool) else None}
+            "brief": data["brief"] if isinstance(data.get("brief"), bool) else None,
+            "targets": data["targets"] if isinstance(data.get("targets"), bool) else None}
 
 
-def write_ct_cache(wdir, view, path, capable=None, brief=None, sig=None):
+def write_ct_cache(wdir, view, path, capable=None, brief=None, targets=None, sig=None):
     """Record what is known about `path`, merging into an unexpired record
     with the same path, sig and view (the old `at` is kept); anything else
     replaces the record.
 
     `sig`, when given, is the binary's signature taken BEFORE the probe that
-    learned `capable`/`brief`: if the binary was replaced since, nothing is
-    written, so a flag is only ever stored under the binary that reported it."""
+    learned `capable`/`brief`/`targets`: if the binary was replaced since,
+    nothing is written, so an answer is only ever stored under the binary
+    that reported it."""
     current = _file_sig(path)
     if current is None or (sig is not None and sig != current):
         return
@@ -382,15 +385,44 @@ def write_ct_cache(wdir, view, path, capable=None, brief=None, sig=None):
     old = _read_ct_record(wdir, view, now)
     if old is not None and old["path"] == path and old["sig"] == sig:
         record["at"] = old["at"]  # a merge never extends the other field's life
-        for key in ("capable", "brief"):
+        for key in ("capable", "brief", "targets"):
             if isinstance(old.get(key), bool):
                 record[key] = old[key]
     if capable is not None:
         record["capable"] = bool(capable)
     if brief is not None:
         record["brief"] = bool(brief)
+    if targets is not None:
+        record["targets"] = bool(targets)
     try:
         _atomic_write(_ct_cache_path(wdir), record)
+    except OSError:
+        pass
+
+
+def drop_ct_targets(wdir, view, path):
+    """Rewrite a matching record without `targets`, keeping `at`, `capable`
+    and `brief` (a flag call that exited non-zero: the stored target answer
+    may be stale, so the next hook re-probes). Never raises.
+
+    Bounds: the read-modify-write assumes single-flight per workspace — a
+    concurrent hook's update between the read and the write is lost (bounded:
+    the next PROBE write in `activity_targets` heals the lost `targets`
+    answer — `find_ct` only rewrites when it actually probes, so a cache hit
+    never writes). The drop also does not re-check expiry or signature; that
+    is harmless, since `read_ct_cache` still treats an expired record as
+    expired."""
+    try:
+        with open(_ct_cache_path(wdir), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return
+    if (not isinstance(data, dict) or data.get("path") != path
+            or data.get("view") != discovery_key(view)):
+        return
+    data.pop("targets", None)
+    try:
+        _atomic_write(_ct_cache_path(wdir), data)
     except OSError:
         pass
 
@@ -415,14 +447,46 @@ def find_ct(wdir, view, need_match):
         path, dclass = ct_wisdom.discover_ct(env=view)
         if path is None:
             return None, dclass or "discovery_miss"
+    sig = _file_sig(path)
     capable = ct_wisdom_live.has_match_capability(path)
     if capable is not None:
-        write_ct_cache(wdir, view, path, capable)
+        write_ct_cache(wdir, view, path, capable,
+                       targets=ct_wisdom_live.has_target_flags(path), sig=sig)
     if not need_match:
         return path, None
     if not capable:
         return None, "probe_timeout" if capable is None else "capability_missing"
     return path, None
+
+
+def activity_targets(wdir, view, path):
+    """(flags, skip_class): whether this `ct` advertises the three target
+    flags, learned in order — the in-process memo, the ct.json `targets`
+    field, else a probe (there is no deadline parameter: the probe's own
+    PROBE_TIMEOUT is the bound). A non-None class is a skip. A capable probe
+    writes `capable` and `targets` under the pre-probe signature and returns
+    (flags, None); a not-capable probe writes `capable: False` and returns
+    (False, "capability_missing"); a probe that times out or fails to spawn
+    says nothing — (False, None), no write, no breaker charge."""
+    flags = ct_wisdom_live.has_target_flags(path)
+    if flags is not None:
+        return flags, None
+    cached = read_ct_cache(wdir, view)
+    if cached is not None and cached["path"] == path and cached["targets"] is not None:
+        return cached["targets"], None
+    # The pre-probe signature: an answer is only stored under the binary
+    # that reported it (a binary replaced mid-probe stores nothing).
+    sig = _file_sig(path)
+    capable = ct_wisdom_live.has_match_capability(path)
+    flags = ct_wisdom_live.has_target_flags(path)
+    if capable is None or flags is None:
+        # The probe said nothing about the flags (timeout/OSError, or a
+        # capability memo that predates the target-flag answer).
+        return False, None
+    write_ct_cache(wdir, view, path, capable, targets=flags, sig=sig)
+    if not capable:
+        return False, "capability_missing"
+    return flags, None
 
 
 def _after_ct_failure(wdir, rclass, breaker):
@@ -988,14 +1052,36 @@ def tool_response_transform(payload, view):
         if path is None:
             _skip(view, sid, fclass, channel="activity", record=True, **act_base)
         else:
-            act_result, rclass = ct_wisdom_live.match_wisdom(
-                path, query, ct_wisdom_activity.ACTIVITY_MAX_PER_STEP, exclude)
-            if rclass is not None:
-                _after_ct_failure(wdir, rclass, breaker)
-                _skip(view, sid, rclass, channel="activity", record=True, **act_base)
-                act_result = None
+            flags, tclass = activity_targets(wdir, view, path)
+            if tclass is not None:
+                _skip(view, sid, tclass, channel="activity", record=True, **act_base)
             else:
-                breaker.record_success()
+                kind = ct_wisdom_activity.target_kind(activity) if flags else None
+                cwd = activity.root if kind == "path" else None
+                # A true flag call: a `--path=` match only ran the flags when
+                # root_cwd_ok allowed it — otherwise match_wisdom silently fell
+                # back to the positional form, and an exit from THAT call says
+                # nothing about the flags.
+                flag_call = kind is not None and (
+                    kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+                act_result, rclass = ct_wisdom_live.match_wisdom(
+                    path, query, ct_wisdom_activity.ACTIVITY_MAX_PER_STEP, exclude,
+                    kind=kind, cwd=cwd)
+                if rclass is not None:
+                    if rclass == "exit" and flag_call:
+                        # The stored target answer may be stale even when the
+                        # binary signature did not change (a wrapper upgrade in
+                        # place): drop it and let the next hook re-probe.
+                        # Breaker charged once.
+                        drop_ct_targets(wdir, view, path)
+                        ct_wisdom_live.forget_targets(path)
+                        breaker.record_failure()
+                    else:
+                        _after_ct_failure(wdir, rclass, breaker)
+                    _skip(view, sid, rclass, channel="activity", record=True, **act_base)
+                    act_result = None
+                else:
+                    breaker.record_success()
     if live is None and act_result is None:
         return None
 

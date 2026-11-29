@@ -44,6 +44,7 @@ import { ELLIPSIS, sanitizeField } from './render.js';
 import { lruGet, lruSet } from './lru.js';
 import { cpLen, cpSlice } from './text.js';
 import type {
+  ActivityTarget,
   Correction,
   FactEntry,
   HostAdapter,
@@ -72,6 +73,12 @@ export interface Activity {
   line: string;
   /** The bare target CT receives (before stripForged and the cap). */
   query: string;
+  /**
+   * The real project root the `--path` call would run in (read/write/edit
+   * only, from the same `resolvePath` call). Process-cwd material: never
+   * logged, never serialized into a verbose record or a store.
+   */
+  root?: string;
 }
 
 const VERB_CLASS: Record<ActivityVerb, string> = {
@@ -744,35 +751,36 @@ function digest(text: string): string {
 }
 
 /**
- * P1 + P2 for one path argument: [target, hit, local]. `target` is the path
- * relative to the project root, or null (also over ACTIVITY_TARGET_CHARS:
+ * P1 + P2 for one path argument: [target, hit, local, root]. `target` is the
+ * path relative to the project root, or null (also over ACTIVITY_TARGET_CHARS:
  * never cut); `hit` is true when it names the user; `local` is a digest of
- * the full path, for de-duplication only, never sent.
+ * the full path, for de-duplication only, never sent; `root` is the real
+ * project root (null when there is none) — the cwd a `--path` call may run in.
  */
-function resolvePath(raw0: string, cwd: unknown, env: ActivityEnv, names: Set<string>): [string | null, boolean, string] {
+function resolvePath(raw0: string, cwd: unknown, env: ActivityEnv, names: Set<string>): [string | null, boolean, string, string | null] {
   const base = absCwd(cwd, env);
   const raw = gitBash(raw0);
   let path: string | null = null;
   if (!raw.includes(':') || (WINDOWS && WIN_ABS_RE.test(raw) && !raw.slice(2).includes(':'))) {
     path = expand(WINDOWS ? raw : raw.replace(/\\/g, '/'), env);
   }
-  if (path === null || (base === null && !nodePath.isAbsolute(path))) return [null, false, digest(raw)];
+  if (path === null || (base === null && !nodePath.isAbsolute(path))) return [null, false, digest(raw), null];
   const joinedPy = base ? pyJoin(base, path) : path;
   const root = base ? projectRoot(cwd, env, base) : null;
-  if (root === null) return [null, false, digest(normp(joinedPy))];
+  if (root === null) return [null, false, digest(normp(joinedPy)), null];
   const full = canon(joinedPy);
   const local = digest(full ?? joinedPy);
   const rel = full ? below(full, root) : null;
-  if (!rel || rel.length === 0) return [null, false, local];
+  if (!rel || rel.length === 0) return [null, false, local, root];
   // A path inside ANY home that is itself inside the project root (a
   // sandbox HOME included) is never sent: that is someone's home content.
   const inner = homesOf(env).all.filter((h) => below(h, root) !== null);
   const forms = [full, normp(joinedPy)].filter((x): x is string => !!x);
-  if (inner.some((h) => forms.some((x) => same(x, h) || below(x, h) !== null))) return [null, false, local];
+  if (inner.some((h) => forms.some((x) => same(x, h) || below(x, h) !== null))) return [null, false, local, root];
   const target = rel.join('/');
-  if (cpLen(target) > ACTIVITY_TARGET_CHARS) return [null, false, local];
-  if (nameHit(target, names)) return [null, true, local];
-  return [target, false, local];
+  if (cpLen(target) > ACTIVITY_TARGET_CHARS) return [null, false, local, root];
+  if (nameHit(target, names)) return [null, true, local, root];
+  return [target, false, local, root];
 }
 
 /**
@@ -1006,28 +1014,39 @@ export function buildActivity(
     const target = commandTarget(spec.command, env, names, () => projectRoot(cwd, env));
     return target === null ? null : { verb: 'run', target, key: `run\u0000${target}`, line: `run ${target}`, query: target };
   }
-  const pathOf = (value: unknown): [string | null, boolean, string | null] => {
+  const pathOf = (value: unknown): [string | null, boolean, string | null, string | null] => {
     const cleaned = cleanTarget(value);
-    if (cleaned === null) return [null, false, null];
+    if (cleaned === null) return [null, false, null, null];
     return resolvePath(cleaned, cwd, env, names);
   };
   if (spec.verb === 'search') {
     const pattern = searchTarget(spec.pattern, env, names);
     if (pattern === null) return null;
-    const [where, hit, local] = spec.path ? pathOf(spec.path) : [null, false, null];
+    const [where, hit, local] = spec.path ? pathOf(spec.path) : [null, false, null, null];
     if (hit) return null;
     const target = pattern + (where ? ` in ${where}` : '');
     return { verb: 'search', target, key: `search\u0000${pattern}\u0000${local ?? ''}`, line: `search ${target}`, query: pattern };
   }
-  const [target, , local] = pathOf(spec.path);
+  const [target, , local, root] = pathOf(spec.path);
   if (target === null) return null;
-  return { verb: spec.verb, target, key: `${VERB_CLASS[spec.verb]}\u0000${local}`, line: `${spec.verb} ${target}`, query: target };
+  return { verb: spec.verb, target, key: `${VERB_CLASS[spec.verb]}\u0000${local}`, line: `${spec.verb} ${target}`, query: target, ...(root ? { root } : {}) };
 }
 
 
 /** The text sent to CT: the bare target (A6), never the verb. */
 export function activityQuery(activity: Activity): string {
   return cpSlice(stripForged(activity.query).trim(), 0, ACTIVITY_QUERY_CHARS);
+}
+
+/**
+ * The match target for one activity: `--path` (with the real root the child
+ * may run in) for read/write/edit, `--command` for run, `--pattern` for
+ * search. Consumed by `runActivityMatch`; the root never leaves the process.
+ */
+export function activityTarget(activity: Activity): ActivityTarget {
+  if (activity.verb === 'run') return { kind: 'command' };
+  if (activity.verb === 'search') return { kind: 'pattern' };
+  return { kind: 'path', root: activity.root };
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1256,9 +1275,10 @@ export async function runActivityMatch(
 ): Promise<ActivityMatch> {
   try {
     if (host.wisdomMatchAbsent()) return { failure: 'capability_missing' };
+    const target = activityTarget(activity);
     const attempt = control
-      ? await host.wisdomMatch(activityQuery(activity), ACTIVITY_MAX_PER_STEP, exclude, control.signal)
-      : await host.wisdomMatch(activityQuery(activity), ACTIVITY_MAX_PER_STEP, exclude);
+      ? await host.wisdomMatch(activityQuery(activity), ACTIVITY_MAX_PER_STEP, exclude, control.signal, target)
+      : await host.wisdomMatch(activityQuery(activity), ACTIVITY_MAX_PER_STEP, exclude, undefined, target);
     // 1. A real answer wins, even after a cancel: ct did answer (the binding
     //    keeps a result that arrived before the kill). recordSuccess resets
     //    the consecutive-failure count, clearing a budget charge.
@@ -1277,6 +1297,9 @@ export async function runActivityMatch(
     // 3. The host abandoned the query: never CT's failure, whatever the kill
     //    surfaced as (aborted, or an exit code).
     if (reason === 'abandoned') return { failure: 'cancelled' };
+    // 3b. A `--path` launch whose root vanished between the safety check and
+    //     the spawn: transient, not CT's failure — no cache reset, no charge.
+    if (attempt.outcome === 'cwd_gone') return { failure: 'cwd_gone' };
     // 4. No core cancel: the existing mapping. An abort from the host's own
     //    spawn is not CT's failure and never counts against the breaker.
     if (attempt.outcome === 'aborted') return { failure: 'budget' };

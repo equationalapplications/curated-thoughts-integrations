@@ -12,6 +12,7 @@ CLAUDE_PLUGIN_DATA. Run: python3 -m unittest tests.test_activity_delivery_cc -v
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sys
@@ -80,16 +81,22 @@ class Base(unittest.TestCase):
         self.ct_fail = None           # failure class returned by match
         self.corrections = {}      # query -> [correction]
         self.honor_exclude = True
-        self.calls = []            # ("discover"|"probe"|"match", query, max_n, exclude)
+        self.calls = []            # ("discover"|"probe"|"match", query, max_n, exclude, kind, cwd)
         self.discovered = ("/fake/ct", None)
         self.capable = True
+        # The target-flag answer known before the batch (False: known off, so
+        # Phase B stays positional without a probe; None: unknown → probe).
+        self.flags = False
+        self.probe_fills_memo = True  # an honest probe fills the memo, see TargetFlagTests
         self._patch(ct_wisdom, "discover_ct", self._discover)
         self._patch(ct_wisdom_live, "has_match_capability", self._probe)
         self._patch(ct_wisdom_live, "match_wisdom", self._match)
+        self._patch(ct_wisdom_live, "has_target_flags", self._flags)
         self._patch(ct_wisdom, "has_brief_capability", lambda path: False)  # seed-recall bootstrap
         self._patch(ct_wisdom, "recall_wiki",
                     lambda p, q: ([("T" + f, "body " + f, f) for f in self.boot], None))
         ct_wisdom_activity.reset_caches()
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
 
     def _patch(self, mod, name, value):
         orig = getattr(mod, name)
@@ -102,10 +109,19 @@ class Base(unittest.TestCase):
 
     def _probe(self, path):
         self.calls.append(("probe", None, None, None))
-        return self.capable
+        # An honest probe mirrors the real one: it fills the target-flag
+        # memo (probe_answer None: the probe said nothing, fills nothing).
+        answer = getattr(self, "probe_answer", self.capable)
+        if answer is not None and getattr(self, "probe_fills_memo", True):
+            with ct_wisdom_live._capability_lock:
+                ct_wisdom_live._targets[path] = answer
+        return answer
 
-    def _match(self, path, text, max_n, exclude):
-        self.calls.append(("match", text, max_n, list(exclude)))
+    def _flags(self, path):
+        return self.flags
+
+    def _match(self, path, text, max_n, exclude, kind=None, cwd=None):
+        self.calls.append(("match", text, max_n, list(exclude), kind, cwd))
         if self.ct_fail:
             return None, self.ct_fail
         facts = self.match(text) if callable(self.match) else self.match.get(text, [])
@@ -444,6 +460,7 @@ class FailureTests(Base):
                 self.assertIn("ct-fact:a1", self.block(self.batch([call()], sid=sid)))
 
     def test_discovery_and_probe_failures_release_the_key(self):
+        self.probe_fills_memo = False  # probes here say nothing about the flags
         self.match = {"src/a.py": [fact("a1")]}
         self.start()
         self.discovered = (None, "discovery_miss")
@@ -577,6 +594,179 @@ class CtCacheTests(Base):
         self.assertIsNone(cc.read_ct_cache(wdir, dict(view, PATH="/elsewhere")))
         Path(self.ct).write_text("#!/bin/sh\n# changed\n", encoding="utf-8")
         self.assertIsNone(cc.read_ct_cache(wdir, view))
+
+
+class TargetFlagTests(Base):
+    """Task 9: Phase B threads `kind`/`cwd` into the match when the target
+    flags are known; an exit on a TRUE flag call drops ct.json targets and
+    forgets the memo (breaker once; the next hook re-probes); a positional-
+    fallback exit keeps both; cwd_gone charges nothing and drops nothing.
+    Verbose records and debug logs carry no project root."""
+
+    def setUp(self):
+        super().setUp()
+        self.wdir = os.path.join(self.data, "wisdom")
+        self.ct = os.path.join(self.data, "ct-bin")
+        Path(self.ct).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.discovered = (self.ct, None)  # a real binary: the cache sig exists
+        self.view = ct_env.merged_env(self.env)
+
+    def seed(self, value=True):
+        """The REAL memo backs the flags, so `forget_targets` is observable
+        (capture-before-clean: the reset is registered first)."""
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        with ct_wisdom_live._capability_lock:
+            ct_wisdom_live._targets[self.ct] = value
+
+        def flags_of(path):
+            with ct_wisdom_live._capability_lock:
+                return ct_wisdom_live._targets.get(path)
+
+        self._patch(ct_wisdom_live, "has_target_flags", flags_of)
+
+    def cache(self):
+        return cc.read_ct_cache(self.wdir, self.view)
+
+    def breaker_count(self):
+        return cc.PersistedBreaker(cc.breaker_path(self.data))._read()["count"]
+
+    def test_flag_capable_read_threads_path_kind_and_the_root_cwd(self):
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.assertEqual(self.calls[-1][4], "path")
+        self.assertEqual(self.calls[-1][5], os.path.realpath(PROJECT))
+
+    def test_flag_capable_run_threads_command_kind_without_a_cwd(self):
+        self.seed()
+        self.match = {"pnpm test": [fact("pt")]}
+        self.start()
+        c = call("Bash", {"command": "pnpm test"})
+        self.executed(c)
+        self.assertIn("ct-fact:pt", self.block(self.batch([c], run=False)))
+        self.assertEqual(self.calls[-1][4], "command")
+        self.assertIsNone(self.calls[-1][5])
+
+    def test_flag_capable_search_threads_pattern_kind_without_a_cwd(self):
+        self.seed()
+        self.match = {"todo": [fact("s1")]}
+        self.start()
+        c = call("Grep", {"pattern": "todo"})
+        self.executed(c)
+        self.assertIn("ct-fact:s1", self.block(self.batch([c], run=False)))
+        self.assertEqual(self.calls[-1][4], "pattern")
+        self.assertIsNone(self.calls[-1][5])
+
+    def test_flags_off_or_unprobed_stay_positional(self):
+        for flags in (False, None):
+            with self.subTest(flags=flags):
+                self.flags = flags
+                self.probe_fills_memo = False  # legacy memo: nothing about the flags
+                self.match = {"src/a.py": [fact("a1")]}
+                sid = "pos-%s" % flags
+                self.start(sid=sid)
+                self.assertIn("ct-fact:a1", self.block(self.batch([call()], sid=sid)))
+                self.assertIsNone(self.calls[-1][4])
+                self.assertIsNone(self.calls[-1][5])
+
+    def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
+        # Also covers a wrapper whose binary sig does not change: the stored
+        # answer is stale all the same.
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.assertIs(self.cache()["targets"], True)
+        self.ct_fail = "exit"
+        self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
+        self.ct_fail = None
+        self.assertEqual(self.breaker_count(), 1, "exit is charged once")
+        cached = self.cache()
+        self.assertIsNone(cached["targets"])
+        self.assertIs(cached["capable"], True, "only the targets answer is dropped")
+        with ct_wisdom_live._capability_lock:
+            self.assertNotIn(self.ct, ct_wisdom_live._targets)
+        probes_before = [c[0] for c in self.calls].count("probe")
+        self.assertIn("ct-fact:b1",
+                      self.block(self.batch([call(args={"file_path": "src/b.py"})])))
+        # The next batch must re-probe (the honest fake fills the memo the
+        # way the real probe does), persist the re-learned answer to ct.json,
+        # and thread kind/cwd again on the call after the probe.
+        counts = [c[0] for c in self.calls]
+        self.assertEqual(counts.count("probe"), probes_before + 1,
+                         "the next hook re-probes")
+        self.assertEqual(counts[-2:], ["probe", "match"])
+        self.assertIs(self.cache()["targets"], True, "the re-probe persists its answer")
+        self.assertEqual(self.calls[-1][4], "path")
+        self.assertEqual(self.calls[-1][5], os.path.realpath(PROJECT))
+
+    def test_exit_on_a_positional_fallback_keeps_targets_and_the_memo(self):
+        self.seed()
+        self._patch(ct_wisdom, "root_cwd_ok", lambda *args, **kw: False)
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.assertIs(self.cache()["targets"], True)
+        self.ct_fail = "exit"
+        self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
+        self.ct_fail = None
+        self.assertEqual(self.breaker_count(), 1, "exit still charges the breaker")
+        self.assertIs(self.cache()["targets"], True, "an exit says nothing about the flags")
+        with ct_wisdom_live._capability_lock:
+            self.assertIs(ct_wisdom_live._targets.get(self.ct), True)
+        self.assertIn("ct-fact:b1",
+                      self.block(self.batch([call(args={"file_path": "src/b.py"})])))
+        self.assertIs(self.calls[-1][4], "path", "still flag-capable")
+
+    def test_cwd_gone_records_a_skip_without_a_charge_or_a_drop(self):
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.ct_fail = "cwd_gone"
+        env = dict(self.env, CT_WISDOM_VERBOSE="1")
+        out = self.batch([call(args={"file_path": "src/b.py"})], env=env)
+        self.ct_fail = None
+        self.assertIn("cwd_gone", out["systemMessage"])
+        self.assertEqual(self.breaker_count(), 0, "cwd_gone is not a breaker charge")
+        self.assertIs(self.cache()["targets"], True, "cwd_gone drops no ct.json targets")
+        with ct_wisdom_live._capability_lock:
+            self.assertIs(ct_wisdom_live._targets.get(self.ct), True,
+                          "cwd_gone resets no memos")
+
+    def test_verbose_records_and_debug_logs_stay_free_of_the_root(self):
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        env = dict(self.env, CT_WISDOM_VERBOSE="1")
+        out = self.batch([call()], env=env)
+        self.assertIn("ct-fact:a1", self.block(out))
+        raw = Path(self.wdir, "ct-wisdom-verbose.jsonl").read_text(encoding="utf-8")
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(self.format(record))
+
+        capture = Capture()
+        capture.setFormatter(logging.Formatter())
+        cc_logger = logging.getLogger("ct_wisdom_cc")
+        old_level = cc_logger.level
+        cc_logger.setLevel(logging.DEBUG)
+        cc_logger.addHandler(capture)
+        self.addCleanup(lambda: (cc_logger.removeHandler(capture),
+                                 cc_logger.setLevel(old_level)))
+        self.assertIn("ct-fact:b1",
+                      self.block(self.batch([call(args={"file_path": "src/b.py"})],
+                                            env=env)))
+        cc_logger.removeHandler(capture)
+        escaped = json.dumps(PROJECT)[1:-1]
+        for leak in (PROJECT, escaped, os.path.basename(PROJECT)):
+            self.assertNotIn(leak, raw)
+            self.assertNotIn(leak, json.dumps(out))
+            for text in records:
+                self.assertNotIn(leak, text)
 
 
 class VerboseTests(Base):

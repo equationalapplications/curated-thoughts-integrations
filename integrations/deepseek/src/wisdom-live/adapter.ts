@@ -28,11 +28,13 @@ import {
   onToolResult as coreOnToolResult,
   onUserTurn as coreOnUserTurn,
   wisdomMatch as coreWisdomMatch,
+  hasTargetFlags,
   type HostAdapter,
   type Ledger,
   type MatchOutcome,
   type SessionRef,
   type SpawnFn,
+  type ActivityTarget,
   type VerboseTurn,
   type WisdomMatchResult,
 } from '@equational-applications/ct-wisdom-core';
@@ -198,6 +200,8 @@ export class DshWisdomAdapter implements HostAdapter {
   private capabilityAbsent = false;
   /** The ct path whose `wisdom match --help` probe passed (probe once per path). */
   private probedPath: string | null = null;
+  /** True when the probe's help advertised the target flags (`--path/--command/--pattern`). */
+  private targetFlags = false;
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
   declare readonly recordVerbose?: (turn: VerboseTurn) => void;
 
@@ -215,6 +219,7 @@ export class DshWisdomAdapter implements HostAdapter {
     this.turns.clear();
     this.capabilityAbsent = false;
     this.probedPath = null;
+    this.targetFlags = false;
   }
 
   /**
@@ -317,6 +322,7 @@ export class DshWisdomAdapter implements HostAdapter {
     max: number,
     exclude: string[],
     signal?: AbortSignal,
+    target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
     if (this.capabilityAbsent) return { outcome: 'timeout_or_exit' };
     const { path } = this.discover();
@@ -335,7 +341,12 @@ export class DshWisdomAdapter implements HostAdapter {
       if (probe.spawnError) return { outcome: 'spawn' };
       // A probe that passed is cached even if an abort lands right after it.
       const passed = probe.aborted !== true && !probe.timedOut && probe.code === 0;
-      if (passed) this.probedPath = path;
+      if (passed) {
+        this.probedPath = path;
+        // Whether the ct understands the `--<kind>=<query>` target form: read
+        // from the same help output, cached alongside the path.
+        this.targetFlags = hasTargetFlags(probe.stdout);
+      }
       // Aborted mid-probe (the activity budget ran out, or the plan was
       // cancelled): decide nothing about the capability.
       if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted' };
@@ -350,7 +361,15 @@ export class DshWisdomAdapter implements HostAdapter {
         return { outcome: 'timeout_or_exit' };
       }
     }
-    const res = await coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal);
+    const opts =
+      target && this.targetFlags
+        ? {
+            kind: target.kind,
+            ...(target.root ? { cwd: target.root } : {}),
+            env: this.env,
+          }
+        : undefined;
+    const res = await coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal, opts);
     // A failed match re-probes on the next call: a ct that lost `wisdom
     // match` in place (a downgrade at the same path) then latches quietly
     // instead of charging the breaker on every query. This failure itself
@@ -359,7 +378,10 @@ export class DshWisdomAdapter implements HostAdapter {
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
     // re-probe would spend the next query's budget.
-    if (res.outcome === 'timeout_or_exit' && !signal?.aborted) this.probedPath = null;
+    if (res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+      this.probedPath = null;
+      this.targetFlags = false;
+    }
     return res;
   }
 
@@ -411,6 +433,7 @@ export class DshWisdomAdapter implements HostAdapter {
   resetDiscoveryAndProbeCaches(): void {
     this.capabilityAbsent = false;
     this.probedPath = null;
+    this.targetFlags = false;
     try {
       this.invalidateDiscovery();
     } catch {

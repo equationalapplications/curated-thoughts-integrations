@@ -34,7 +34,11 @@ let tmp: string;
 let work: string;
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), 'ct-oc-act-')));
+  // Canonicalize like the producer does (core's realpathWindows walks existing
+  // prefixes with `realpathSync.native`, which on Windows expands 8.3 short
+  // names — `RUNNER~1` → `runneradmin` — while plain realpathSync keeps them),
+  // so both sides of the root equality spell the tmpdir the same way.
+  tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'ct-oc-act-')));
   work = join(tmp, 'proj');
   mkdirSync(join(work, '.git'), { recursive: true });
 });
@@ -80,6 +84,8 @@ interface SimOptions {
   sessionThrows?: boolean;
   /** Exit code of `ct wisdom match --help` (non-zero latches the capability off). */
   helpExit?: number;
+  /** Stdout of `ct wisdom match --help` (default: no target flags advertised). */
+  helpText?: string;
   /** CT answer for user-turn queries (`--max 2`). */
   userAnswer?: (query: string) => Entry[];
   sessions?: Record<string, { parentID?: string; directory?: string } | null>;
@@ -94,13 +100,15 @@ function makeSim(opts: SimOptions = {}) {
   const rows: Record<string, Row[]> = {};
   const sessions = opts.sessions ?? { P: { directory: work } };
   const argvs: string[][] = [];
+  const spawnCwds: Array<string | undefined> = [];
   const killed: string[] = [];
   let historyFetches = 0;
   let sessionFetches = 0;
   let seq = 0;
   const spawnFn: SpawnFn = async (spec) => {
-    if (spec.args.includes('--help')) return { ...done(''), code: opts.helpExit ?? 0 };
+    if (spec.args.includes('--help')) return { ...done(opts.helpText ?? ''), code: opts.helpExit ?? 0 };
     argvs.push(spec.args);
+    spawnCwds.push(spec.cwd);
     const query = spec.args[spec.args.length - 1] ?? '';
     const max = Number(spec.args[spec.args.indexOf('--max') + 1]);
     if (max === 1) {
@@ -205,6 +213,7 @@ function makeSim(opts: SimOptions = {}) {
   const lastMessageID = (session: string) => rows[session]!.at(-1)!.info.id;
   return {
     hooks, rows, argvs, activityCalls, queries, userTurn, step, undo, lastMessageID, killed,
+    cwdOf: (i: number) => spawnCwds[i],
     historyFetches: () => historyFetches,
     sessionFetches: () => sessionFetches,
     adapter: built.adapter,
@@ -680,6 +689,44 @@ describe('a ct that hangs past the budget (never settles, ignores the kill)', ()
   });
 });
 
+// r1 minor 6: the downgrade rule pinned through the REAL activity path — the
+// breaker charge lands in core `runActivityMatch`, which adapter-level tests
+// never run. A flag-capable ct that downgrades after its first (failing) flag
+// call: three sequential activity calls charge at most the one flag-form
+// failure, and the positional successes reset the count.
+describe('downgrade through the real activity path: the breaker never stacks three failures', () => {
+  it('a flag failure charges once; the positional successes reset the breaker', async () => {
+    const HELP_FLAGS = ['usage: ct wisdom match [options]', '  --path=PATH   path lookups', '  --command=CMD', '  --pattern=PAT'].join('\n');
+    const HELP_PLAIN = 'usage: ct wisdom match [options]\n  --json  emit JSON';
+    const o: SimOptions = {
+      helpText: HELP_FLAGS,
+      // A FLAG-form call times out (a downgrade trigger); positional wins.
+      answer: (query) => (/^--(path|command|pattern)=/.test(query) ? 'timeout' : [fact('dg')]),
+    };
+    const sim = makeSim(o);
+    const breaker = sim.breakerOf('P');
+    await sim.step('P', [{ tool: 'read', args: { filePath: join(work, 'src/a.ts') } }]);
+    // The first call ran flag-form (the help advertised the flags).
+    const first = sim.activityCalls()[0]!;
+    expect(first[first.length - 1]!.startsWith('--path=')).toBe(true);
+    // The ct downgrades in place: the help no longer advertises the flags.
+    o.helpText = HELP_PLAIN;
+    await sim.step('P', [{ tool: 'bash', args: { command: 'git status' } }]);
+    await sim.step('P', [{ tool: 'bash', args: { command: 'git log' } }]);
+    // Three calls: one flag-form (the stale capability), two positional after
+    // the downgrade re-probe.
+    expect(sim.activityCalls()).toHaveLength(3);
+    expect(sim.activityCalls()[0]![sim.activityCalls()[0]!.length - 1]!.startsWith('--path=')).toBe(true);
+    for (const a of sim.activityCalls().slice(1)) expect(a[a.length - 1]!.startsWith('--')).toBe(false);
+    // Three sequential calls never stacked three failures: not open, and the
+    // count is 0 (two more failures still cannot open it).
+    expect(breaker.isOpen()).toBe(false);
+    breaker.recordFailure();
+    breaker.recordFailure();
+    expect(breaker.isOpen()).toBe(false);
+  });
+});
+
 describe('cross-host breaker rule (core recordActivityBudgetMiss, openclaw 0.3.1)', () => {
   const FAILS = 3; // BREAKER_FAILS
   const commands = ['git status', 'git log', 'git diff', 'npm test', 'npm run'];
@@ -702,5 +749,41 @@ describe('cross-host breaker rule (core recordActivityBudgetMiss, openclaw 0.3.1
       await tick();
     }
     expect(sim.queries()).toEqual(commands.slice(0, FAILS));
+  });
+});
+
+describe('activity target flags through the activityHost wrapper', () => {
+  const HELP_WITH_FLAGS = [
+    'Usage: ct wisdom match [options]',
+    '  --path=PATH      match facts relevant to a file path',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+
+  it('a read activity reaches CT in flag form: `--path=<target>`, one element, cwd = the real session root', async () => {
+    const sim = makeSim({ helpText: HELP_WITH_FLAGS, answer: () => [fact('f')] });
+    await sim.step('P', [{ tool: 'read', args: { filePath: 'src/index.ts' } }]);
+    const [a] = sim.activityCalls();
+    expect(a!.at(-1)).toBe('--path=src/index.ts');
+    expect(a!).not.toContain('--');
+    // The child runs in the session root (the symlink-resolved real path;
+    // beforeEach realises `tmp`), the query relative to it.
+    expect(sim.cwdOf(sim.argvs.indexOf(a!))).toBe(work);
+  });
+
+  it('with no flags in the help, the same read activity stays `-- <bare target>` (today\'s argv, cwd = home)', async () => {
+    const sim = makeSim({ answer: () => [fact('f')] });
+    await sim.step('P', [{ tool: 'read', args: { filePath: 'src/index.ts' } }]);
+    const [a] = sim.activityCalls();
+    expect(a!.slice(a!.indexOf('--'))).toEqual(['--', 'src/index.ts']);
+    expect(sim.cwdOf(sim.argvs.indexOf(a!))).toBeUndefined();
+  });
+
+  it('a user turn never uses a target even when the help advertises the flags', async () => {
+    const sim = makeSim({ helpText: HELP_WITH_FLAGS, userAnswer: () => [fact('uf')] });
+    await sim.userTurn('P', 'plain question');
+    const turn = sim.argvs.find((a) => a[a.indexOf('--max') + 1] === '2')!;
+    expect(turn.slice(turn.indexOf('--'))).toEqual(['--', 'plain question']);
+    expect(sim.cwdOf(sim.argvs.indexOf(turn))).toBeUndefined();
   });
 });

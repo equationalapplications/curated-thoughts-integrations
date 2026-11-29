@@ -32,9 +32,15 @@ export function spawnOutcomeOf(raw: {
   overflow: boolean;
   timedOut: boolean;
   aborted: boolean;
+  launchError?: boolean;
 }): SpawnOutcome {
+  // Copy the raw launch flag BEFORE folding overflow into spawnError: an
+  // overflow kill happens after the child started, so it is a spawn error
+  // but never a launch error.
+  const launchError = raw.launchError === true;
   const spawnError = raw.spawnError || raw.overflow;
   const out: SpawnOutcome = { code: raw.code, stdout: raw.stdout, stderr: raw.stderr, spawnError, timedOut: raw.timedOut };
+  if (launchError) out.launchError = true;
   if (raw.aborted && !spawnError) out.aborted = true;
   return out;
 }
@@ -117,7 +123,7 @@ export function nodeSpawnFn(
       try {
         child = spawn(spec.command, spec.args, {
           killSignal: 'SIGKILL' as NodeJS.Signals,
-          cwd: env.HOME || env.USERPROFILE || '.',
+          cwd: typeof spec.cwd === 'string' && spec.cwd !== '' ? spec.cwd : (env.HOME || env.USERPROFILE || '.'),
           env,
           stdio: ['ignore', 'pipe', 'pipe'],
           shell: false,
@@ -130,7 +136,7 @@ export function nodeSpawnFn(
           detached: process.platform !== 'win32',
         });
       } catch {
-        resolve({ code: null, stdout: '', stderr: '', spawnError: true, timedOut: false });
+        resolve({ code: null, stdout: '', stderr: '', spawnError: true, timedOut: false, launchError: true });
         return;
       }
       // Bounded accumulation stands in for maxBuffer (async spawn has none):
@@ -265,7 +271,7 @@ export function nodeSpawnFn(
         timedOut = true;
         killTree();
       }, spec.timeoutMs);
-      const finish = (code: number | null, spawnError: boolean) => {
+      const finish = (code: number | null, spawnError: boolean, launchError = false) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -281,13 +287,14 @@ export function nodeSpawnFn(
           overflow,
           timedOut,
           aborted,
+          launchError,
         }));
       };
       // 'error' is a failed start only when the child never got a pid. Node
       // also emits it on a started child (e.g. a kill that fails); then
       // exit/close/the grace settle as usual.
       child.on('error', () => {
-        if (typeof child.pid !== 'number') finish(null, true);
+        if (typeof child.pid !== 'number') finish(null, true, true);
       });
       // One settle rule after exit, whatever the reason: the outcome is
       // fixed now (a later timer or abort cannot change it), and 'close'

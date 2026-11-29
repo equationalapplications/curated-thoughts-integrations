@@ -18,3 +18,4 @@ export * from './lru.js';
 export * from './budget.js';
 export * from './spawn.js';
 export * from './brief.js';
+export { BRAIN_PATH_VARS, rootCwdOk } from './root_cwd.js';

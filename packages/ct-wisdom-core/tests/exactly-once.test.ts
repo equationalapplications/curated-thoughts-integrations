@@ -16,6 +16,7 @@ import { historyIds, marker } from '../src/ledger.js';
 import { MAX_PER_TURN } from '../src/constants.js';
 import { renderBlock } from '../src/render.js';
 import type {
+  ActivityTarget,
   HostAdapter,
   Ledger,
   MatchOutcome,
@@ -123,6 +124,12 @@ class SimHost implements HostAdapter {
     _query: string,
     max: number,
     exclude: string[],
+    // HostAdapter order is (query, max, exclude, signal?, target?): the
+    // AbortSignal rides 4th, the activity target 5th. Activity delivery passes
+    // a target (`--path`/`--command`/`--pattern`); the sim ignores both —
+    // this suite pins the argv/cwd behavior, not the flags.
+    _signal?: AbortSignal,
+    _target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
     const rand = rng(this.seed + this.deliveries * 7919);
     // Half the time the fake CT ignores the exclude bound (transient ledger/

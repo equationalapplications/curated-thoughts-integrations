@@ -872,11 +872,13 @@ const texts = (m) => (m?.content ?? []).filter((b) => b.type === 'text').map((b)
 const actMsgs = (log) => userMsgs(log).filter((m) => m?.source?.kind === KIND);
 const calls = (log) => log.filter((e) => e.type === 'assistant/message')
   .flatMap((e) => (e.data?.message?.content ?? []).filter((b) => b.type === 'tool-call'));
-// activity argv (--max 1) and their queries (the last argv word, after `--`)
+// activity argv (--max 1) and their queries: the value after `--path=` /
+// `--command=` / `--pattern=` when the ct is flag-capable, else after `--`.
 // TABS lines keep the argv boundaries (one tab-separated element each).
 const argvs = tap.filter((l) => l.startsWith('TABS\t')).map((l) => l.split('\t').slice(1))
   .filter((a) => a[a.indexOf('--max') + 1] === '1');
-const queries = argvs.map((a) => a[a.indexOf('--') + 1] ?? '');
+const flagQuery = (a) => { const m = /^(--path|--command|--pattern)=(.*)$/s.exec(a[a.length - 1] ?? ''); return m ? m[2] : null; };
+const queries = argvs.map((a) => flagQuery(a) ?? a[a.indexOf('--') + 1] ?? '');
 const steps = calls(log1).map((c) => [c.name, (() => { try { return JSON.parse(c.arguments || '{}'); } catch { return {}; } })()]);
 console.log('      tool steps:', JSON.stringify(steps.map(([n, a]) => [n, a.command ?? a.file_path ?? a.query ?? ''])));
 console.log('      activity queries CT received:', JSON.stringify(queries));
@@ -914,9 +916,13 @@ check('4 every activity query comes from a non-CT tool call', queries.every((q) 
 check('4 no verbose activity record names a CT tool', !verbose.some((v) => v.channel === 'activity' && /curated/.test(v.activity ?? '')));
 // 5
 check('5 every activity query is a bare target (no verb)', queries.length > 0 && !queries.some((q) => /^(read|write|edit|run|search) /.test(q)));
-check('5 the query is the single argv element right after `--`, and nothing follows it',
-  argvs.length > 0 && argvs.every((a) => a.indexOf('--') > 0 && a.indexOf('--') === a.length - 2 && a[a.length - 1] !== ''),
-  JSON.stringify(argvs.map((a) => a.slice(a.indexOf('--')))));
+check('5 the query rides one argv element: the value after `--` (positional), or after `--path=`/`--command=`/`--pattern=` (flag form), never split, nothing after it',
+  argvs.length > 0 && argvs.every((a) => {
+    const fi = a.indexOf('--');
+    if (fi > 0 && fi === a.length - 2 && a[a.length - 1] !== '') return true; // positional form
+    return flagQuery(a) !== null && !a.includes('--'); // flag form: no `--` at all
+  }),
+  JSON.stringify(argvs.map((a) => flagQuery(a) !== null ? [a[a.length - 1]] : a.slice(a.indexOf('--')))));
 // verbose
 const acts = verbose.filter((v) => v.channel === 'activity' && v.event === 'delivery');
 check('verbose: JSONL activity delivery with query, activity label and fact id',

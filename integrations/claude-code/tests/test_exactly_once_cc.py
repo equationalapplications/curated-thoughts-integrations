@@ -78,6 +78,7 @@ class TestExactlyOnceClaudeCode(unittest.TestCase):
         self.rng = random.Random(20261016)
         self.boot = []
         self.match_calls_while_off = 0
+        self.kinds = Counter()     # kind -> matches (Task 9: flag threading)
         self.off = False
         for mod, name, value in [
             (ct_wisdom, "discover_ct", lambda env=None: ("/fake/ct", None)),
@@ -92,7 +93,8 @@ class TestExactlyOnceClaudeCode(unittest.TestCase):
             setattr(mod, name, value)
             self.addCleanup(setattr, mod, name, orig)
 
-    def fake_match(self, path, text, max_n, exclude):
+    def fake_match(self, path, text, max_n, exclude, kind=None, cwd=None):
+        self.kinds[kind] += 1
         if self.off:
             self.match_calls_while_off += 1
         rng = self.rng
@@ -266,11 +268,35 @@ class TestExactlyOnceWithActivity(TestExactlyOnceClaudeCode):
                     owner[fid] = name
 
     def test_no_fact_twice_with_activity(self):
+        self.run_sessions(self.rng, seed_targets=False)
+        self.assertGreater(self.kinds[None], 0, "the positional form was exercised")
+        self.assertEqual(sum(n for k, n in self.kinds.items() if k is not None), 0,
+                         "no session ran flag-capable here")
+
+    def test_no_fact_twice_with_a_target_capable_share(self):
+        """A randomized share of sessions run target-capable (`_targets`
+        seeded per session): flag calls thread `kind`/`cwd`, and exactly-once
+        still holds across every delivery channel."""
+        self.run_sessions(random.Random(20261128), seed_targets=True)
+        self.assertGreater(sum(n for k, n in self.kinds.items() if k is not None), 0,
+                           "the target-capable share actually exercised the flags")
+        self.assertGreater(self.kinds[None], 0, "the positional share was exercised too")
+
+    def run_sessions(self, rng, seed_targets=False):
+        """The randomized multi-session property body: sessions, subagents,
+        compaction, /clear branches, --resume; exactly-once asserted after
+        every step. With `seed_targets`, a coin flips the target-flag memo
+        per session."""
         ct_wisdom_activity.reset_caches()
-        rng = self.rng
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
         seen = Counter()
         for s in range(SESSIONS):
             sid = "act-%d" % s
+            with ct_wisdom_live._capability_lock:
+                if seed_targets and rng.random() < 0.5:
+                    ct_wisdom_live._targets["/fake/ct"] = True
+                else:
+                    ct_wisdom_live._targets.pop("/fake/ct", None)
             self.off = False
             self.boot = rng.sample(UNIVERSE, rng.randint(0, 3))
             main, subs = [], {}

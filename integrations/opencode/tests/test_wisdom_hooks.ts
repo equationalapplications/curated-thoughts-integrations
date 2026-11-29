@@ -6,6 +6,7 @@
  * POSIX-only: the stub is a shebang script.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -132,7 +133,7 @@ describe.skipIf(!posix)('chat.message — session brief bootstrap', () => {
   });
 
   it('first-turn bootstrap uses Session.directory as cwd', async () => {
-    const work = realpathSync(mkdtempSync(join(tmp, 'work-')));
+    const work = realpathSync.native(mkdtempSync(join(tmp, 'work-')));
     const h = await makeHost(briefEnv());
     h.sessions['s1'] = { directory: work };
     const parts = await h.turn('s1', 'what is the tire pressure?');
@@ -445,5 +446,92 @@ describe.skipIf(!posix)('verbose mode (spec 2026-10-16-wisdom-verbose-mode-desig
     const first = await h.turn('ses_v', 'how do I deploy?');
     const second = await h.turn('ses_v', 'and again?');
     expect([strip(first), strip(second)]).toEqual(off);
+  });
+});
+
+describe('CT_STUB_MATCH_TARGETS stub knob', () => {
+  const stubPath = join(HERE, 'fixtures', 'ct-stub.mjs');
+  const runStub = (args: string[], env: Record<string, string>) =>
+    spawnSync(process.execPath, [stubPath, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, CT_STUB_LOG: '', ...env },
+    });
+
+  it('`match --help` prints the three flags in clap form (with `--path-prefix` absent)', () => {
+    const r = runStub(['wisdom', 'match', '--help'], { CT_STUB_MATCH_TARGETS: '1' });
+    expect(r.status).toBe(0);
+    for (const flag of ['--path', '--command', '--pattern']) expect(r.stdout).toContain(flag);
+    expect(r.stdout).not.toContain('--path-prefix');
+  });
+
+  it('without the knob, `match --help` is today\'s output', () => {
+    const r = runStub(['wisdom', 'match', '--help'], {});
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('-- QUERY');
+    expect(r.stdout).not.toContain('--path');
+  });
+
+  it('the match query is the flag value when a flag target is present, else the value after `--`', () => {
+    const env = { CT_STUB_MATCH: JSON.stringify([fact('f1')]), CT_STUB_MATCH_TARGETS: '1' };
+    const flag = runStub(['wisdom', 'match', '--json', '--max', '2', '--path=src/index.ts'], env);
+    expect(JSON.parse(flag.stdout).query).toBe('src/index.ts');
+    expect(JSON.parse(flag.stdout).entries.map((e: { id: string }) => e.id)).toEqual(['f1']);
+    const positional = runStub(['wisdom', 'match', '--json', '--max', '2', '--', 'plain q'], env);
+    expect(JSON.parse(positional.stdout).query).toBe('plain q');
+  });
+
+  // r1 minor 2: the flag-capable help branch must honor CT_STUB_MATCH_HELP_EXIT
+  it('with the knob, `match --help` still exits with CT_STUB_MATCH_HELP_EXIT', () => {
+    const r = runStub(['wisdom', 'match', '--help'], { CT_STUB_MATCH_TARGETS: '1', CT_STUB_MATCH_HELP_EXIT: '7' });
+    expect(r.status).toBe(7);
+    expect(r.stdout).toContain('--path');
+  });
+});
+
+// r1 minor 1: the stub knob exercised END-TO-END through the real hooks — the
+// adapter probes the flag-capable help, sends the flag form, and runs in the
+// real session root.
+describe.skipIf(!posix)('CT_STUB_MATCH_TARGETS=1 through the hooks (real stub)', () => {
+  it('a read activity sends `--path=<q>` last and runs in the real session root', async () => {
+    // Outside HOME and outside any username-bearing path (the privacy rules
+    // drop activities whose target names a user): prefer /tmp for that
+    // neutrality, falling back to tmpdir() only when /tmp is not writable.
+    const workRoot = existsSync('/tmp') ? '/tmp' : tmpdir();
+    const work = realpathSync.native(mkdtempSync(join(workRoot, 'ct-oc-hooks-work-')));
+    mkdirSync(join(work, '.git'), { recursive: true }); // a project root marker
+    try {
+      const h = await makeHost({
+        CT_STUB_MATCH_TARGETS: '1',
+        CT_STUB_MATCH: JSON.stringify([fact('fp')]),
+        CT_STUB_IGNORE_EXCLUDE: '1',
+      });
+      h.sessions['s1'] = { directory: work };
+      await h.turn('s1', 'hello there');
+      const filePath = join(work, 'src/a.ts');
+      const out = { title: '', output: 'file body', metadata: {} };
+      await (h.hooks['tool.execute.before'] as NonNullable<Hooks['tool.execute.before']>)(
+        { tool: 'read', sessionID: 's1', callID: 'c1' } as Parameters<NonNullable<Hooks['tool.execute.before']>>[0],
+        { args: { filePath } } as Parameters<NonNullable<Hooks['tool.execute.before']>>[1],
+      );
+      // Persist the step (the host does): the deliver-side step lookup reads
+      // the tool part from the session history.
+      const messageID = 'msg_step1';
+      const toolPart = { id: 'prt_step1', type: 'tool', callID: 'c1', messageID, tool: 'read', state: { status: 'running', input: { filePath } } };
+      h.rows['s1']!.push({ info: { role: 'assistant', id: messageID }, parts: [toolPart as Record<string, unknown>] });
+      await (h.hooks['tool.execute.after'] as NonNullable<Hooks['tool.execute.after']>)(
+        { tool: 'read', sessionID: 's1', callID: 'c1', args: { filePath } } as Parameters<NonNullable<Hooks['tool.execute.after']>>[0],
+        out as unknown as Parameters<NonNullable<Hooks['tool.execute.after']>>[1],
+      );
+      toolPart.state = { status: 'completed', input: { filePath }, output: 'file body', title: '', metadata: {} };
+      const matches = h
+        .stubCwds()
+        .filter((c) => c.argv[0] === 'wisdom' && c.argv[1] === 'match' && !c.argv.includes('--help') && c.argv[c.argv.indexOf('--max') + 1] === '1');
+      expect(matches.length).toBeGreaterThan(0);
+      const m = matches.at(-1)!;
+      expect(m.argv[m.argv.length - 1]).toBe('--path=src/a.ts');
+      expect(m.cwd).toBe(work);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 });

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-11-29
+
+- Changed: the adapter sends CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` only when the workspace has a project marker, command and search targets run from home; an older `ct` gets the positional form, and a timeout-or-exit failure (not after a cancel) of a target-flag call clears the target answer so a downgrade re-probes.
+- Changed: the adapter now receives the host's env getter per call, so the `--path=` cwd safety check sees exactly the environment the spawned `ct` gets.
+
 ## 0.3.8 — 2026-11-28
 
 - Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain. OpenClaw's brief is company-only (no project folder at session start).

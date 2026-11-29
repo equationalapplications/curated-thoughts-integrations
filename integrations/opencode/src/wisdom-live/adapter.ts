@@ -40,7 +40,9 @@ import {
   onUserTurn as coreOnUserTurn,
   scanIds,
   wisdomMatch as coreWisdomMatch,
+  hasTargetFlags,
   validId,
+  type ActivityTarget,
   type HostAdapter,
   type Ledger,
   type MatchOutcome,
@@ -348,11 +350,15 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
    */
   private readonly unpersisted = new Map<string, Map<string, Pending>>();
   private readonly now: () => number;
+  /** The resolved brain env: the root safety check and the flag-form `opts`. */
+  private readonly env: NodeJS.ProcessEnv;
   /** Whether the last rebuild saw any persisted user row (LD4 first-turn rule). */
   private readonly userHistory = new Map<string, boolean>();
   private capabilityAbsent = false;
   /** ct path whose `wisdom match --help` already exited 0 in this process. */
   private probedPath: string | null = null;
+  /** True when the probe's help advertised the target flags (`--path/--command/--pattern`). */
+  private targetFlags = false;
 
   /** v1 bootstrap memo, per session (LD4). */
   bootstrapMemo: Record<string, MemoRecord> = {};
@@ -367,6 +373,7 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     this.fetchSession = deps.fetchSession ?? (async () => null);
     this.invalidateDiscovery = deps.invalidateDiscovery ?? invalidateAcceptedPath;
     this.now = deps.now ?? (() => Date.now());
+    this.env = deps.env;
   }
 
   /** TEST-ONLY: drop all process state. */
@@ -381,6 +388,7 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     this.bootstrapMemo = {};
     this.capabilityAbsent = false;
     this.probedPath = null;
+    this.targetFlags = false;
   }
 
   // ── session kind (LD7) ────────────────────────────────────────────────
@@ -645,6 +653,7 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     max: number,
     exclude: string[],
     signal?: AbortSignal,
+    target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
     if (this.capabilityAbsent) return { outcome: 'timeout_or_exit' };
     const { path } = this.discover();
@@ -661,14 +670,43 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
         return { outcome: 'timeout_or_exit' };
       }
       this.probedPath = path;
+      // Whether the ct understands the `--<kind>=<query>` target form: read
+      // from the same help output, cached alongside the path.
+      this.targetFlags = hasTargetFlags(probe.stdout);
     }
-    return coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal);
+    const opts =
+      target && this.targetFlags
+        ? {
+            kind: target.kind,
+            ...(target.root ? { cwd: target.root } : {}),
+            env: this.env,
+          }
+        : undefined;
+    const res = await coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal, opts);
+    // A FLAG-form failure re-probes on the next call: a ct downgraded in
+    // place must not keep sending the flag form it now rejects, so the
+    // stale flag capability is dropped with the probe. OpenCode scope: only
+    // a flag-form call clears the caches — a positional-only ct downgraded
+    // in place keeps failing and still charges the breaker on every query
+    // (the plan allows this difference from DeepSeek's any-failure reset).
+    // A transient `timedOut` also clears them, so the next query spends a
+    // `--help` spawn first: intentional per the spec (a stale capability is
+    // not worth caching across an unexplained timeout) — do not "fix".
+    // Not after a core cancel: a child that exited non-zero inside the close
+    // grace as the cancel fired says nothing about the capability, and the
+    // re-probe would spend the next query's budget.
+    if (opts !== undefined && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+      this.probedPath = null;
+      this.targetFlags = false;
+    }
+    return res;
   }
 
   /** n3: retry next turn — re-walk discovery and re-probe the capability. */
   resetDiscoveryAndProbeCaches(): void {
     this.capabilityAbsent = false;
     this.probedPath = null;
+    this.targetFlags = false;
     this.invalidateDiscovery();
   }
 

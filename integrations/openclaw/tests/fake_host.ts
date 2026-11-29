@@ -33,6 +33,12 @@ export class FakeCt {
   ignoreExclude = false;
   /** Override a match response (e.g. a timeout). */
   matchOutcome: (() => SpawnOutcome | Promise<SpawnOutcome>) | null = null;
+  /**
+   * Stdout for the `wisdom match --help` capability probe when capable.
+   * A help text advertising the three target flags (`--path/--command/--pattern`)
+   * makes the adapter send flag-form activity targets (spec §6.1/§6.2).
+   */
+  matchHelp: string | null = null;
   capable = true;
 
   spawnFn: SpawnFn = async (spec) => {
@@ -45,11 +51,14 @@ export class FakeCt {
       return ok(JSON.stringify({ schema: 1, scope: 'org', scope_reason: null, budget: {}, statements: this.briefStatements, index: { text: this.briefIndex, areas: [], counts: {} }, omitted: {} }));
     }
     if (a[0] === 'recall') return ok(JSON.stringify({ wiki: this.bootstrap }));
-    if (a[0] === 'wisdom' && a.includes('--help')) return this.capable ? ok('usage') : ok('', 2);
+    if (a[0] === 'wisdom' && a.includes('--help')) return this.capable ? ok(this.matchHelp ?? 'usage') : ok('', 2);
     if (a[0] === 'wisdom') {
       if (this.matchOutcome) return this.matchOutcome();
       const max = Number(a[a.indexOf('--max') + 1]);
-      const query = a[a.indexOf('--') + 1] ?? '';
+      // The query is a `--<kind>=` flag target's value when one is present,
+      // else the argv element after `--` (CT 3.3.0 positional form).
+      const flagTarget = a.find((x) => /^--(path|command|pattern)=/.test(x));
+      const query = flagTarget !== undefined ? flagTarget.slice(flagTarget.indexOf('=') + 1) : (a[a.indexOf('--') + 1] ?? '');
       const exclude = new Set(a.filter((x) => x.startsWith('--exclude=')).map((x) => x.slice('--exclude='.length)));
       const pool = this.poolFor ? this.poolFor(query, max) : this.pool();
       const entries = pool.filter((f) => this.ignoreExclude || !exclude.has(f.id)).slice(0, max);
@@ -64,7 +73,12 @@ export class FakeCt {
 
   /** Activity queries (`--max 1`), as the bare query strings CT received. */
   activityQueries(): string[] {
-    return this.matchCalls().filter((c) => c.args[c.args.indexOf('--max') + 1] === '1').map((c) => c.args[c.args.indexOf('--') + 1]);
+    return this.matchCalls()
+      .filter((c) => c.args[c.args.indexOf('--max') + 1] === '1')
+      .map((c) => {
+        const flagTarget = c.args.find((x) => /^--(path|command|pattern)=/.test(x));
+        return flagTarget !== undefined ? flagTarget.slice(flagTarget.indexOf('=') + 1) : c.args[c.args.indexOf('--') + 1];
+      });
   }
 }
 

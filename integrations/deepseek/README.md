@@ -134,8 +134,15 @@ relevant fact per model step, keyed to what it is doing
 - **Where.** Every agent, subagents included (each has its own record), and
   scheduled or background runs.
 - **Limit.** A rule about a concept that a path only implies (for example a
-  migration rule from a migration file's path) needs CT's activity mode
-  ([curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)).
+  migration rule from a migration file's path) is reached by CT's activity
+  mode when the probed `ct` advertises the target flags (`--path=`,
+  `--command=`, `--pattern=`; resolving
+  [curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
+  a path target is scoped with `--path=` in the project root, command and
+  search targets run `--command=`/`--pattern=` from home, an older `ct`
+  gets the positional form, and a downgrade at the same path re-probes on
+  the next call. Concept-level reach still needs a calibrated activity
+  floor for the brain's embedding profile.
 
 ### Verbose mode
 

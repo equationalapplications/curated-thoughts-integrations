@@ -6,6 +6,11 @@ format below is load-bearing: `## <version> — <date>`.
 
 ## Unreleased
 
+## 0.8.0 — 2026-11-29
+
+- Changed: autonomous-work activity calls now use CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` and run in the project root, command and search targets run from home, on a `ct` whose probe advertises the flags.
+- Added: a target-flag answer is memoized next to the capability answer; an exit-class failure of a target-flag call after a CT downgrade forgets it so the next call re-probes and falls back to the positional form.
+
 ## 0.7.3 — 2026-11-28
 
 - Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain.

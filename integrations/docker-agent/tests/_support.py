@@ -58,7 +58,8 @@ class FakeCT:
 
     def __init__(self, recall=(), match=None, corrections=None, fail=None,
                  discover=True, capable=True, honor_exclude=True, brief=None,
-                 brief_capable=None, brief_fail=None):
+                 brief_capable=None, brief_fail=None, flags=None,
+                 probe_sets_flags=None):
         self.recall = list(recall)
         self.match = match if match is not None else {}
         self.corrections = corrections or {}
@@ -67,6 +68,14 @@ class FakeCT:
         self.capable = capable
         self.honor_exclude = honor_exclude
         self.calls = []           # (kind, query, max_n, exclude)
+        self.kinds = []           # (kind, cwd) of each match (Task 10)
+        self.forgotten = []       # paths passed to forget_targets
+        # The in-process target-flag memo answer (None: unknown → probe).
+        self.flags = flags
+        # Honest-probe pattern (Tasks 8/9): when not None, the capability
+        # probe LEARNS this answer into the target-flag memo, like the real
+        # `has_match_capability` fills `_targets`.
+        self.probe_sets_flags = probe_sets_flags
         # `brief` is a ct_wisdom.Brief (or None); the brief is capable when
         # one is scripted unless brief_capable says otherwise.
         self.brief = brief
@@ -87,16 +96,28 @@ class FakeCT:
         self.calls.append(("discover", None, None, None))
         return (self.PATH, None) if self.discover else (None, None)
 
+    def has_target_flags(self, path):
+        self.calls.append(("target_flags", None, None, None))
+        return self.flags
+
+    def forget_targets(self, path):
+        self.forgotten.append(path)
+        if path == self.PATH:
+            self.flags = None
+
     def has_match_capability(self, path):
         self.calls.append(("probe", None, None, None))
+        if self.probe_sets_flags is not None:
+            self.flags = self.probe_sets_flags  # the honest probe learns the flags
         return self.capable
 
     def recall_wiki(self, path, query):
         self.calls.append(("recall", query, None, None))
         return [(f["title"], f["text"], f["id"]) for f in self.recall], None
 
-    def match_wisdom(self, path, text, max_n, exclude):
+    def match_wisdom(self, path, text, max_n, exclude, kind=None, cwd=None):
         self.calls.append(("match", text, max_n, list(exclude)))
+        self.kinds.append((kind, cwd))
         if self.fail:
             return None, self.fail
         facts = self.match(text) if callable(self.match) else self.match.get(text, [])
@@ -114,19 +135,23 @@ class FakeCT:
 def patched(fake):
     saved = (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
              ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
-             ct_wisdom.has_brief_capability, ct_wisdom.run_brief)
+             ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
+             ct_wisdom_live.has_target_flags, ct_wisdom_live.forget_targets)
     ct_wisdom.has_brief_capability = fake.has_brief_capability
     ct_wisdom.run_brief = fake.run_brief
     ct_wisdom.discover_ct = fake.discover_ct
     ct_wisdom_live.has_match_capability = fake.has_match_capability
     ct_wisdom.recall_wiki = fake.recall_wiki
     ct_wisdom_live.match_wisdom = fake.match_wisdom
+    ct_wisdom_live.has_target_flags = fake.has_target_flags
+    ct_wisdom_live.forget_targets = fake.forget_targets
     try:
         yield fake
     finally:
         (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
          ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
-         ct_wisdom.has_brief_capability, ct_wisdom.run_brief) = saved
+         ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
+         ct_wisdom_live.has_target_flags, ct_wisdom_live.forget_targets) = saved
 
 
 class Env:

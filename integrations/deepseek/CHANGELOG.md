@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.0 — 2026-11-29
+
+- Changed: the TypeScript core and adapter send CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` in the project root, command and search targets run from home, on a `ct` whose probe advertises the flags; an older `ct` gets the positional form, and a timeout-or-exit failure (not after a cancel) clears the target answer so a downgrade re-probes.
+
 ## 0.6.12 — 2026-11-28
 
 - Changed: Session start now comes from `ct wisdom brief`, falling back to `ct recall` on an older CT or an unconfigured brain.

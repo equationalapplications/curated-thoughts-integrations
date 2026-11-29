@@ -1517,6 +1517,18 @@ class TestBrief(unittest.TestCase):
         self.assertEqual(ct_wisdom.brief_cwd(os.path.join(self.tmp, "nope"), ct, {}),
                          os.path.expanduser("~"))
 
+    def test_root_cwd_ok_tolerates_env_none(self):
+        # Python pins the deliberate divergence from the TS `rootCwdOk`: the
+        # Python check uses `(env or {})`, so `env=None` means "no brain path
+        # variable present" (live-env-absent semantics); the TS twin fails
+        # closed on `env === undefined` instead. Tests only — neither side
+        # changes behavior (Fable MINOR 1).
+        self.assertTrue(ct_wisdom.root_cwd_ok(self.proj, self.proj, None))
+        self.assertEqual(ct_wisdom.brief_cwd(self.proj, self.proj, None),
+                         self.proj)
+        # control: a non-absolute ct_path still fails with env=None
+        self.assertFalse(ct_wisdom.root_cwd_ok(self.proj, "ct", None))
+
     def test_decision_table(self):
         fb = ct_wisdom.fetch_bootstrap
         # statements -> brief, labelled entries

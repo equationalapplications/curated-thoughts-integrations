@@ -5,7 +5,9 @@
  * test_wisdom_fixtures.ts).
  */
 
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 
 import {
@@ -29,6 +31,8 @@ function spawnOutcome(o: Partial<SpawnOutcome>): SpawnOutcome {
     stderr: o.stderr ?? '',
     spawnError: o.spawnError ?? false,
     timedOut: o.timedOut ?? false,
+    ...(o.aborted !== undefined ? { aborted: o.aborted } : {}),
+    ...(o.launchError !== undefined ? { launchError: o.launchError } : {}),
   };
 }
 
@@ -635,5 +639,264 @@ describe('core engine integration (injected spawn, no real ct)', () => {
     const { Breaker } = await import('@equational-applications/ct-wisdom-core');
     const { a } = adapter();
     expect(await onUserTurn(a, { id: '' }, 'hello', new Breaker())).toBeNull();
+  });
+});
+
+describe('activity target flags with downgrade re-probe', () => {
+  const HELP_WITH_FLAGS = [
+    'Usage: ct wisdom match [options]',
+    '  --path=PATH      match facts relevant to a file path',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+  const HELP_PLAIN = 'Usage: ct wisdom match [options]\n  --json  emit JSON';
+  const HELP_CRLF = HELP_WITH_FLAGS.split('\n').join('\r\n');
+  // A flag-capable pin: --path-prefix must NOT count as --path.
+  const HELP_PATH_PREFIX = [
+    'Usage: ct wisdom match [options]',
+    '  --path-prefix=P  prefix for path lookups',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+
+  interface FakeState {
+    help: string;
+    /** Match calls carrying a `--<kind>=` flag argv exit 1 (a downgrade in place). */
+    flagCallsFail: boolean;
+    /** Match calls that ran in a cwd (flag `--path` form) fail to launch. */
+    flagCallsLaunchError: boolean;
+    /** Match calls carrying a `--<kind>=` flag argv are aborted mid-child. */
+    flagCallsAborted: boolean;
+    /** One-shot: after the first match call, the help text becomes this. */
+    helpAfterFirstMatch: string | null;
+  }
+
+  interface SpawnRecord {
+    args: string[];
+    cwd?: string;
+  }
+
+  function fakeCt(state: FakeState, log: SpawnRecord[]): SpawnFn {
+    return (spec) => {
+      log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+      if (spec.args[2] === '--help') {
+        return Promise.resolve(spawnOutcome({ stdout: state.help }));
+      }
+      const flagForm = /^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '');
+      if (flagForm) {
+        // One-shot: after the FIRST flag call the (downgraded) help takes
+        // over, whatever that call's outcome was.
+        if (state.helpAfterFirstMatch !== null) state.help = state.helpAfterFirstMatch;
+        if (state.flagCallsAborted) {
+          // One-shot abort (the caller's budget ran out mid-child once).
+          state.flagCallsAborted = false;
+          return Promise.resolve(spawnOutcome({ code: 1, aborted: true }));
+        }
+        if (state.flagCallsLaunchError) {
+          return Promise.resolve(spawnOutcome({ code: 1, spawnError: true, launchError: true }));
+        }
+        if (state.flagCallsFail) {
+          return Promise.resolve(spawnOutcome({ code: 1 }));
+        }
+      }
+      return Promise.resolve(spawnOutcome({ stdout: '{"entries": [], "corrections": []}' }));
+    };
+  }
+
+  const isHelp = (r: SpawnRecord) => r.args[2] === '--help';
+  const isFlagForm = (r: SpawnRecord) => /^--(path|command|pattern)=/.test(r.args[r.args.length - 1] ?? '');
+
+  function realRoot(): string {
+    return realpathSync.native(mkdtempSync(join(tmpdir(), 'ct-dsh-flags-root-')));
+  }
+
+  it('flags in help: --path runs in the root, --command/--pattern in home, user turns stay positional', async () => {
+    const root = realRoot();
+    try {
+      const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+      const log: SpawnRecord[] = [];
+      const { a } = adapter({ spawnFn: fakeCt(state, log) });
+      const p = await a.wisdomMatch('.env.local', 1, [], undefined, { kind: 'path', root });
+      expect(p.outcome).toBe('ok');
+      const pathMatch = log.filter((r) => !isHelp(r) && r.args[r.args.length - 1] === '--path=.env.local');
+      expect(pathMatch).toHaveLength(1);
+      expect(pathMatch[0].cwd).toBe(root);
+      const cmd = await a.wisdomMatch('pnpm test', 1, [], undefined, { kind: 'command' });
+      expect(cmd.outcome).toBe('ok');
+      const cmdMatch = log.filter((r) => r.args[r.args.length - 1] === '--command=pnpm test');
+      expect(cmdMatch).toHaveLength(1);
+      expect(cmdMatch[0].cwd).toBeUndefined();
+      const pat = await a.wisdomMatch('TODO', 1, [], undefined, { kind: 'pattern' });
+      expect(pat.outcome).toBe('ok');
+      const patMatch = log.filter((r) => r.args[r.args.length - 1] === '--pattern=TODO');
+      expect(patMatch).toHaveLength(1);
+      expect(patMatch[0].cwd).toBeUndefined();
+      // User turns never use a target: `… -- <text>`, cwd = home.
+      const turn = await a.wisdomMatch('hello there', 2, []);
+      expect(turn.outcome).toBe('ok');
+      const turnMatch = log.filter((r) => !isHelp(r) && r.args[r.args.length - 1] === 'hello there');
+      expect(turnMatch).toHaveLength(1);
+      expect(turnMatch[0].args[turnMatch[0].args.length - 2]).toBe('--');
+      expect(turnMatch[0].cwd).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a target that looks like a flag rides as ONE `--path=<q>` element, never split, never followed by `--`', async () => {
+    const root = realRoot();
+    try {
+      const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+      const log: SpawnRecord[] = [];
+      const { a } = adapter({ spawnFn: fakeCt(state, log) });
+      expect((await a.wisdomMatch('-weird', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => isFlagForm(r));
+      expect(rec?.args[rec.args.length - 1]).toBe('--path=-weird');
+      expect(rec?.args).not.toContain('--');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('no flags in help: every activity call is byte-identical to today (`… -- <q>`, cwd = home)', async () => {
+    for (const target of [
+      { kind: 'path' as const, root: realRoot() },
+      { kind: 'command' as const },
+      { kind: 'pattern' as const },
+    ]) {
+      try {
+        const state: FakeState = { help: HELP_PLAIN, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+        const log: SpawnRecord[] = [];
+        const { a } = adapter({ spawnFn: fakeCt(state, log) });
+        const res = await a.wisdomMatch('q', 1, [], undefined, target);
+        expect(res.outcome).toBe('ok');
+        const rec = log.find((r) => !isHelp(r));
+        expect(rec?.args.slice(rec.args.indexOf('--'))).toEqual(['--', 'q']);
+        expect(rec?.cwd).toBeUndefined();
+      } finally {
+        if (target.root) rmSync(target.root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('CRLF help is still flag-capable; `--path-prefix` alone is not', async () => {
+    for (const [help, expectFlags] of [
+      [HELP_CRLF, true],
+      [HELP_PATH_PREFIX, false],
+    ] as const) {
+      const root = realRoot();
+      try {
+        const state: FakeState = { help, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+        const log: SpawnRecord[] = [];
+        const { a } = adapter({ spawnFn: fakeCt(state, log) });
+        await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+        const rec = log.find((r) => !isHelp(r));
+        if (expectFlags) {
+          expect(isFlagForm(rec!)).toBe(true);
+        } else {
+          expect(rec?.args.slice(rec!.args.indexOf('--'))).toEqual(['--', 'q']);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('downgrade: a cached flag capability re-probes after a flag-call failure and goes positional; only ONE of three sequential calls is flag-form', async () => {
+    const root = realRoot();
+    try {
+      const state: FakeState = {
+        help: HELP_WITH_FLAGS,
+        flagCallsFail: true,
+        flagCallsLaunchError: false,
+        flagCallsAborted: false,
+        // The ct downgrades in place: after the first (failed) flag call the
+        // help no longer advertises the flags.
+        helpAfterFirstMatch: HELP_PLAIN,
+      };
+      const log: SpawnRecord[] = [];
+      const { a } = adapter({ spawnFn: fakeCt(state, log) });
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('timeout_or_exit');
+      // The downgraded ct still matches positionally: the failure is charged
+      // once (the stale-flag call), the next two calls go positional and win.
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const matches = log.filter((r) => !isHelp(r));
+      expect(matches).toHaveLength(3);
+      expect(matches.filter(isFlagForm)).toHaveLength(1);
+      // The re-probe happened exactly once after the downgrade.
+      expect(log.filter(isHelp)).toHaveLength(2);
+      // Downgraded calls run positional in home.
+      for (const m of matches.filter((r) => !isFlagForm(r))) {
+        expect(m.args.slice(m.args.indexOf('--'))).toEqual(['--', 'q']);
+        expect(m.cwd).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('an aborted flag call does not clear targetFlags (no re-probe, still flag form)', async () => {
+    const root = realRoot();
+    try {
+      const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: true, helpAfterFirstMatch: null };
+      const log: SpawnRecord[] = [];
+      const { a } = adapter({ spawnFn: fakeCt(state, log) });
+      const ctl = new AbortController();
+      expect((await a.wisdomMatch('q', 1, [], ctl.signal, { kind: 'path', root })).outcome).toBe('aborted');
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      expect(log.filter(isHelp)).toHaveLength(1);
+      expect(log.filter(isFlagForm)).toHaveLength(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('cwd_gone does not clear targetFlags or probedPath', async () => {
+    // The root exists when the adapter probes and when the core's root safety
+    // check runs; the fake spawn deletes it and fails to launch — the launch
+    // error against the vanished cwd is classified `cwd_gone` by the core.
+    const root = realRoot();
+    try {
+      const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+      const log: SpawnRecord[] = [];
+      let launched = 0;
+      const spawn = (spec: Parameters<SpawnFn>[0]) => {
+        log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+        if (spec.args[2] === '--help') return Promise.resolve(spawnOutcome({ stdout: state.help }));
+        if (launched++ === 0) {
+          rmSync(root, { recursive: true, force: true });
+          return Promise.resolve(spawnOutcome({ code: 1, spawnError: true, launchError: true }));
+        }
+        return Promise.resolve(spawnOutcome({ stdout: '{"entries": [], "corrections": []}' }));
+      };
+      // The ct path must be a real file for the core's cwd_gone
+      // classification (isFile(ct) with the root vanished).
+      const { a } = adapter({ spawnFn: spawn as SpawnFn, discover: () => ({ path: process.execPath, failure: null }) });
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('cwd_gone');
+      // Recovery: the root is back, launch errors stop; the flag capability
+      // is still cached (no re-probe).
+      mkdirSync(root, { recursive: true });
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      expect(log.filter(isHelp)).toHaveLength(1);
+      expect(log.filter(isFlagForm)).toHaveLength(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('two concurrent first calls: the probe count is today\'s (no cross-call dedup)', async () => {
+    const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+    const log: SpawnRecord[] = [];
+    const { a } = adapter({ spawnFn: fakeCt(state, log) });
+    // Neither call sets probedPath before the other starts (the probe is
+    // awaited inside each call): today the adapter spawns one `--help` per
+    // concurrent call — this test pins that count so a later dedup changes
+    // it deliberately.
+    await Promise.all([
+      a.wisdomMatch('q1', 1, []),
+      a.wisdomMatch('q2', 1, []),
+    ]);
+    expect(log.filter(isHelp)).toHaveLength(2);
   });
 });

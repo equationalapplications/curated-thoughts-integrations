@@ -183,7 +183,11 @@ class TestActivityTargetVectors(unittest.TestCase):
                 self.assertIsNotNone(a)
                 self.assertEqual(act.query_for(a), case["expected_query"])
                 self.assertEqual(a.line, case["expected_line"])
-                self.assertNotIn(world.tmp, repr(a))
+                # root is process-cwd material by design (namedtuple repr is
+                # diagnostic); everything else — verb, target, key, line,
+                # query — and the rendered block must stay free of the
+                # world's temp path.
+                self.assertNotIn(world.tmp, repr(a._replace(root=None)))
                 # R4: the visible label is built from the same sanitized line.
                 block = act.render_activity_block(
                     {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
@@ -191,6 +195,7 @@ class TestActivityTargetVectors(unittest.TestCase):
                 if len(label) > act.LABEL_CHARS:  # display cap, never the query
                     label = label[:act.LABEL_CHARS - 1] + "…"
                 self.assertIn("_for: %s_" % label, block)
+                self.assertNotIn(world.tmp, block)
 
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}

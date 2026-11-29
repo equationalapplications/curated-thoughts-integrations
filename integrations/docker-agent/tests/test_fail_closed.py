@@ -4,14 +4,21 @@ at most a missed delivery, never a repeat and never an error."""
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
+import sys
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
-from _support import Env, FakeCT, fact, llm, patched, prompt, tool, updated_response
+from _support import (Env, FAKE_CT, FakeCT, PROJECT, fact, llm, patched, prompt,
+                     tool, updated_response)
 
 import ct_hook_store
 import ct_wisdom_da as da
+import ct_wisdom_live
 
 
 class FailClosedTests(unittest.TestCase):
@@ -220,6 +227,404 @@ class RecallDedupTests(unittest.TestCase):
             out = da.handle(llm("branch", messages=msgs), self.e.env)
         self.assertIsNone(out)  # boot1 already visible: the bootstrap has nothing new
         self.assertEqual(self.e.store("branch")["seen_ids"], ["boot1"])
+
+
+class TargetFlagTests(unittest.TestCase):
+    """Task 10: Phase B threads `kind`/`cwd` into the match when the target
+    flags are known; an exit on a TRUE flag call drops ct.json targets and
+    forgets the memo (breaker once; the next hook re-probes); a positional-
+    fallback exit keeps both; cwd_gone charges nothing and drops nothing.
+    Verbose records and debug logs carry no project root."""
+
+    def setUp(self):
+        self.e = Env()
+        self.fake = FakeCT(recall=[fact("boot1")],
+                           match={"src/a.py": [fact("a1")], "src/b.py": [fact("b1")],
+                                  "README.md": [fact("c1")],
+                                  "pnpm test": [fact("pt")], "todo": [fact("s1")]})
+
+    def tearDown(self):
+        self.e.cleanup()
+
+    def h(self, payload, **env):
+        with patched(self.fake):
+            return da.handle(payload, dict(self.e.env, **env))
+
+    def cache(self):
+        return da.read_ct_cache(self.e.wdir, self.e.env)
+
+    def breaker_count(self):
+        return da.PersistedBreaker(
+            os.path.join(self.e.wdir, "breaker.json"))._read()["count"]
+
+    def test_flag_capable_read_threads_path_kind_and_the_root_cwd(self):
+        self.fake.flags = True
+        out = self.h(llm("s1"))
+        self.assertIsNotNone(out)
+        resp = self.h(tool("s1", args={"path": "src/a.py"}))
+        self.assertIn("ct-fact:a1", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("path", PROJECT))
+
+    def test_flag_capable_run_threads_command_kind_without_a_cwd(self):
+        self.fake.flags = True
+        self.h(llm("s1"))
+        resp = self.h(tool("s1", name="shell", args={"cmd": "pnpm test"}, category="shell"))
+        self.assertIn("ct-fact:pt", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("command", None))
+
+    def test_flag_capable_search_threads_pattern_kind_without_a_cwd(self):
+        self.fake.flags = True
+        self.h(llm("s1"))
+        resp = self.h(tool("s1", name="search_files_content", args={"query": "todo"},
+                           category="filesystem"))
+        self.assertIn("ct-fact:s1", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("pattern", None))
+
+    def test_flags_off_or_unprobed_stay_positional(self):
+        for flags in (False, None):
+            with self.subTest(flags=flags):
+                # A FRESH Env/wdir per subtest: a shared ct.json would let the
+                # first subtest's cached `targets: False` answer the second
+                # one, which must actually exercise unprobed → probe →
+                # positional.
+                e = Env()
+                fake = FakeCT(recall=[fact("boot1")],
+                              match={"src/a.py": [fact("a1")], "src/b.py": [fact("b1")],
+                                     "README.md": [fact("c1")],
+                                     "pnpm test": [fact("pt")], "todo": [fact("s1")]})
+                try:
+                    fake.flags = flags
+                    sid = "pos-%s" % flags
+                    with patched(fake):
+                        da.handle(llm(sid), e.env)
+                        out = da.handle(tool(sid, args={"path": "src/a.py"}), e.env)
+                    self.assertIn("ct-fact:a1", updated_response(out))
+                    self.assertEqual(fake.kinds[-1], (None, None))
+                    probes = [c for c in fake.calls if c[0] == "probe"]
+                    if flags is None:
+                        self.assertEqual(len(probes), 2,
+                                         "no memo, no usable ct.json answer: the activity probed")
+                    else:
+                        self.assertEqual(len(probes), 1,
+                                         "the in-process memo answers the activity: no probe")
+                finally:
+                    e.cleanup()
+
+    def _probe_wrapper(self, before_probe, after_probe):
+        """Wrap the fake's probe so `before_probe()` runs right before and
+        `after_probe()` right after each probe, around the hook's write
+        (capture-before-patch discipline)."""
+        orig = self.fake.has_match_capability
+
+        def wrapped(path):
+            before_probe()
+            out = orig(path)
+            after_probe()
+            return out
+
+        self.fake.has_match_capability = wrapped
+
+    def test_a_probe_that_learns_the_flags_stores_under_the_pre_probe_sig(self):
+        self.fake.flags = None
+        # Only the ACTIVITY probe (the second one) learns the flags: find_ct's
+        # probe in the llm call leaves the memo unknown, so the activity
+        # reaches its own probe.
+        seen = {"n": 0}
+
+        def learn_from_second_probe():
+            seen["n"] += 1
+            if seen["n"] >= 2:
+                self.fake.probe_sets_flags = True
+
+        self._probe_wrapper(learn_from_second_probe, lambda: None)
+        self.h(llm("learn1"))
+        self.assertIsNone(self.cache().get("targets"), "no target answer learned yet")
+        resp = self.h(tool("learn1", args={"path": "src/a.py"}))
+        self.assertIn("ct-fact:a1", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("path", PROJECT),
+                         "the learned flags threaded the kind and root")
+        self.assertIs(self.cache()["targets"], True,
+                      "the learning probe stored `targets` under the pre-probe signature")
+
+    def test_a_binary_replaced_mid_probe_stores_nothing(self):
+        # Defensive: the fake never touches the real memo.
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self.fake.flags = None
+        # m1: the swap must not leak into other tests — use a PRIVATE copy of
+        # the fixture binary inside this test's Env dir and point discovery
+        # at it before the first hook call, so the append below only ever
+        # touches the copy (overlapping runs cannot corrupt the shared
+        # fixture). The copy dies with the Env cleanup.
+        private_ct = os.path.join(self.e.wdir, "fake-ct-swap")
+        os.makedirs(self.e.wdir, exist_ok=True)
+        shutil.copyfile(FAKE_CT, private_ct)
+        os.chmod(private_ct, 0o755)
+        self.fake.PATH = private_ct
+        # Only the ACTIVITY probe (the second one) learns the flags and swaps
+        # the binary: find_ct's probe in the llm call sees an intact binary,
+        # so the tool event genuinely runs memo-miss -> ct.json-miss -> probe
+        # -> pre-probe-sig check -> skip-the-write.
+        seen = {"n": 0}
+
+        def learn_and_swap_from_second_probe():
+            seen["n"] += 1
+            if seen["n"] >= 2:
+                self.fake.probe_sets_flags = True
+                with open(private_ct, "a", encoding="utf-8") as handle:
+                    handle.write("+")  # the binary changes under the probe
+
+        self._probe_wrapper(learn_and_swap_from_second_probe, lambda: None)
+        self.h(llm("swap1"))
+        self.assertIsNone(self.cache().get("targets"), "no target answer learned yet")
+        probes_before = len([c for c in self.fake.calls if c[0] == "probe"])
+        resp = self.h(tool("swap1", args={"path": "src/a.py"}))
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "probe"]),
+                         probes_before + 1, "the activity probed during the tool event")
+        # The flags were learned in-process, so the match still threads them.
+        self.assertIn("ct-fact:a1", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("path", PROJECT))
+        with open(da._ct_cache_path(self.e.wdir), encoding="utf-8") as handle:
+            record = json.load(handle)
+        # read_ct_cache is None now (the record's sig predates the swap), so
+        # inspect the raw record: find_ct's earlier write, and nothing from
+        # the activity probe.
+        self.assertIs(record.get("capable"), True,
+                      "only find_ct's earlier `capable: True` is still there")
+        self.assertNotIn("targets", record,
+                         "neither `capable` nor `targets` from the activity probe "
+                         "reached ct.json: the answer belongs to a binary that is "
+                         "already gone")
+
+    def test_a_cached_targets_answer_answers_the_activity_without_a_probe(self):
+        # The ct.json `targets` branch in isolation: memo unknown, record fresh.
+        da.write_ct_cache(self.e.wdir, self.e.env, FAKE_CT, capable=True, targets=False)
+        self.h(llm("cached1"))
+        out = self.h(tool("cached1", args={"path": "src/a.py"}))
+        self.assertIn("ct-fact:a1", updated_response(out))
+        self.assertEqual(self.fake.kinds[-1], (None, None),
+                         "the cached False answered the activity: positional")
+        self.assertEqual([c for c in self.fake.calls if c[0] == "probe"], [],
+                         "the ct.json record answered the activity with no probe")
+
+    def test_a_probe_that_finds_no_match_capability_propagates_the_skip(self):
+        self.fake.flags = None
+        self.h(llm("miss1"))  # find_ct probes once: `capable: True`, targets unknown
+        self.assertIsNone(self.cache().get("targets"))
+        self.fake.capable = False  # the binary stopped advertising wisdom match
+        self.fake.probe_sets_flags = False
+        out = self.h(tool("miss1", args={"path": "src/a.py"}))
+        self.assertIsNone(out, "capability_missing is a skip")
+        self.assertEqual(self.breaker_count(), 0, "capability_missing charges nothing")
+        self.assertIs(self.cache()["targets"], False)
+        self.assertIs(self.cache()["capable"], False)
+        store = self.e.store("miss1")
+        # Fail-closed reality: the skip costs the step's activity slot (the
+        # key was claimed in the locked phase before the probe), so it is
+        # spent, not released — pinned as the actual behavior (the hash
+        # covers the per-run project path).
+        self.assertEqual(len(store["recent_keys"]), 1, "the key stays spent")
+        self.assertTrue(store["recent_keys"][0].startswith('["file", '))
+
+    def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
+        # Also covers a wrapper whose binary sig does not change: the stored
+        # answer is stale all the same.
+        self.fake.flags = True
+        self.h(llm("s1"))
+        self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
+        self.assertIs(self.cache()["targets"], True)
+        self.h(llm("s1", iteration=2))  # a new step: the next activity may run
+        self.fake.fail = "exit"
+        self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
+        self.fake.fail = None
+        self.assertEqual(self.breaker_count(), 1, "exit is charged once")
+        cached = self.cache()
+        self.assertIsNone(cached["targets"])
+        self.assertIs(cached["capable"], True, "only the targets answer is dropped")
+        self.assertEqual(self.fake.forgotten, [FakeCT.PATH])
+        self.assertIsNone(self.fake.flags)
+        probes = [c for c in self.fake.calls if c[0] == "probe"]
+        self.h(llm("s1", iteration=3))  # a new step for the recovery call
+        self.assertIn("ct-fact:c1",
+                      updated_response(self.h(tool("s1", args={"path": "README.md"}))))
+        self.assertEqual(self.fake.kinds[-1], (None, None),
+                         "the next hook re-probes: positional")
+        self.assertGreater(len([c for c in self.fake.calls if c[0] == "probe"]),
+                           len(probes), "the drop forced an honest re-probe")
+
+    def test_exit_on_a_positional_fallback_keeps_targets_and_the_memo(self):
+        self.fake.flags = True
+        self.h(llm("s1"))
+        self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
+        self.assertIs(self.cache()["targets"], True)
+        self.h(llm("s1", iteration=2))  # a new step: the next activity may run
+        import ct_wisdom
+        saved_ok = ct_wisdom.root_cwd_ok
+
+        def no_root(*_a, **_k):
+            return False
+
+        with patched(self.fake):
+            ct_wisdom.root_cwd_ok = no_root
+            try:
+                self.fake.fail = "exit"
+                self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
+            finally:
+                ct_wisdom.root_cwd_ok = saved_ok
+        self.fake.fail = None
+        self.assertEqual(self.breaker_count(), 1, "exit still charges the breaker")
+        self.assertIs(self.cache()["targets"], True, "an exit says nothing about the flags")
+        self.assertIs(self.fake.flags, True, "a positional-fallback exit keeps the memo")
+        self.h(llm("s1", iteration=3))  # a new step for the recovery call
+        self.assertIn("ct-fact:c1",
+                      updated_response(self.h(tool("s1", args={"path": "README.md"}))))
+        self.assertEqual(self.fake.kinds[-1][0], "path", "still flag-capable")
+
+    def test_cwd_gone_records_a_skip_without_a_charge_or_a_drop(self):
+        self.fake.flags = True
+        self.h(llm("s1"))
+        self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
+        self.assertIs(self.cache()["targets"], True)
+        self.h(llm("s1", iteration=2))  # a new step: the next activity may run
+        self.fake.fail = "cwd_gone"
+        out = self.h(tool("s1", args={"path": "src/b.py"}), CT_WISDOM_VERBOSE="1")
+        self.fake.fail = None
+        self.assertIsNone(out)
+        self.assertEqual(self.breaker_count(), 0, "cwd_gone is not a breaker charge")
+        self.assertIs(self.cache()["targets"], True, "cwd_gone drops no ct.json targets")
+        self.assertIs(self.fake.flags, True, "cwd_gone resets no memos")
+
+    def test_verbose_records_and_debug_logs_stay_free_of_the_root(self):
+        self.fake.flags = True
+        self.h(llm("s1"))
+        env = {"CT_WISDOM_VERBOSE": "1"}
+        self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}),
+                                                            **env)))
+        raw = Path(self.e.wdir, "ct-wisdom-verbose.jsonl").read_text(encoding="utf-8")
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(self.format(record))
+
+        capture = Capture()
+        capture.setFormatter(logging.Formatter())
+        da_logger = logging.getLogger("ct_wisdom_da")
+        old_level = da_logger.level
+        da_logger.setLevel(logging.DEBUG)
+        da_logger.addHandler(capture)
+        try:
+            self.h(llm("s1", iteration=2))  # a new step: the next activity may run
+            self.assertIn("ct-fact:b1",
+                          updated_response(self.h(tool("s1", args={"path": "src/b.py"}), **env)))
+        finally:
+            da_logger.removeHandler(capture)
+            da_logger.setLevel(old_level)
+        escaped = json.dumps(PROJECT)[1:-1]
+        for leak in (PROJECT, escaped, os.path.basename(PROJECT)):
+            self.assertNotIn(leak, raw)
+            for text in records:
+                self.assertNotIn(leak, text)
+
+
+class UserTurnNeverProbesTests(unittest.TestCase):
+    """User turn and brief NEVER probe for targets: with ct.json
+    `capable: True` and no `targets`, the bootstrap and a user-prompt event
+    make zero `--help` spawns and spend nothing of PROMPT_BUDGET beyond
+    today's positional match; only the activity call probes."""
+
+    def setUp(self):
+        self.e = Env()
+        self.fake = FakeCT(recall=[fact("boot1")],
+                           match={"q": [fact("live1")], "src/a.py": [fact("act1")]})
+
+    def tearDown(self):
+        self.e.cleanup()
+
+    def h(self, payload, **env):
+        with patched(self.fake):
+            return da.handle(payload, dict(self.e.env, **env))
+
+    def probes(self):
+        return [c for c in self.fake.calls if c[0] == "probe"]
+
+    def test_bootstrap_and_user_turn_spawn_nothing_only_activity_probes(self):
+        da.write_ct_cache(self.e.wdir, self.e.env, FakeCT.PATH, capable=True)
+        self.assertIsNotNone(self.h(llm("s1")), "the bootstrap ran")
+        self.h(prompt("s1", "q"))
+        self.assertEqual(self.probes(), [],
+                         "no --help spawn before the first activity call")
+        self.assertEqual(self.fake.kinds, [(None, None)],
+                         "the user turn matched positionally, never with a kind")
+        self.assertIsNotNone(self.e.store("s1")["pending_live"],
+                             "the user turn spent its budget on the match, not a probe")
+        self.assertIn("ct-fact:act1",
+                      updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
+        self.assertEqual(len(self.probes()), 1,
+                         "exactly one probe: the activity call's targets probe")
+
+
+class FakeCtTargetsKnobTests(unittest.TestCase):
+    """The host-contract fake `ct` under FAKE_CT_TARGETS=1: the help lists
+    the three target flags in clap form, a `--path=` target answers the
+    facts under that query, and the log records {"argv", "cwd"}."""
+
+    def run_fake(self, argv, facts, targets="1"):
+        host = str(Path(__file__).resolve().parent / "host")
+        if host not in sys.path:
+            sys.path.insert(0, host)
+        import fake_ct
+        root = tempfile.mkdtemp(prefix="ct-da-fakect-")
+        try:
+            facts_path = os.path.join(root, "facts.json")
+            log_path = os.path.join(root, "ct.log")
+            Path(facts_path).write_text(json.dumps(facts), encoding="utf-8")
+            env = {"FAKE_CT_FACTS": facts_path, "FAKE_CT_LOG": log_path,
+                   "FAKE_CT_TARGETS": targets}
+            saved = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            try:
+                import io
+                import contextlib
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = fake_ct.main(argv)
+                return code, buf.getvalue(), Path(log_path).read_text(encoding="utf-8")
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
+    FACTS = {"match": {"src/a.py": [{"id": "act1", "title": "A", "text": "a owns billing."}]}}
+
+    def test_help_lists_the_flags_in_clap_form(self):
+        code, out, _ = self.run_fake(["wisdom", "match", "--help"], self.FACTS)
+        self.assertEqual(code, 0)
+        for flag in ("--path", "--command", "--pattern"):
+            self.assertIn(flag, out)
+        self.assertIn("--path <PATH>", out)
+
+    def test_the_query_parses_a_flag_target(self):
+        code, out, _ = self.run_fake(
+            ["wisdom", "match", "--json", "--max", "3", "--path=src/a.py"], self.FACTS)
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual([e["id"] for e in data["entries"]], ["act1"])
+
+    def test_the_log_records_argv_and_cwd_only_under_the_knob(self):
+        _, _, log_on = self.run_fake(["wisdom", "match", "--json", "--path=src/a.py"],
+                                     self.FACTS, targets="1")
+        self.assertEqual(json.loads(log_on.splitlines()[0]),
+                         {"argv": ["wisdom", "match", "--json", "--path=src/a.py"],
+                          "cwd": os.getcwd()})
+        _, _, log_off = self.run_fake(["wisdom", "match", "--json", "--", "src/a.py"],
+                                      self.FACTS, targets="")
+        self.assertEqual(json.loads(log_off.splitlines()[0]),
+                         ["wisdom", "match", "--json", "--", "src/a.py"])
 
 
 if __name__ == "__main__":

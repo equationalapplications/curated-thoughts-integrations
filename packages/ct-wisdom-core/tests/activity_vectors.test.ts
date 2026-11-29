@@ -197,7 +197,10 @@ describe('shared activity-target vectors (Hermes parity, privacy amendments 4 an
       expect(a, c.name).not.toBeNull();
       expect(activityQuery(a!), c.name).toBe(c.expected_query);
       expect(a!.line, c.name).toBe(c.expected_line);
-      expect(JSON.stringify(a), c.name).not.toContain(tmp);
+      // `root` (added Task 3) is process-cwd material: it must never reach a
+      // log, verbose record or store, so it is excluded from the serialized
+      // view here — everything else on the Activity stays tmp-free.
+      expect(JSON.stringify({ ...a, root: undefined }), c.name).not.toContain(tmp);
       const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a!);
       let label = c.expected_line!;
       if (label.length > ACTIVITY_LABEL_CHARS) label = `${label.slice(0, ACTIVITY_LABEL_CHARS - 1)}…`;
