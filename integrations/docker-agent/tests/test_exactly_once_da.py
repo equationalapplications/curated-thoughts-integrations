@@ -20,6 +20,7 @@ import random
 import re
 import threading
 import unittest
+from collections import Counter
 
 from _support import BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched
 
@@ -127,14 +128,32 @@ class ExactlyOnceTests(unittest.TestCase):
     def test_randomized_sessions(self):
         # Requests whose bootstrap system block carried a boot fact, by source.
         self.from_brief = self.from_recall = 0
+        kinds = Counter()
         for seed in range(self.SESSIONS):
             with self.subTest(seed=seed):
-                self.run_session(seed)
+                self.run_session(seed, kinds)
         # Guard: the property is vacuous unless both sources actually rendered.
         self.assertGreater(self.from_brief, 0)
         self.assertGreater(self.from_recall, 0)
+        self.assertEqual(sum(count for k, count in kinds.items() if k[0] is not None), 0,
+                         "this lane never seeds the flags: all matches positional")
+        self.assertGreater(kinds[(None, None)], 0)
 
-    def run_session(self, seed):
+    def test_no_fact_twice_with_a_target_capable_share(self):
+        """Task 10: a randomized share of sessions run flag-capable (the
+        fake's target-flag memo is flipped per session): flag calls thread
+        `kind`/`cwd`, and exactly-once still holds across every channel."""
+        kinds = Counter()
+        self.from_brief = self.from_recall = 0
+        for seed in range(self.SESSIONS):
+            with self.subTest(seed=seed):
+                self.run_session(seed, kinds, share=0.5)
+        self.assertGreater(sum(count for k, count in kinds.items() if k[0] is not None),
+                           0, "the flag-capable share actually exercised the flags")
+        self.assertGreater(kinds[(None, None)], 0, "the positional share was exercised too")
+
+    def run_session(self, seed, kinds=None, share=0.0):
+        kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
         e = Env()
         try:
@@ -148,7 +167,11 @@ class ExactlyOnceTests(unittest.TestCase):
                     "repo", [("T " + x, "text " + x, x, "user_stated", "rule") for x in boot],
                     "Covers: things")
             fake = FakeCT(recall=[fact(x) for x in boot], match=match, brief=brief,
-                          honor_exclude=rng.random() < 0.5)
+                          honor_exclude=rng.random() < 0.5,
+                          # The per-session target-flag memo answer: flag-capable
+                          # with probability `share`, else unknown → the hook
+                          # probes and falls back to the positional form.
+                          flags=True if rng.random() < share else None)
             host = Host(self, e.env, rng)
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
             with patched(fake):
@@ -176,6 +199,7 @@ class ExactlyOnceTests(unittest.TestCase):
                     self.assertTrue(final)
         finally:
             e.cleanup()
+        kinds.update(fake.kinds)
 
 
 if __name__ == "__main__":
