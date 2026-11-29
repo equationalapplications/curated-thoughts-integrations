@@ -187,6 +187,10 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
         orig_breaker = ct_wisdom_live._BREAKER
         ct_wisdom_live._BREAKER = ct_wisdom_live.Breaker(fails=10 ** 9)
         self.addCleanup(setattr, ct_wisdom_live, "_BREAKER", orig_breaker)
+        # Capture the real `match_wisdom` BEFORE any patching: the helper's
+        # cleanup must restore the ORIGINAL, not whatever a test body patched
+        # in (the fake would otherwise leak into later tests in the process).
+        self._orig_match = ct_wisdom_live.match_wisdom
         for mod, name, value in [
             (ct_wisdom, "discover_ct", lambda env=None: ("/fake/ct", None)),
             (ct_wisdom_live, "has_match_capability", lambda p: True),
@@ -258,13 +262,15 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
         """The randomized multi-session property body (sessions, threads,
         compaction, restore); exactly-once asserted after every step."""
         restored = set()
-        # The stubs both bodies install, plus `match_wisdom` (the first body
-        # patches it), are restored here exactly once — and the seed below
-        # writes `_targets`, so the capability caches must be reset too.
+        # The stubs both bodies install are restored here exactly once; the
+        # ORIGINAL `match_wisdom` (captured in `setUp` before any patching)
+        # is what gets put back — capturing `getattr` here would snapshot the
+        # fake the body already installed. The seed below writes `_targets`,
+        # so the capability caches must be reset too.
         for mod, name in [(ct_wisdom, "run_brief"), (ct_wisdom, "has_brief_capability"),
-                          (ct_wisdom, "bootstrap_block"),
-                          (ct_wisdom_live, "match_wisdom")]:
+                          (ct_wisdom, "bootstrap_block")]:
             self.addCleanup(setattr, mod, name, getattr(mod, name))
+        self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", self._orig_match)
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
         ct_wisdom.has_brief_capability = lambda p: True
         rendered = []

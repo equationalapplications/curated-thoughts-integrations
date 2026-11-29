@@ -2439,9 +2439,9 @@ class TestActivityTargetFlags(Harness):
             probes.append(ct_path)
             return True
 
+        orig_probe = ct_wisdom_live.has_match_capability
         ct_wisdom_live.has_match_capability = fake_probe
-        self.addCleanup(setattr, ct_wisdom_live, "has_match_capability",
-                        getattr(ct_wisdom_live, "has_match_capability"))
+        self.addCleanup(setattr, ct_wisdom_live, "has_match_capability", orig_probe)
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1, "exit is charged once")
         self.assertNotIn("/fake/ct", ct_wisdom_live._targets,
