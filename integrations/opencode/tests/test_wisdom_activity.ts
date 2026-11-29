@@ -34,7 +34,11 @@ let tmp: string;
 let work: string;
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), 'ct-oc-act-')));
+  // Canonicalize like the producer does (core's realpathWindows walks existing
+  // prefixes with `realpathSync.native`, which on Windows expands 8.3 short
+  // names — `RUNNER~1` → `runneradmin` — while plain realpathSync keeps them),
+  // so both sides of the root equality spell the tmpdir the same way.
+  tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'ct-oc-act-')));
   work = join(tmp, 'proj');
   mkdirSync(join(work, '.git'), { recursive: true });
 });

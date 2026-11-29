@@ -707,7 +707,7 @@ describe('activity target flags with downgrade re-probe', () => {
   const isFlagForm = (r: SpawnRecord) => /^--(path|command|pattern)=/.test(r.args[r.args.length - 1] ?? '');
 
   function realRoot(): string {
-    return realpathSync(mkdtempSync(join(tmpdir(), 'ct-dsh-flags-root-')));
+    return realpathSync.native(mkdtempSync(join(tmpdir(), 'ct-dsh-flags-root-')));
   }
 
   it('flags in help: --path runs in the root, --command/--pattern in home, user turns stay positional', async () => {

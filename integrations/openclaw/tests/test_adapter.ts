@@ -209,7 +209,7 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
   const isHelp = (r: Rec) => r.args.at(-1) === '--help';
 
   it('two concurrent first calls share the warming promise: ONE --help spawn and both go flag form', async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-flags-a-')));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-flags-a-')));
     try {
       const log: Rec[] = [];
       const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) }, log);
@@ -230,7 +230,7 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
   });
 
   it('with no env dep a read activity on a flag-capable ct goes positional (fails closed in core)', async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-flags-b-')));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-flags-b-')));
     try {
       const log: Rec[] = [];
       const a = flagAdapter(HELP_WITH_FLAGS, {}, log); // no `env` dep
@@ -318,7 +318,7 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
   });
 
   it('a target that looks like a flag rides as ONE --path=<q> element, never split, never followed by --', async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-flags-c-')));
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-flags-c-')));
     try {
       const log: Rec[] = [];
       const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) }, log);

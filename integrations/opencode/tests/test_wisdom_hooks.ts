@@ -133,7 +133,7 @@ describe.skipIf(!posix)('chat.message — session brief bootstrap', () => {
   });
 
   it('first-turn bootstrap uses Session.directory as cwd', async () => {
-    const work = realpathSync(mkdtempSync(join(tmp, 'work-')));
+    const work = realpathSync.native(mkdtempSync(join(tmp, 'work-')));
     const h = await makeHost(briefEnv());
     h.sessions['s1'] = { directory: work };
     const parts = await h.turn('s1', 'what is the tire pressure?');
@@ -495,7 +495,7 @@ describe.skipIf(!posix)('CT_STUB_MATCH_TARGETS=1 through the hooks (real stub)',
   it('a read activity sends `--path=<q>` last and runs in the real session root', async () => {
     // Outside HOME and outside any username-bearing path (the privacy rules
     // drop activities whose target names a user); /tmp keeps it neutral.
-    const work = realpathSync(mkdtempSync(join('/tmp', 'ct-oc-hooks-work-')));
+    const work = realpathSync.native(mkdtempSync(join('/tmp', 'ct-oc-hooks-work-')));
     mkdirSync(join(work, '.git'), { recursive: true }); // a project root marker
     try {
       const h = await makeHost({
