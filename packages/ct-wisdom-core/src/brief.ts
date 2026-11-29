@@ -19,11 +19,7 @@ export const BRIEF_ARGS: readonly string[] = ['wisdom', 'brief', '--json'];
 export const BRIEF_PROBE_ARGS: readonly string[] = ['wisdom', 'brief', '--help'];
 export const BRIEF_SCHEMA = 1;
 export const BRIEF_TIMEOUT_MS = 5000;
-export const BRAIN_PATH_VARS: readonly string[] = [
-  'CURATED_BRAIN_DIR',
-  'CURATED_BRAIN_DB',
-  'CURATED_BRAIN_CONFIG',
-];
+export { BRAIN_PATH_VARS } from './root_cwd.js';
 
 /** ` (provenance: P)` + (` (kind: K)` if K valid); out-of-vocab provenance -> unlabeled. */
 export function labelSuffix(provenance: unknown, kind: unknown): string {

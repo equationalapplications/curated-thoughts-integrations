@@ -12,7 +12,12 @@
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
-import { BRAIN_PATH_VARS } from './brief.js';
+/** Brain path variables whose values must be absolute for a spawnable root. */
+export const BRAIN_PATH_VARS: readonly string[] = [
+  'CURATED_BRAIN_DIR',
+  'CURATED_BRAIN_DB',
+  'CURATED_BRAIN_CONFIG',
+];
 
 export function isDir(path: string): boolean {
   try {

@@ -583,18 +583,21 @@ describe('nodeSpawnFn cwd', { timeout: 30_000 }, () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('without spec.cwd the child runs in home', async () => {
-    const script = await pwdCt();
-    const { rmSync } = await import('node:fs');
-    const { dirname } = await import('node:path');
-    try {
-      const out = await nodeSpawnFn()({ command: script, args: [], timeoutMs: 3000 });
-      expect(out.spawnError).toBe(false);
-      expect(out.stdout).toBe(process.env.HOME);
-    } finally {
-      rmSync(dirname(script), { recursive: true, force: true });
-    }
-  });
+  it.skipIf(process.platform === 'win32' || process.env.HOME === undefined)(
+    'without spec.cwd the child runs in home',
+    async () => {
+      const script = await pwdCt();
+      const { rmSync, realpathSync } = await import('node:fs');
+      const { dirname } = await import('node:path');
+      try {
+        const out = await nodeSpawnFn()({ command: script, args: [], timeoutMs: 3000 });
+        expect(out.spawnError).toBe(false);
+        expect(out.stdout).toBe(realpathSync(process.env.HOME!));
+      } finally {
+        rmSync(dirname(script), { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.platform === 'win32')('a deleted spec.cwd is a launch error: the child never started', async () => {
     const { mkdtempSync, rmSync } = await import('node:fs');

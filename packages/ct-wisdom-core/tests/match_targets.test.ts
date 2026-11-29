@@ -4,7 +4,7 @@
  * check, and the `cwd_gone` outcome (spec 2026-11-28-activity-targets §4/§6.2).
  */
 
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -180,7 +180,6 @@ describe('wisdomMatch target calls (recording fake SpawnFn)', () => {
   it('a root with a space and an é in its name: cwd carries it, no arg does', async () => {
     const parent = realpathSync(mkdtempSync(join(tmpdir(), 'ct-match-targets-')));
     const root = join(parent, 'my root é');
-    const { mkdirSync } = await import('node:fs');
     mkdirSync(root, { recursive: true });
     const ctPath = join(root, 'fake-ct');
     writeFileSync(ctPath, '#!/bin/sh\nexit 0\n');
@@ -213,7 +212,7 @@ describe('cwd_gone outcome', () => {
   }
 
   /** Fake that deletes the effective cwd before resolving with a launch error. */
-  function vanishingFn(root: string, extra: Partial<SpawnOutcome> = {}): SpawnFn {
+  function vanishingFn(extra: Partial<SpawnOutcome> = {}): SpawnFn {
     return async (spec) => {
       if (typeof spec.cwd === 'string') rmSync(spec.cwd, { recursive: true, force: true });
       return { code: null, stdout: '', stderr: '', spawnError: true, timedOut: false, launchError: true, ...extra };
@@ -223,7 +222,7 @@ describe('cwd_gone outcome', () => {
   it('launch error on a vanished path cwd with an existing ctPath → cwd_gone', async () => {
     const { root, ctPath, cleanup } = makeRootAndCt();
     try {
-      const r = await wisdomMatch(ctPath, 'q', 3, [], vanishingFn(root), undefined, { kind: 'path', cwd: root, env: {} });
+      const r = await wisdomMatch(ctPath, 'q', 3, [], vanishingFn(), undefined, { kind: 'path', cwd: root, env: {} });
       expect(r.outcome).toBe('cwd_gone');
     } finally {
       cleanup();
@@ -234,7 +233,7 @@ describe('cwd_gone outcome', () => {
     const { root, ctPath, cleanup } = makeRootAndCt();
     try {
       rmSync(ctPath, { force: true });
-      const r = await wisdomMatch(ctPath, 'q', 3, [], vanishingFn(root), undefined, { kind: 'path', cwd: root, env: {} });
+      const r = await wisdomMatch(ctPath, 'q', 3, [], vanishingFn(), undefined, { kind: 'path', cwd: root, env: {} });
       expect(r.outcome).toBe('spawn');
     } finally {
       cleanup();
@@ -244,7 +243,7 @@ describe('cwd_gone outcome', () => {
   it('spawn error without launchError (an overflow) → spawn, never cwd_gone', async () => {
     const { root, ctPath, cleanup } = makeRootAndCt();
     try {
-      const fn = vanishingFn(root, { launchError: undefined });
+      const fn = vanishingFn({ launchError: undefined });
       const r = await wisdomMatch(ctPath, 'q', 3, [], fn, undefined, { kind: 'path', cwd: root, env: {} });
       expect(r.outcome).toBe('spawn');
     } finally {

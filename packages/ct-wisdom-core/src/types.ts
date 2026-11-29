@@ -34,18 +34,15 @@ export interface WisdomMatchResult {
   gate?: string;
 }
 
-/** Outcome class of a subprocess attempt — drives breaker vs cache reset. */
 /**
+ * Outcome class of a subprocess attempt — drives breaker vs cache reset.
  * `aborted`: the caller's budget ran out and it killed the child (the spawn
  * reported `aborted: true`). Never a breaker failure: it says nothing about CT.
- */
-export type MatchOutcome = 'ok' | 'timeout_or_exit' | 'spawn' | 'aborted' | 'cwd_gone';
-
-/**
  * `cwd_gone`: a `--path` call whose working directory (the session root)
  * passed the safety check but vanished before the child started (a launch
  * error against a now-missing directory). Transient — not a breaker failure.
  */
+export type MatchOutcome = 'ok' | 'timeout_or_exit' | 'spawn' | 'aborted' | 'cwd_gone';
 
 /** The ledger: ids present in the session's context, newest first. */
 export interface Ledger {
