@@ -155,6 +155,10 @@ class ExactlyOnceTests(unittest.TestCase):
     def run_session(self, seed, kinds=None, share=0.0):
         kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
+        # A separate generator for the share draw: the main `rng` sequence
+        # stays byte-identical to the pre-Task-10 sessions, so past seed
+        # failures stay reproducible even where share is 0.0.
+        share_rng = random.Random(seed ^ 0xA11CE)
         e = Env()
         try:
             def match(query):
@@ -171,7 +175,7 @@ class ExactlyOnceTests(unittest.TestCase):
                           # The per-session target-flag memo answer: flag-capable
                           # with probability `share`, else unknown → the hook
                           # probes and falls back to the positional form.
-                          flags=True if rng.random() < share else None)
+                          flags=True if share_rng.random() < share else None)
             host = Host(self, e.env, rng)
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
             with patched(fake):
@@ -197,9 +201,9 @@ class ExactlyOnceTests(unittest.TestCase):
                     self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
+            kinds.update(fake.kinds)  # inside `try`: never masks a real failure
         finally:
             e.cleanup()
-        kinds.update(fake.kinds)
 
 
 if __name__ == "__main__":

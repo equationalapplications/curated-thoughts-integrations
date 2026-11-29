@@ -12,10 +12,12 @@ import time
 import unittest
 from pathlib import Path
 
-from _support import Env, FakeCT, PROJECT, fact, llm, patched, prompt, tool, updated_response
+from _support import (Env, FAKE_CT, FakeCT, PROJECT, fact, llm, patched, prompt,
+                     tool, updated_response)
 
 import ct_hook_store
 import ct_wisdom_da as da
+import ct_wisdom_live
 
 
 class FailClosedTests(unittest.TestCase):
@@ -280,12 +282,107 @@ class TargetFlagTests(unittest.TestCase):
     def test_flags_off_or_unprobed_stay_positional(self):
         for flags in (False, None):
             with self.subTest(flags=flags):
-                self.fake.flags = flags
-                sid = "pos-%s" % flags
-                self.h(llm(sid))
-                resp = self.h(tool(sid, args={"path": "src/a.py"}))
-                self.assertIn("ct-fact:a1", updated_response(resp))
-                self.assertEqual(self.fake.kinds[-1], (None, None))
+                # A FRESH Env/wdir per subtest: a shared ct.json would let the
+                # first subtest's cached `targets: False` answer the second
+                # one, which must actually exercise unprobed → probe →
+                # positional.
+                e = Env()
+                fake = FakeCT(recall=[fact("boot1")],
+                              match={"src/a.py": [fact("a1")], "src/b.py": [fact("b1")],
+                                     "README.md": [fact("c1")],
+                                     "pnpm test": [fact("pt")], "todo": [fact("s1")]})
+                try:
+                    fake.flags = flags
+                    sid = "pos-%s" % flags
+                    with patched(fake):
+                        da.handle(llm(sid), e.env)
+                        out = da.handle(tool(sid, args={"path": "src/a.py"}), e.env)
+                    self.assertIn("ct-fact:a1", updated_response(out))
+                    self.assertEqual(fake.kinds[-1], (None, None))
+                    probes = [c for c in fake.calls if c[0] == "probe"]
+                    if flags is None:
+                        self.assertEqual(len(probes), 2,
+                                         "no memo, no usable ct.json answer: the activity probed")
+                    else:
+                        self.assertEqual(len(probes), 1,
+                                         "the cached False answers the activity: no probe")
+                finally:
+                    e.cleanup()
+
+    def _probe_wrapper(self, before_probe, after_probe):
+        """Wrap the fake's probe so `before_probe()` runs right before and
+        `after_probe()` right after each probe, around the hook's write
+        (capture-before-patch discipline)."""
+        orig = self.fake.has_match_capability
+
+        def wrapped(path):
+            before_probe()
+            out = orig(path)
+            after_probe()
+            return out
+
+        self.fake.has_match_capability = wrapped
+
+    def test_a_probe_that_learns_the_flags_stores_under_the_pre_probe_sig(self):
+        # `reset_capability_cache` cleanup: the fake's memo stand-in mirrors
+        # the real `_targets` cache, so clear the real one too.
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self.fake.flags = None
+        # Only the ACTIVITY probe (the second one) learns the flags: find_ct's
+        # probe in the llm call leaves the memo unknown, so the activity
+        # reaches its own probe.
+        seen = {"n": 0}
+
+        def learn_from_second_probe():
+            seen["n"] += 1
+            if seen["n"] >= 2:
+                self.fake.probe_sets_flags = True
+
+        self._probe_wrapper(learn_from_second_probe, lambda: None)
+        self.h(llm("learn1"))
+        self.assertIsNone(self.cache().get("targets"), "no target answer learned yet")
+        resp = self.h(tool("learn1", args={"path": "src/a.py"}))
+        self.assertIn("ct-fact:a1", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("path", PROJECT),
+                         "the learned flags threaded the kind and root")
+        self.assertIs(self.cache()["targets"], True,
+                      "the learning probe stored `targets` under the pre-probe signature")
+
+    def test_a_binary_replaced_mid_probe_stores_nothing(self):
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self.fake.flags = None
+        self.fake.probe_sets_flags = True
+        self._probe_wrapper(
+            lambda: None,
+            lambda: open(FAKE_CT, "a").write("+"))  # the binary changes under the probe
+        self.h(llm("swap1"))
+        resp = self.h(tool("swap1", args={"path": "src/a.py"}))
+        # The flags were learned in-process, so the match still threads them.
+        self.assertIn("ct-fact:a1", updated_response(resp))
+        self.assertEqual(self.fake.kinds[-1], ("path", PROJECT))
+        self.assertIsNone(self.cache(),
+                          "neither `capable` nor `targets` stored: the answer belongs "
+                          "to a binary that is already gone")
+
+    def test_a_probe_that_finds_no_match_capability_propagates_the_skip(self):
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self.fake.flags = None
+        self.h(llm("miss1"))  # find_ct probes once: `capable: True`, targets unknown
+        self.assertIsNone(self.cache().get("targets"))
+        self.fake.capable = False  # the binary stopped advertising wisdom match
+        self.fake.probe_sets_flags = False
+        out = self.h(tool("miss1", args={"path": "src/a.py"}))
+        self.assertIsNone(out, "capability_missing is a skip")
+        self.assertEqual(self.breaker_count(), 0, "capability_missing charges nothing")
+        self.assertIs(self.cache()["targets"], False)
+        self.assertIs(self.cache()["capable"], False)
+        store = self.e.store("miss1")
+        # Fail-closed reality: the skip costs the step's activity slot (the
+        # key was claimed in the locked phase before the probe), so it is
+        # spent, not released — pinned as the actual behavior (the hash
+        # covers the per-run project path).
+        self.assertEqual(len(store["recent_keys"]), 1, "the key stays spent")
+        self.assertTrue(store["recent_keys"][0].startswith('["file", '))
 
     def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
         # Also covers a wrapper whose binary sig does not change: the stored

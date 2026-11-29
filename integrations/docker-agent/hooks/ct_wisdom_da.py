@@ -407,7 +407,9 @@ def drop_ct_targets(wdir, view, path):
 
     Bounds: the read-modify-write assumes single-flight per workspace — a
     concurrent hook's update between the read and the write is lost (bounded:
-    the next successful `find_ct` rewrite heals the record). The drop also
+    the next PROBE write in `activity_targets` heals the lost `targets`
+    answer — `find_ct` only rewrites when it actually probes, so a cache hit
+    never writes). The drop also
     does not re-check expiry/signature; that is harmless, since
     `read_ct_cache` still treats an expired record as expired."""
     try:

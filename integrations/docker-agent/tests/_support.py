@@ -58,7 +58,8 @@ class FakeCT:
 
     def __init__(self, recall=(), match=None, corrections=None, fail=None,
                  discover=True, capable=True, honor_exclude=True, brief=None,
-                 brief_capable=None, brief_fail=None, flags=None):
+                 brief_capable=None, brief_fail=None, flags=None,
+                 probe_sets_flags=None):
         self.recall = list(recall)
         self.match = match if match is not None else {}
         self.corrections = corrections or {}
@@ -71,6 +72,10 @@ class FakeCT:
         self.forgotten = []       # paths passed to forget_targets
         # The in-process target-flag memo answer (None: unknown → probe).
         self.flags = flags
+        # Honest-probe pattern (Tasks 8/9): when not None, the capability
+        # probe LEARNS this answer into the target-flag memo, like the real
+        # `has_match_capability` fills `_targets`.
+        self.probe_sets_flags = probe_sets_flags
         # `brief` is a ct_wisdom.Brief (or None); the brief is capable when
         # one is scripted unless brief_capable says otherwise.
         self.brief = brief
@@ -102,6 +107,8 @@ class FakeCT:
 
     def has_match_capability(self, path):
         self.calls.append(("probe", None, None, None))
+        if self.probe_sets_flags is not None:
+            self.flags = self.probe_sets_flags  # the honest probe learns the flags
         return self.capable
 
     def recall_wiki(self, path, query):
