@@ -79,7 +79,9 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 turn() {
-  PATH="$WORK/bin:$PATH" "$OPENCLAW_BIN" agent --local --agent main \
+  # User turns must stay `… -- <text>` even when CT_STUB_TARGETS=1 makes the
+  # stub advertise the target flags (spec 2026-11-28 activity-targets §8).
+  CT_STUB_TARGETS="${CT_STUB_TARGETS:-0}" PATH="$WORK/bin:$PATH" "$OPENCLAW_BIN" agent --local --agent main \
     --session-key agent:main:ct-e2e --message "$1" --timeout 240 --json > "$WORK/$2.json" 2> "$WORK/$2.err"
 }
 turn "In one sentence: how are releases tagged in this repo?" turn1

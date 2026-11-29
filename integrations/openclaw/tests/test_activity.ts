@@ -346,6 +346,60 @@ describe('fail closed', () => {
   });
 });
 
+describe('activity target flags through the middleware (spec 2026-11-28 §4)', () => {
+  const HELP_WITH_FLAGS = [
+    'Usage: ct wisdom match [options]',
+    '  --path=PATH      match facts relevant to a file path',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+
+  it('a flag-capable ct: read runs --path= in the project root; exec/grep stay home in = form', async () => {
+    const h = new Harness();
+    h.ct.matchHelp = HELP_WITH_FLAGS;
+    h.facts.set('src/billing/invoice.ts', [FACT('w-inv')]);
+    h.facts.set('pnpm test', [FACT('w-test')]);
+    h.facts.set('invoice total', [FACT('w-grep')]);
+    await h.prompt('r1');
+    h.step('r1', 1);
+    const read = await h.tool('r1', 'read', { path: 'src/billing/invoice.ts' });
+    expect(activityBlock(read.out)).toContain('ct-fact:w-inv');
+    h.step('r1', 2);
+    await h.tool('r1', 'exec', { command: 'pnpm test --silent' });
+    h.step('r1', 3);
+    await h.tool('r1', 'grep', { pattern: 'invoice total', path: 'src' });
+    const pathMatch = h.ct.matchCalls().find((c) => c.args.at(-1) === '--path=src/billing/invoice.ts');
+    expect(pathMatch?.cwd).toBe(PROJECT);
+    const cmdMatch = h.ct.matchCalls().find((c) => c.args.at(-1) === '--command=pnpm test');
+    expect(cmdMatch?.cwd).toBeUndefined();
+    expect(h.ct.matchCalls().some((c) => c.args.at(-1) === '--pattern=invoice total')).toBe(true);
+    // targets never ride the positional slot in flag form
+    expect(h.ct.matchCalls().every((c) => !c.args.includes('src/billing/invoice.ts'))).toBe(true);
+  });
+
+  it('a flag-capable ct: the user-turn live match stays `… -- <text>`', async () => {
+    const h = new Harness();
+    h.ct.matchHelp = HELP_WITH_FLAGS;
+    h.live = [FACT('fl')];
+    const r = await h.prompt('r1');
+    expect(r?.prependContext).toContain('ct-fact:fl');
+    const turn = h.ct.matchCalls()[0];
+    expect(turn.args.slice(-2)).toEqual(['--', turn.args[turn.args.indexOf('--') + 1]]);
+    expect(turn.cwd).toBeUndefined();
+  });
+
+  it('a ct without the flags: every activity call is byte-identical to today (`… -- <q>`, cwd = home)', async () => {
+    const h = new Harness();
+    h.facts.set('a.ts', [FACT('fa')]);
+    await h.prompt('r1');
+    h.step('r1', 1);
+    await h.tool('r1', 'read', { path: 'a.ts' });
+    const call = h.ct.matchCalls().find((c) => !c.args.includes('--help') && c.args[c.args.indexOf('--max') + 1] === '1');
+    expect(call?.args.slice(call.args.indexOf('--'))).toEqual(['--', 'a.ts']);
+    expect(call?.cwd).toBeUndefined();
+  });
+});
+
 describe('exactly-once across channels within a run and across runs', () => {
   it('a fact delivered by activity is stubbed by a later CT recall in the same run', async () => {
     const h = new Harness();

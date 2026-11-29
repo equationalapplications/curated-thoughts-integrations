@@ -59,6 +59,24 @@ describe('N1 + N2 live delivery', () => {
     expect(ct.matchCalls()[0].args.at(-1)).toBe('how do releases work');
   });
 
+  it('a flag-capable ct never puts a user-turn query in a target flag (… -- <text> stays)', async () => {
+    const ct = new FakeCt();
+    ct.pool = () => FACTS;
+    ct.matchHelp = [
+      'Usage: ct wisdom match [options]',
+      '  --path=PATH      match facts relevant to a file path',
+      '  --command=CMD    match facts relevant to a shell command',
+      '  --pattern=PAT    match facts relevant to a search pattern',
+    ].join('\n');
+    const api = boot(ct);
+    const r = await build(api, { prompt: 'p', currentUserMessage: 'how do releases work', currentUserMessageId: 'm1', messages: [] }, userCtx());
+    expect(r?.prependContext).toContain('<!-- ct-fact:w1 -->');
+    const turn = ct.matchCalls()[0];
+    expect(turn.args.at(-1)).toBe('how do releases work');
+    expect(turn.args.at(-2)).toBe('--');
+    expect(turn.cwd).toBeUndefined();
+  });
+
   it('excludes what the snapshot already carries (persisted projection) and post-filters', async () => {
     const ct = new FakeCt();
     ct.pool = () => FACTS;

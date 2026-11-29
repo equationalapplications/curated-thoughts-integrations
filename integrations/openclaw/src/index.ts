@@ -173,6 +173,10 @@ function makeState(api: OpenClawApiLike, deps: PluginDeps): PluginState {
     spawnFn,
     locator,
     recordVerbose: openclawVerboseRecorder(logger, deps.env ?? process.env),
+    // The brain env the child of a flag-form `--path` match runs with (the
+    // root safety check reads it); read per call, so a later registration's
+    // env is honoured (see the state.env re-resolve in register()).
+    env: () => state.env,
   });
   const breaker = new Breaker(undefined, undefined, deps.now);
   const state: PluginState = {

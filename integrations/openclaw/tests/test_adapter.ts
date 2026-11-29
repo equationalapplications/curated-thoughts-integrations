@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import type { SpawnFn, SpawnOutcome } from '@equational-applications/ct-wisdom-core';
 import {
@@ -170,5 +173,143 @@ describe('wisdomMatch capability probe', () => {
   it('reports spawn when no ct binary is found', async () => {
     const fn: SpawnFn = async () => ok('impostor');
     expect((await adapterWith(fn).wisdomMatch('q', 2, [])).outcome).toBe('spawn');
+  });
+});
+
+describe('activity target flags (spec 2026-11-28 §4)', () => {
+  const HELP_WITH_FLAGS = [
+    'Usage: ct wisdom match [options]',
+    '  --path=PATH      match facts relevant to a file path',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+  const HELP_PLAIN = 'Usage: ct wisdom match [options]\n  --json  emit JSON';
+  const HELP_CRLF = HELP_WITH_FLAGS.split('\n').join('\r\n');
+  // `--path-prefix` must NOT count as `--path`.
+  const HELP_PATH_PREFIX = [
+    'Usage: ct wisdom match [options]',
+    '  --path-prefix=P  prefix for path lookups',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+
+  interface Rec { args: string[]; cwd?: string }
+
+  function flagAdapter(help: string, opts: { env?: () => NodeJS.ProcessEnv; matchCode?: number } = {}, log: Rec[] = []): OpenClawWisdomAdapter {
+    const fn: SpawnFn = async (spec) => {
+      log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+      if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+      if (spec.args[2] === '--help') return ok(help);
+      return ok(JSON.stringify({ entries: [], corrections: [] }), opts.matchCode ?? 0);
+    };
+    const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
+    return new OpenClawWisdomAdapter({ spawnFn: fn, locator, ...(opts.env ? { env: opts.env } : {}) });
+  }
+
+  const isHelp = (r: Rec) => r.args.at(-1) === '--help';
+
+  it('two concurrent first calls share the warming promise: ONE --help spawn and both go flag form', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-flags-a-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) }, log);
+      const [p, c] = await Promise.all([
+        a.wisdomMatch('a.ts', 1, [], undefined, { kind: 'path', root }),
+        a.wisdomMatch('pnpm test', 1, [], undefined, { kind: 'command' }),
+      ]);
+      expect(p.outcome).toBe('ok');
+      expect(c.outcome).toBe('ok');
+      expect(log.filter(isHelp)).toHaveLength(2); // locator identity probe + ONE capability probe
+      const pathMatch = log.find((r) => r.args.at(-1) === '--path=a.ts');
+      expect(pathMatch?.cwd).toBe(root);
+      const cmdMatch = log.find((r) => r.args.at(-1) === '--command=pnpm test');
+      expect(cmdMatch?.cwd).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('with no env dep a read activity on a flag-capable ct goes positional (fails closed in core)', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-flags-b-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, {}, log); // no `env` dep
+      expect((await a.wisdomMatch('a.ts', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => !isHelp(r));
+      expect(rec?.args.slice(rec.args.indexOf('--'))).toEqual(['--', 'a.ts']);
+      expect(rec?.cwd).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resetDiscoveryAndProbeCaches clears targetFlags: the next target call re-probes and goes positional', async () => {
+    const log: Rec[] = [];
+    const a = flagAdapter(HELP_PLAIN, { env: () => ({}) }, log);
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
+    expect(log.find((r) => !isHelp(r))?.args.at(-1)).toBe('q'); // HELP_PLAIN: positional already
+    a.resetDiscoveryAndProbeCaches();
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
+    expect(log.filter(isHelp)).toHaveLength(4); // reset also drops the locator cache: identity + probe again
+    expect(log.filter((r) => !isHelp(r))[1].args.slice(-2)).toEqual(['--', 'q']);
+  });
+
+  it('downgrade: a flag call exiting non-zero (not aborted) clears capable and targetFlags; the next ready() re-probes', async () => {
+    const log: Rec[] = [];
+    const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) , matchCode: 1 }, log);
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('timeout_or_exit');
+    expect(log.filter(isHelp)).toHaveLength(2); // identity + one probe
+    // the failed call is charged once: the next call re-probes once and goes positional
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('timeout_or_exit');
+    expect(log.filter(isHelp)).toHaveLength(3); // exactly one re-probe (the locator cache survives: capability probe only)
+    expect(log.filter((r) => !isHelp(r))).toHaveLength(2); // no third match spawn
+  });
+
+  it('an aborted flag call does not clear targetFlags (no re-probe, still flag form)', async () => {
+    const log: Rec[] = [];
+    const fn: SpawnFn = async (spec) => {
+      log.push({ args: [...spec.args] });
+      if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+      if (spec.args[2] === '--help') return ok(HELP_WITH_FLAGS);
+      if (spec.args.at(-1) === '--command=aborted-q') return { code: 1, stdout: '', stderr: '', spawnError: false, timedOut: false, aborted: true };
+      return ok(JSON.stringify({ entries: [], corrections: [] }));
+    };
+    const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
+    const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
+    const abort = new AbortController();
+    abort.abort();
+    expect((await a.wisdomMatch('aborted-q', 1, [], abort.signal, { kind: 'command' })).outcome).toBe('aborted');
+    expect(log.filter(isHelp)).toHaveLength(2); // no re-probe
+    expect((await a.wisdomMatch('r', 1, [], undefined, { kind: 'command' })).outcome).toBe('ok');
+    expect(log.find((r) => r.args.at(-1) === '--command=r')).toBeTruthy(); // still flag form
+    expect(log.filter(isHelp)).toHaveLength(2);
+  });
+
+  it('CRLF help still detects the flags; a --path-prefix-only help still rejects', async () => {
+    const log: Rec[] = [];
+    const a = flagAdapter(HELP_CRLF, { env: () => ({}) }, log);
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'pattern' })).outcome).toBe('ok');
+    expect(log.find((r) => !isHelp(r))?.args.at(-1)).toBe('--pattern=q');
+    const log2: Rec[] = [];
+    const b = flagAdapter(HELP_PATH_PREFIX, { env: () => ({}) }, log2);
+    expect((await b.wisdomMatch('q', 1, [], undefined, { kind: 'pattern' })).outcome).toBe('ok');
+    expect(log2.find((r) => !isHelp(r))?.args.slice(-2)).toEqual(['--', 'q']);
+  });
+
+  it('a target that looks like a flag rides as ONE --path=<q> element, never split, never followed by --', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ocl-flags-c-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) }, log);
+      expect((await a.wisdomMatch('-weird', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => !isHelp(r));
+      expect(rec?.args.at(-1)).toBe('--path=-weird');
+      expect(rec?.args).not.toContain('--');
+      expect((await a.wisdomMatch('--max 999', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      expect(log.filter((r) => !isHelp(r))[1].args.at(-1)).toBe('--path=--max 999');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
