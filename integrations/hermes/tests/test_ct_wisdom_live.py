@@ -263,10 +263,34 @@ class TestTargetFlags(unittest.TestCase, RunPatch):
 
 class TestMatchKindCwd(unittest.TestCase, RunPatch):
     def setUp(self):
+        # F7: a developer shell with a relative/empty CURATED_BRAIN_DB (or
+        # the other brain path vars) would downgrade kind="path" to the
+        # positional form for an unrelated reason — unset the three
+        # BRAIN_PATH_VARS for every test in the class, restoring prior
+        # presence/value afterwards.
+        saved_brain_vars = {name: os.environ.get(name)
+                            for name in ct_wisdom.BRAIN_PATH_VARS}
+        for name in ct_wisdom.BRAIN_PATH_VARS:
+            os.environ.pop(name, None)
+
+        def restore_brain_vars():
+            for name, value in saved_brain_vars.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.addCleanup(restore_brain_vars)
+
         self.home = os.path.expanduser("~")
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-kind-"))
-        self.fancy = os.path.join(tempfile.mkdtemp(prefix="ct-live kind-"), "répertoire")
+        self.root = os.path.realpath(self._mkdtemp("ct-live-kind-"))
+        self.fancy = os.path.join(self._mkdtemp("ct-live kind-"), "répertoire")
         os.makedirs(self.fancy)
+
+    def _mkdtemp(self, prefix, **kwargs):
+        # F6: every temp dir registers its cleanup immediately.
+        d = tempfile.mkdtemp(prefix=prefix, **kwargs)
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
 
     def _seen(self):
         seen = []
@@ -308,6 +332,25 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
                 self.assertEqual(cmd[-2:], ["--", "q"], cwd)
                 self.assertEqual(kwargs["cwd"], self.home)
 
+    def test_safe_root_empty_brain_db_downgrades_but_clean_env_keeps_flags(self):
+        # F8: force the brain check to matter — a SAFE root with an EMPTY
+        # CURATED_BRAIN_DB must downgrade to the home `-- q` positional
+        # form, and the SAME root with no brain override must keep the
+        # flag form (so the assertions fail if the matcher ignored
+        # CURATED_BRAIN_DB).
+        seen = self._seen()
+        with mock.patch.dict(os.environ, {"CURATED_BRAIN_DB": ""}):
+            ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        cmd, kwargs = seen[0]
+        self.assertEqual(cmd[-2:], ["--", "q"])
+        self.assertEqual(kwargs["cwd"], self.home)
+        seen = self._seen()
+        ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        cmd, kwargs = seen[0]
+        self.assertEqual(cmd[-1], "--path=q")
+        self.assertNotIn("--", cmd)
+        self.assertEqual(kwargs["cwd"], self.root)
+
     def test_relative_ct_downgrades(self):
         seen = self._seen()
         ct_wisdom_live.match_wisdom("ct", "q", 2, [], kind="path", cwd=self.root)
@@ -331,8 +374,12 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
         self.assertEqual(kwargs["cwd"], self.fancy)
 
     def test_removed_root_is_cwd_gone_when_ct_is_a_file(self):
-        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-"))
-        ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-ct-"))
+        # F6: the removed root and the ctbin dir live inside a MANAGED
+        # parent, so cleanup still removes them even if the mock never
+        # fires.
+        parent = self._mkdtemp("ct-live-gone-parent-")
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-", dir=parent))
+        ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-ct-", dir=parent))
         fake_ct = os.path.join(ct_dir, "ctbin")
         with open(fake_ct, "w") as handle:
             handle.write("#!/bin/sh\n")
@@ -349,7 +396,8 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
         self.assertEqual(cls, "cwd_gone")
 
     def test_removed_root_with_missing_ct_is_spawn(self):
-        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone2-"))
+        parent = self._mkdtemp("ct-live-gone2-parent-")
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone2-", dir=parent))
 
         def handler(cmd, *a, **k):
             shutil.rmtree(root)

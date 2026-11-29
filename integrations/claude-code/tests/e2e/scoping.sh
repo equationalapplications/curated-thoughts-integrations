@@ -122,8 +122,16 @@ areas:
   demo:
     - "nested/**"
 EOF
-CURATED_EMBED_STUB=constant8 HOME="$HOME_S" CURATED_BRAIN_DIR="$BRAIN" \
-  "$CT" ingest --yes >"$OUT/ingest.log" 2>&1 || die "ingest failed (see $OUT/ingest.log)"
+# Sanitized environment for the DIRECT ct invocations (brain setup + smoke
+# match): `env -i` carries only the scratch variables, so an exported
+# CURATED_BRAIN_DB in the operator's shell (which takes precedence over
+# CURATED_BRAIN_DIR at CT d537c15b) can never point brain setup or matching
+# at the live brain. Sanitizing HOOK_ENV alone happens too late to protect
+# these setup calls.
+CT_E2E_ENV=(env -i PATH="$PATH" HOME="$HOME_S" TMPDIR="${TMPDIR:-/tmp}"
+  CURATED_BRAIN_DIR="$BRAIN" CURATED_EMBED_STUB=constant8)
+"${CT_E2E_ENV[@]}" "$CT" ingest --yes >"$OUT/ingest.log" 2>&1 \
+  || die "ingest failed (see $OUT/ingest.log)"
 [ -f "$BRAIN/brain.db" ] || die 'brain.db was not created'
 
 # Fixture rows: entities (hub-demo, org-demo, hub-other) and facts with the
@@ -205,7 +213,8 @@ then
 fi
 
 # Smoke: the real gate opens under the stub and returns exactly one entry.
-CURATED_EMBED_STUB=constant8 HOME="$HOME_S" CURATED_BRAIN_DIR="$BRAIN" \
+# Same sanitized env as the ingest: never the live brain.
+"${CT_E2E_ENV[@]}" \
   "$CT" wisdom match --json --max 1 -- pnpm test >"$OUT/smoke.json" 2>"$OUT/smoke.err" \
   || die "smoke match failed: $(cat "$OUT/smoke.err")"
 check '1 brain: config, areas file (nested/ only), ingest + fixture facts (area, 12 repo, org, foreign); the real gate opens' \

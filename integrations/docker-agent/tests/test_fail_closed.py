@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -349,17 +350,16 @@ class TargetFlagTests(unittest.TestCase):
         # Defensive: the fake never touches the real memo.
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
         self.fake.flags = None
-        # m1: the swap must not leak into later tests — snapshot the shared
-        # fixture binary and restore it via a registered cleanup (closed
-        # handle, no ResourceWarning).
-        with open(FAKE_CT, "rb") as handle:
-            fixture = handle.read()
-
-        def restore_fixture():
-            with open(FAKE_CT, "wb") as handle:
-                handle.write(fixture)
-
-        self.addCleanup(restore_fixture)
+        # m1: the swap must not leak into other tests — use a PRIVATE copy of
+        # the fixture binary inside this test's Env dir and point discovery
+        # at it before the first hook call, so the append below only ever
+        # touches the copy (overlapping runs cannot corrupt the shared
+        # fixture). The copy dies with the Env cleanup.
+        private_ct = os.path.join(self.e.wdir, "fake-ct-swap")
+        os.makedirs(self.e.wdir, exist_ok=True)
+        shutil.copyfile(FAKE_CT, private_ct)
+        os.chmod(private_ct, 0o755)
+        self.fake.PATH = private_ct
         # Only the ACTIVITY probe (the second one) learns the flags and swaps
         # the binary: find_ct's probe in the llm call sees an intact binary,
         # so the tool event genuinely runs memo-miss -> ct.json-miss -> probe
@@ -370,7 +370,7 @@ class TargetFlagTests(unittest.TestCase):
             seen["n"] += 1
             if seen["n"] >= 2:
                 self.fake.probe_sets_flags = True
-                with open(FAKE_CT, "a", encoding="utf-8") as handle:
+                with open(private_ct, "a", encoding="utf-8") as handle:
                     handle.write("+")  # the binary changes under the probe
 
         self._probe_wrapper(learn_and_swap_from_second_probe, lambda: None)

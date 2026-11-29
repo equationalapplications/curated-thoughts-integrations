@@ -62,14 +62,20 @@ def main(argv):
         print(json.dumps({"wiki": facts.get("recall", [])}))
         return 0
     if argv[:2] == ["wisdom", "match"]:
-        query = argv[argv.index("--") + 1] if "--" in argv else ""
-        if _targets_knob():
-            # The flags form: the target is the last argv element, in the
-            # `=` form, with no `--`.
-            for arg in argv:
-                for flag in ("--path=", "--command=", "--pattern="):
-                    if arg.startswith(flag):
-                        query = arg.split("=", 1)[1]
+        if "--" in argv:
+            # The verbatim positional form: everything after `--` is the
+            # query — never parse target flags out of the tail (a query
+            # ending in `-- --pattern=TODO` is a positional, not a target).
+            query = argv[argv.index("--") + 1]
+        else:
+            query = ""
+            if _targets_knob():
+                # The flags form: the target is the last argv element, in
+                # the `=` form, with no `--`.
+                for arg in argv:
+                    for flag in ("--path=", "--command=", "--pattern="):
+                        if arg.startswith(flag):
+                            query = arg.split("=", 1)[1]
         exclude = {a.split("=", 1)[1] for a in argv if a.startswith("--exclude=")}
         entries = [dict(f, provenance=f.get("provenance", "user_stated"), score=0.8)
                    for f in facts.get("match", {}).get(query, []) if f["id"] not in exclude]

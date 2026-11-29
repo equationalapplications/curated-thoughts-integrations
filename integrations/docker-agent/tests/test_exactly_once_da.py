@@ -145,14 +145,24 @@ class ExactlyOnceTests(unittest.TestCase):
         `kind`/`cwd`, and exactly-once still holds across every channel."""
         kinds = Counter()
         self.from_brief = self.from_recall = 0
+        # F4 guard: the flag-form match-kind counts are vacuous if the hook
+        # drops every flag-form activity block. Track the facts from
+        # flag-form matches and the fact ids that actually reach the model
+        # in tool responses; at least one flag-form fact must be delivered.
+        flag_facts, delivered = set(), set()
         for seed in range(self.SESSIONS):
             with self.subTest(seed=seed):
-                self.run_session(seed, kinds, share=0.5)
+                self.run_session(seed, kinds, share=0.5,
+                                 flag_facts=flag_facts, delivered=delivered)
         self.assertGreater(sum(count for k, count in kinds.items() if k[0] is not None),
                            0, "the flag-capable share actually exercised the flags")
         self.assertGreater(kinds[(None, None)], 0, "the positional share was exercised too")
+        self.assertGreater(len(flag_facts & delivered), 0,
+                           "at least one fact from a flag-form match reached the "
+                           "model in a tool response")
 
-    def run_session(self, seed, kinds=None, share=0.0):
+    def run_session(self, seed, kinds=None, share=0.0, flag_facts=None,
+                    delivered=None):
         kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
         # A separate generator for the share draw: the main `rng` sequence
@@ -162,7 +172,12 @@ class ExactlyOnceTests(unittest.TestCase):
         e = Env()
         try:
             def match(query):
-                return [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
+                facts = [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
+                if flag_facts is not None and fake.kinds and fake.kinds[-1] != (None, None):
+                    # match_wisdom appended THIS call's (kind, cwd) just before
+                    # invoking the callable: the match was flag-form.
+                    flag_facts.update(f["id"] for f in facts)
+                return facts
 
             boot = rng.sample(UNIVERSE, 3)
             brief = None
@@ -196,7 +211,13 @@ class ExactlyOnceTests(unittest.TestCase):
                     for step in range(1, rng.randint(1, 5) + 1):
                         host.request(sid, history, step)
                         if rng.random() < 0.8:
-                            history.extend(host.batch(sid, rng.randint(1, 4)))
+                            batch_msgs = host.batch(sid, rng.randint(1, 4))
+                            if delivered is not None:
+                                for m in batch_msgs:
+                                    if m.get("role") == "tool":
+                                        delivered.update(
+                                            MARKER_RE.findall(m.get("content") or ""))
+                            history.extend(batch_msgs)
                     final = host.request(sid, history, 99)
                     self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})

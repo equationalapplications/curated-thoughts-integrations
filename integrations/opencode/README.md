@@ -81,7 +81,8 @@ works as before.
   a path target is sent as `--path=` with the project root as cwd, command
   and search targets as `--command=`/`--pattern=` from home; an older `ct`
   gets the positional form, and a downgrade at the same path re-probes on
-  the next call. Concept-level reach still needs a calibrated activity
+  a later eligible ACTIVITY call after the clearing failure (a user-turn
+  match never requests the target probe). Concept-level reach still needs a calibrated activity
   floor for the brain's embedding profile. `apply_patch` calls give no
   activity.
 - **Failure handling.** Failures are silent and bounded:
