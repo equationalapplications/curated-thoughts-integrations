@@ -1,5 +1,5 @@
 /**
- * match_targets.test.ts — the CT >= 3.4 target flags (`--path`, `--command`,
+ * match_targets.test.ts — the CT >= 3.8 target flags (`--path`, `--command`,
  * `--pattern`), the working-directory spawn for `--path`, the root safety
  * check, and the `cwd_gone` outcome (spec 2026-11-28-activity-targets §4/§6.2).
  */

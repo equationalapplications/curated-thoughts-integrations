@@ -73,8 +73,8 @@ def _help_has_target_flags(text):
     """True when clap help text advertises all three target flags (`--path`,
     `--command`, `--pattern`). Approximate flag-name matching (the
     target-flag regex, spec §6.2): each flag may appear anywhere, but a
-    longer flag that merely
-    starts with one (`--path-prefix`) is not a match. CRLF help counts."""
+    longer flag that merely starts with one (`--path-prefix`) is not a
+    match. CRLF help counts."""
     return all(
         re.search(r"(?:^|[\s\[,])--%s(?=[\s=<\]]|$)" % flag, text, re.M) is not None
         for flag in ("path", "command", "pattern"))

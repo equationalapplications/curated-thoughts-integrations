@@ -223,7 +223,7 @@ function fakeCtFor(
   opts: { flags?: boolean } = {},
 ): SpawnFn {
   // Flag-capable stub: the help advertises the target flags and the query may
-  // ride `--<kind>=<q>` (CT >= 3.4) instead of after `--`.
+  // ride `--<kind>=<q>` (CT >= 3.8) instead of after `--`.
   const help = opts.flags
     ? 'Usage: ct wisdom match\n  --path=PATH\n  --command=CMD\n  --pattern=PAT\n'
     : '';

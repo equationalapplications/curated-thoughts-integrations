@@ -1524,8 +1524,8 @@ class TestBrief(unittest.TestCase):
         # closed on `env === undefined` instead. Tests only — neither side
         # changes behavior (Fable MINOR 1).
         self.assertTrue(ct_wisdom.root_cwd_ok(self.proj, self.proj, None))
-        self.assertTrue(ct_wisdom.brief_cwd(self.proj, self.proj, None),
-                        self.proj)
+        self.assertEqual(ct_wisdom.brief_cwd(self.proj, self.proj, None),
+                         self.proj)
         # control: a non-absolute ct_path still fails with env=None
         self.assertFalse(ct_wisdom.root_cwd_ok(self.proj, "ct", None))
 
