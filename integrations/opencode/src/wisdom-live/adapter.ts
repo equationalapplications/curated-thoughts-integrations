@@ -350,7 +350,7 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
    */
   private readonly unpersisted = new Map<string, Map<string, Pending>>();
   private readonly now: () => number;
-  /** The spawn env (deps.env ?? process.env): discovery, spawns and the root safety check. */
+  /** The resolved brain env: the root safety check and the flag-form `opts`. */
   private readonly env: NodeJS.ProcessEnv;
   /** Whether the last rebuild saw any persisted user row (LD4 first-turn rule). */
   private readonly userHistory = new Map<string, boolean>();
@@ -373,7 +373,7 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     this.fetchSession = deps.fetchSession ?? (async () => null);
     this.invalidateDiscovery = deps.invalidateDiscovery ?? invalidateAcceptedPath;
     this.now = deps.now ?? (() => Date.now());
-    this.env = deps.env ?? process.env;
+    this.env = deps.env;
   }
 
   /** TEST-ONLY: drop all process state. */
@@ -683,15 +683,19 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
           }
         : undefined;
     const res = await coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal, opts);
-    // A failed match re-probes on the next call: a ct that lost `wisdom
-    // match` in place (a downgrade at the same path) then latches quietly
-    // instead of charging the breaker on every query. With a stale flag
-    // capability cached, the downgrade also drops it, so the next call
-    // re-probes and goes back to the positional form.
+    // A FLAG-form failure re-probes on the next call: a ct downgraded in
+    // place must not keep sending the flag form it now rejects, so the
+    // stale flag capability is dropped with the probe. OpenCode scope: only
+    // a flag-form call clears the caches — a positional-only ct downgraded
+    // in place keeps failing and still charges the breaker on every query
+    // (the plan allows this difference from DeepSeek's any-failure reset).
+    // A transient `timedOut` also clears them, so the next query spends a
+    // `--help` spawn first: intentional per the spec (a stale capability is
+    // not worth caching across an unexplained timeout) — do not "fix".
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
     // re-probe would spend the next query's budget.
-    if (opts?.kind && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+    if (opts !== undefined && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.probedPath = null;
       this.targetFlags = false;
     }

@@ -76,7 +76,7 @@ if (argv[0] === 'wisdom' && argv[1] === 'brief') {
           '',
         ].join('\n'),
       );
-      process.exit(0);
+      process.exit(Number(process.env.CT_STUB_MATCH_HELP_EXIT ?? '0'));
     }
     process.stdout.write('usage: ct wisdom match [--json] [--max N] [--exclude=ID] -- QUERY\n');
     process.exit(Number(process.env.CT_STUB_MATCH_HELP_EXIT ?? '0'));
