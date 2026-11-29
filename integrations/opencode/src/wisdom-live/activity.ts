@@ -138,7 +138,7 @@ export function activityHost(adapter: OpenCodeWisdomAdapter): ActivityHost {
     rebuildLedger: (session) => views.get(session.id) ?? EMPTY_LEDGER,
     cacheLedger: (session, ledger) => adapter.cacheLedger(session, ledger),
     cachedLedger: (session) => adapter.cachedLedger(session),
-    wisdomMatch: (query, max, exclude, signal) => adapter.wisdomMatch(query, max, exclude, signal),
+    wisdomMatch: (query, max, exclude, signal, target) => adapter.wisdomMatch(query, max, exclude, signal, target),
     isCtRecallResult: (result) => adapter.isCtRecallResult(result),
     envelopeFactIds: (result) => adapter.envelopeFactIds(result),
     rewriteEnvelopeStub: (result, repeats, newIds) => adapter.rewriteEnvelopeStub(result, repeats, newIds),

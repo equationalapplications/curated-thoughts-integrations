@@ -80,6 +80,8 @@ interface SimOptions {
   sessionThrows?: boolean;
   /** Exit code of `ct wisdom match --help` (non-zero latches the capability off). */
   helpExit?: number;
+  /** Stdout of `ct wisdom match --help` (default: no target flags advertised). */
+  helpText?: string;
   /** CT answer for user-turn queries (`--max 2`). */
   userAnswer?: (query: string) => Entry[];
   sessions?: Record<string, { parentID?: string; directory?: string } | null>;
@@ -94,13 +96,15 @@ function makeSim(opts: SimOptions = {}) {
   const rows: Record<string, Row[]> = {};
   const sessions = opts.sessions ?? { P: { directory: work } };
   const argvs: string[][] = [];
+  const spawnCwds: Array<string | undefined> = [];
   const killed: string[] = [];
   let historyFetches = 0;
   let sessionFetches = 0;
   let seq = 0;
   const spawnFn: SpawnFn = async (spec) => {
-    if (spec.args.includes('--help')) return { ...done(''), code: opts.helpExit ?? 0 };
+    if (spec.args.includes('--help')) return { ...done(opts.helpText ?? ''), code: opts.helpExit ?? 0 };
     argvs.push(spec.args);
+    spawnCwds.push(spec.cwd);
     const query = spec.args[spec.args.length - 1] ?? '';
     const max = Number(spec.args[spec.args.indexOf('--max') + 1]);
     if (max === 1) {
@@ -205,6 +209,7 @@ function makeSim(opts: SimOptions = {}) {
   const lastMessageID = (session: string) => rows[session]!.at(-1)!.info.id;
   return {
     hooks, rows, argvs, activityCalls, queries, userTurn, step, undo, lastMessageID, killed,
+    cwdOf: (i: number) => spawnCwds[i],
     historyFetches: () => historyFetches,
     sessionFetches: () => sessionFetches,
     adapter: built.adapter,
@@ -702,5 +707,41 @@ describe('cross-host breaker rule (core recordActivityBudgetMiss, openclaw 0.3.1
       await tick();
     }
     expect(sim.queries()).toEqual(commands.slice(0, FAILS));
+  });
+});
+
+describe('activity target flags through the activityHost wrapper', () => {
+  const HELP_WITH_FLAGS = [
+    'Usage: ct wisdom match [options]',
+    '  --path=PATH      match facts relevant to a file path',
+    '  --command=CMD    match facts relevant to a shell command',
+    '  --pattern=PAT    match facts relevant to a search pattern',
+  ].join('\n');
+
+  it('a read activity reaches CT in flag form: `--path=<target>`, one element, cwd = the real session root', async () => {
+    const sim = makeSim({ helpText: HELP_WITH_FLAGS, answer: () => [fact('f')] });
+    await sim.step('P', [{ tool: 'read', args: { filePath: 'src/index.ts' } }]);
+    const [a] = sim.activityCalls();
+    expect(a!.at(-1)).toBe('--path=src/index.ts');
+    expect(a!).not.toContain('--');
+    // The child runs in the session root (the symlink-resolved real path;
+    // beforeEach realises `tmp`), the query relative to it.
+    expect(sim.cwdOf(sim.argvs.indexOf(a!))).toBe(work);
+  });
+
+  it('with no flags in the help, the same read activity stays `-- <bare target>` (today\'s argv, cwd = home)', async () => {
+    const sim = makeSim({ answer: () => [fact('f')] });
+    await sim.step('P', [{ tool: 'read', args: { filePath: 'src/index.ts' } }]);
+    const [a] = sim.activityCalls();
+    expect(a!.slice(a!.indexOf('--'))).toEqual(['--', 'src/index.ts']);
+    expect(sim.cwdOf(sim.argvs.indexOf(a!))).toBeUndefined();
+  });
+
+  it('a user turn never uses a target even when the help advertises the flags', async () => {
+    const sim = makeSim({ helpText: HELP_WITH_FLAGS, userAnswer: () => [fact('uf')] });
+    await sim.userTurn('P', 'plain question');
+    const turn = sim.argvs.find((a) => a[a.indexOf('--max') + 1] === '2')!;
+    expect(turn.slice(turn.indexOf('--'))).toEqual(['--', 'plain question']);
+    expect(sim.cwdOf(sim.argvs.indexOf(turn))).toBeUndefined();
   });
 });

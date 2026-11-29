@@ -6,6 +6,7 @@
  * POSIX-only: the stub is a shebang script.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -445,5 +446,37 @@ describe.skipIf(!posix)('verbose mode (spec 2026-10-16-wisdom-verbose-mode-desig
     const first = await h.turn('ses_v', 'how do I deploy?');
     const second = await h.turn('ses_v', 'and again?');
     expect([strip(first), strip(second)]).toEqual(off);
+  });
+});
+
+describe('CT_STUB_MATCH_TARGETS stub knob', () => {
+  const stubPath = join(HERE, 'fixtures', 'ct-stub.mjs');
+  const runStub = (args: string[], env: Record<string, string>) =>
+    spawnSync(process.execPath, [stubPath, ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, CT_STUB_LOG: '', ...env },
+    });
+
+  it('`match --help` prints the three flags in clap form (with `--path-prefix` absent)', () => {
+    const r = runStub(['wisdom', 'match', '--help'], { CT_STUB_MATCH_TARGETS: '1' });
+    expect(r.status).toBe(0);
+    for (const flag of ['--path', '--command', '--pattern']) expect(r.stdout).toContain(flag);
+    expect(r.stdout).not.toContain('--path-prefix');
+  });
+
+  it('without the knob, `match --help` is today\'s output', () => {
+    const r = runStub(['wisdom', 'match', '--help'], {});
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('-- QUERY');
+    expect(r.stdout).not.toContain('--path');
+  });
+
+  it('the match query is the flag value when a flag target is present, else the value after `--`', () => {
+    const env = { CT_STUB_MATCH: JSON.stringify([fact('f1')]), CT_STUB_MATCH_TARGETS: '1' };
+    const flag = runStub(['wisdom', 'match', '--json', '--max', '2', '--path=src/index.ts'], env);
+    expect(JSON.parse(flag.stdout).query).toBe('src/index.ts');
+    expect(JSON.parse(flag.stdout).entries.map((e: { id: string }) => e.id)).toEqual(['f1']);
+    const positional = runStub(['wisdom', 'match', '--json', '--max', '2', '--', 'plain q'], env);
+    expect(JSON.parse(positional.stdout).query).toBe('plain q');
   });
 });

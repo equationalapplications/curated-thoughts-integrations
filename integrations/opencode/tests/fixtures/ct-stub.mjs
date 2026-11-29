@@ -63,6 +63,21 @@ if (argv[0] === 'wisdom' && argv[1] === 'brief') {
   process.exit(0);
 } else if (argv[0] === 'wisdom' && argv[1] === 'match') {
   if (argv.includes('--help')) {
+    if (process.env.CT_STUB_MATCH_TARGETS === '1') {
+      process.stdout.write(
+        [
+          'Usage: ct wisdom match [OPTIONS] -- <QUERY>',
+          '      --path <PATH>        match facts relevant to a file path',
+          '      --command <CMD>      match facts relevant to a shell command',
+          '      --pattern <PATTERN>  match facts relevant to a search pattern',
+          '      --max <N>            max entries',
+          '      --exclude <ID>       exclude an id',
+          '      --json               emit JSON',
+          '',
+        ].join('\n'),
+      );
+      process.exit(0);
+    }
     process.stdout.write('usage: ct wisdom match [--json] [--max N] [--exclude=ID] -- QUERY\n');
     process.exit(Number(process.env.CT_STUB_MATCH_HELP_EXIT ?? '0'));
   }
@@ -72,9 +87,13 @@ if (argv[0] === 'wisdom' && argv[1] === 'brief') {
     const maxAt = argv.indexOf('--max');
     const max = maxAt >= 0 ? Number(argv[maxAt + 1]) : 2;
     const exclude = new Set(argv.filter((a) => a.startsWith('--exclude=')).map((a) => a.slice('--exclude='.length)));
+    // With CT_STUB_MATCH_TARGETS=1 the query is the flag target's value when
+    // a `--<kind>=` flag is present, else the value after `--`.
+    const flagTarget = argv.find((a) => /^--(path|command|pattern)=/.test(a));
+    const query = flagTarget !== undefined ? flagTarget.slice(flagTarget.indexOf('=') + 1) : (argv[argv.indexOf('--') + 1] ?? '');
     let entries = max === 1 && process.env.CT_STUB_MATCH_ACTIVITY ? json('CT_STUB_MATCH_ACTIVITY', []) : json('CT_STUB_MATCH', []);
     if (process.env.CT_STUB_IGNORE_EXCLUDE !== '1') entries = entries.filter((e) => !exclude.has(e.id));
-    process.stdout.write(JSON.stringify({ entries: entries.slice(0, max), corrections: [] }));
+    process.stdout.write(JSON.stringify({ entries: entries.slice(0, max), corrections: [], query }));
     process.exit(0);
   }
 } else {
