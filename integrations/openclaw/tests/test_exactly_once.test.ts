@@ -41,7 +41,7 @@ function mulberry32(seed: number): () => number {
 }
 
 const POOL: Fact[] = Array.from({ length: 40 }, (_, i) => ({ id: `f${i}`, title: `Fact ${i}`, text: `body ${i}` }));
-/** Help text of a ct that understands the `--<kind>=` target form (spec §6.1/§6.3). */
+/** Help text of a ct that understands the `--<kind>=` target form (spec §6.1/§6.2). */
 const HELP_WITH_FLAGS = [
   'Usage: ct wisdom match [options]',
   '  --path=PATH      match facts relevant to a file path',

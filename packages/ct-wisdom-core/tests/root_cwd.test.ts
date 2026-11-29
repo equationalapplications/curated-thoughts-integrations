@@ -25,7 +25,7 @@ describe('rootCwdOk env divergence pin (Fable MINOR 1)', () => {
     expect(core.rootCwdOk('rel/dir', ct, {})).toBe(false);
   });
 
-  it('exports BRAIN_PATH_VARS alongside rootCwdOk, and no longer exports isDir/isFile (the package-root export surface)', () => {
+  it('exports BRAIN_PATH_VARS alongside rootCwdOk and does not export isDir/isFile (the package-root export surface)', () => {
     expect(core.rootCwdOk).toBeDefined();
     expect(core.BRAIN_PATH_VARS).toContain('CURATED_BRAIN_DIR');
     expect(core.BRAIN_PATH_VARS).toContain('CURATED_BRAIN_DB');

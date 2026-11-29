@@ -791,11 +791,13 @@ def drop_ct_targets(wdir, view, path):
 
     Bounds: the read-modify-write assumes single-flight per workspace — a
     concurrent hook's update between the read and the write is lost
-    (bounded: the next probe write (in `find_ct` or `activity_targets`)
-    heals a lost `targets` answer; a lost concurrent `brief` update is
-    not healed (bounded, self-healing on the next full record rewrite)).
-    The drop also does not re-check expiry/signature; that is harmless,
-    since `read_ct_cache` still treats an expired record as expired."""
+    (bounded: a lost `targets` answer is healed by the next probe write,
+    normally in `activity_targets` — after a drop the record still carries
+    `capable`, so `find_ct` returns on the cache hit and never writes); a
+    lost concurrent `brief` update is re-learned by the next SessionStart
+    brief probe. The drop does not re-check expiry/signature; that is
+    harmless, since `read_ct_cache` still treats an expired record as
+    expired."""
     try:
         with open(_ct_cache_path(wdir), encoding="utf-8") as handle:
             data = json.load(handle)

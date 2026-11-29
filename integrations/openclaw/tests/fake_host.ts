@@ -36,7 +36,7 @@ export class FakeCt {
   /**
    * Stdout for the `wisdom match --help` capability probe when capable.
    * A help text advertising the three target flags (`--path/--command/--pattern`)
-   * makes the adapter send flag-form activity targets (spec §6.1/§6.3).
+   * makes the adapter send flag-form activity targets (spec §6.1/§6.2).
    */
   matchHelp: string | null = null;
   capable = true;
