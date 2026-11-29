@@ -175,8 +175,9 @@ export async function wisdomMatch(
   let outcome = classify(raw);
   // A launch error against a working directory that has since vanished, with
   // the CT binary itself still present, is a vanished session root, not a
-  // broken CT: transient, so the engine resets the discovery cache instead
-  // of tripping the breaker (spec §8).
+  // broken CT: transient, so the engine neither resets caches nor trips the
+  // breaker for it (spec §8; runActivityMatch returns it before the 'spawn'
+  // branch that resets).
   if (outcome === 'spawn' && raw.launchError === true && cwd !== undefined && !isDir(cwd) && isFile(ctPath)) {
     outcome = 'cwd_gone';
   }
