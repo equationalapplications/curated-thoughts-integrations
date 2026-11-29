@@ -119,7 +119,9 @@ def has_match_capability(ct_path):
     with _capability_lock:
         if ct_path not in _capability:
             _capability[ct_path] = proc.returncode == 0
-            _targets[ct_path] = flags
+            # Gate on returncode too: a non-zero --help that still prints the
+            # flags must not set _targets=True while _capability is False.
+            _targets[ct_path] = flags and proc.returncode == 0
         return _capability[ct_path]
 
 
@@ -164,9 +166,12 @@ def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
     when `ct_wisdom.root_cwd_ok` allows it (the root is then the child's
     process cwd and never appears in the argv); `--command=` and
     `--pattern=` always run at home. An unsafe or missing root downgrades
-    to the positional form at home. On an OSError, the new class
-    `cwd_gone` means the root cwd vanished mid-call (no breaker charge, no
-    cache reset); anything else is `spawn`.
+    to the positional form at home. On an OSError while the root is the
+    child's cwd, ct still a file → class `cwd_gone`: the root cwd
+    vanished mid-call (no breaker charge, no cache reset); anything else is
+    `spawn`. Note this Python classification is looser than the TS
+    `launchError` check — any OSError under those conditions is classed
+    `cwd_gone`, not just a launch failure.
     """
     home = os.path.expanduser("~")
     tail = ["--", text]
@@ -191,6 +196,8 @@ def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
     except subprocess.TimeoutExpired:
         return None, "timeout"
     except OSError:
+        # Looser than the TS launchError check: any OSError while the root
+        # cwd has vanished (ct still a file) classes as cwd_gone.
         if (cwd is not None and spawn_cwd == cwd
                 and not os.path.isdir(cwd) and os.path.isfile(ct_path)):
             return None, "cwd_gone"

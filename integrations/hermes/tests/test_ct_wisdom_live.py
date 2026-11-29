@@ -157,19 +157,16 @@ class TestTargetFlags(unittest.TestCase, RunPatch):
 
     def test_probe_with_flags_memoizes_capability_and_targets(self):
         calls = []
-        seen_targets = {}
 
         def handler(cmd, *a, **k):
             calls.append(cmd)
-            ct_wisdom_live._targets.clear()
             return subprocess.CompletedProcess(cmd, 0, CLAP_FLAGS.encode(), b"")
 
         self._patch_run(handler)
         self.assertTrue(ct_wisdom_live.has_match_capability(CT))
         self.assertEqual(calls, [[CT, "wisdom", "match", "--help"]])
+        # One probe run fills both memos; has_target_flags reads memo only.
         self.assertIs(ct_wisdom_live._targets.get(CT), True)
-        seen_targets[CT] = ct_wisdom_live._targets[CT]
-        self.assertTrue(seen_targets[CT])
         self.assertIs(ct_wisdom_live._capability.get(CT), True)
 
     def test_help_without_flags_memoizes_false(self):

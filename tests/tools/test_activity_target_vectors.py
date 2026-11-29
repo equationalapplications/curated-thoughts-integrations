@@ -183,7 +183,11 @@ class TestActivityTargetVectors(unittest.TestCase):
                 self.assertIsNotNone(a)
                 self.assertEqual(act.query_for(a), case["expected_query"])
                 self.assertEqual(a.line, case["expected_line"])
-                self.assertNotIn(world.tmp, repr(a))
+                # root is process-cwd material by design (namedtuple repr is
+                # diagnostic); the delivery surfaces are the line, the query
+                # and the rendered block — none may carry the world's temp path.
+                self.assertNotIn(world.tmp, a.line)
+                self.assertNotIn(world.tmp, act.query_for(a))
                 # R4: the visible label is built from the same sanitized line.
                 block = act.render_activity_block(
                     {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)

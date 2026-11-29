@@ -948,6 +948,8 @@ def activity_for(tool_name, args, cwd=None, env=None, task_id=None):
     pattern = search_target(args.get("pattern"), env, names)
     if pattern is None:
         return None
+    # The root from path_of is deliberately discarded (`_`): search never
+    # runs in a project root, so nothing downstream may receive one.
     where, hit, local, _ = path_of(args.get("path")) if args.get("path") else (None, False, None, None)
     if hit:
         return None
