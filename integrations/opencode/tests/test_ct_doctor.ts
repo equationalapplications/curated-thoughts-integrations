@@ -9,10 +9,10 @@
 
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   FAIL,
@@ -20,6 +20,7 @@ import {
   UNKNOWN,
   WARN,
   checkBrainDir,
+  checkEmbedding,
   checkImportPreflight,
   checkOpencodeRegistration,
   checkSidecarBinary,
@@ -721,6 +722,163 @@ describe('CLI', () => {
       expect(res.error ?? null).toBeNull();
       expect(res.status).toBe(0);
       expect(res.stdout).toContain('Usage');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+});
+
+describe('checkEmbedding embed_profile', () => {
+  const SECRET = 'test-only-not-a-secret';
+  const EXTERNAL_PROFILE = {
+    type: 'external', model: 'z-ai/glm-4.5-air',
+    base_url: 'https://api.example.com/v1', api_key: SECRET,
+  };
+  // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:98 (OLLAMA_HOST
+  // is not in that list but checkEmbedding reads it for the Ollama probe).
+  const EMBED_KEYS = [
+    'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+    'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
+  ];
+
+  beforeEach(() => {
+    for (const k of EMBED_KEYS) delete process.env[k];
+  });
+
+  /** Write a brain config.json with the given embed_profile, fresh full
+   * content, so the file under test is always exactly what this test wrote. */
+  function brain(profile: unknown, configPath: string): string {
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, JSON.stringify({ embed_profile: profile }));
+    return configPath;
+  }
+
+  it('external profile passes from config', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
+      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('z-ai/glm-4.5-air');
+      expect(r.detail).toContain('api.example.com');
+      expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain({ ...EXTERNAL_PROFILE, api_key: '   ' }, join(brainDir, 'config.json'));
+      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(WARN);
+      const text = r.detail + (r.hint ?? '');
+      expect(text).toContain('embed_profile');
+      expect(text).toContain('config.json');
+      expect(text).not.toContain(SECRET);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('config beats env keys', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        CT_EMBED_API_KEY: 'env-key',
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('external embedder configured');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('non-string api key warns', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(
+        { ...EXTERNAL_PROFILE, api_key: 12345 as unknown as string },
+        join(brainDir, 'config.json'),
+      );
+      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      expect(checkEmbedding(undefined, env).status).toBe(WARN);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('CURATED_BRAIN_CONFIG override passes', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      // Fresh full content at the override path: the override must be the
+      // only route to PASS here.
+      const cfg = brain(EXTERNAL_PROFILE, join(home, 'elsewhere', 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        CURATED_BRAIN_CONFIG: cfg,
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('z-ai/glm-4.5-air');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('local profile warns with a hint naming embed_profile', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain({ ...EXTERNAL_PROFILE, type: 'local' }, join(brainDir, 'config.json'));
+      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(WARN);
+      expect(r.detail + (r.hint ?? '')).toContain('embed_profile');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('cloud profile warns', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain({ ...EXTERNAL_PROFILE, type: 'cloud' }, join(brainDir, 'config.json'));
+      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      expect(checkEmbedding(undefined, env).status).toBe(WARN);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('runChecks threads brainPaths into the embedding check', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
+      const env: NodeJS.ProcessEnv = {
+        PATH: join(home, 'empty-bin'),
+        HOME: home,
+        USERPROFILE: home,
+        CURATED_BRAIN_DIR: brainDir,
+        XDG_CONFIG_HOME: join(home, '.config'),
+      };
+      const rs = runChecks({ env });
+      const embedding = rs.find((r) => r.name === 'embedding-backend');
+      expect(embedding?.status).toBe(PASS);
+      expect(embedding?.detail).toContain('external embedder configured');
     } finally {
       cleanupHome(home);
     }
