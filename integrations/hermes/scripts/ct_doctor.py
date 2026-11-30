@@ -567,15 +567,35 @@ def check_vault(brain_paths=None, env=None):
     return CheckResult("vault", PASS, f"vault at {vault} exists and is readable")
 
 
-def check_embedding(env=None):
-    """(6) embedding backend hint — env keys present or Ollama reachable.
-    WARN-only: never fails, since local fastembed works without either.
+def check_embedding(brain_paths=None, env=None):
+    """(6) embedding backend hint — the brain's embed_profile config, env
+    keys present, or Ollama reachable. WARN-only: never fails, since local
+    fastembed works without any of them.
 
     `env` (a mapping) is merged over os.environ — issue #29: a caller passing
     a full env dict (e.g. the spawn-time view) gets the embedding verdict for
     THAT view, not for ambient os.environ.
     """
     merged = _merged_env(env)
+    paths = brain_paths or ct_env.resolve_brain_paths(env=merged)
+    config, _cfg_err = ct_env.read_brain_config(paths.config_path)
+    profile = (config or {}).get("embed_profile")
+    if isinstance(profile, dict) and ct_env.embed_profile_kind(config) == "external":
+        key = profile.get("api_key")
+        if isinstance(key, str) and key.strip():
+            model = profile.get("model")
+            if isinstance(model, str) and model.strip():
+                model = model.strip()
+            else:
+                model = "(model unset)"
+            base = profile.get("base_url")
+            if not (isinstance(base, str) and base.strip()):
+                base = ct_env.DEFAULT_EXTERNAL_BASE_URL
+            return CheckResult(
+                "embedding-backend",
+                PASS,
+                f"external embedder configured: {model} @ {_host_of(base)}",
+            )
     present = [k for k in EMBED_ENV_KEYS if merged.get(k)]
     if present:
         return CheckResult(
@@ -606,10 +626,27 @@ def check_embedding(env=None):
             WARN,
             f"no embedding API key in env and Ollama not reachable at {host}",
             "Semantic search will fall back to the sidecar's local fastembed "
-            "(slower, first-run model download). For better retrieval set an "
-            "embedding API key in the environment or start Ollama "
-            "(systemctl --user start ollama, or set OLLAMA_HOST).",
+            "(slower, first-run model download). For better retrieval "
+            "configure an external embedder in the brain config "
+            '(embed_profile.type "external" with model, base_url, api_key '
+            f"in {paths.config_path}), set an embedding API key in the "
+            "environment (EMBED_API_KEY), or start Ollama (systemctl --user "
+            "start ollama, or set OLLAMA_HOST).",
         )
+
+
+def _host_of(base_url):
+    """Host of an embedder base_url, parsed like the Ollama host; a value
+    that fails to parse prints as the trimmed raw string."""
+    from urllib.parse import urlparse
+    candidate = base_url if "//" in base_url else "http://" + base_url
+    try:
+        parsed = urlparse(candidate)
+        if parsed.netloc:
+            return parsed.netloc
+    except ValueError:
+        pass
+    return base_url.strip()
 
 
 def _is_set(env, name):
@@ -1326,7 +1363,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
 
     results.append(check_brain_dir(brain_paths, env=merged))
     results.append(check_vault(brain_paths, env=merged))
-    results.append(check_embedding(env=merged))
+    results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
     results.append(

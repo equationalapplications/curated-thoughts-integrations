@@ -657,6 +657,20 @@ class FindSidecarWrapperTests(DoctorTestCase):
 
 
 class EmbeddingTests(DoctorTestCase):
+    SECRET = "test-only-not-a-secret"
+    EXTERNAL_PROFILE = {
+        "type": "external",
+        "model": "z-ai/glm-4.5-air",
+        "base_url": "https://api.example.com/v1",
+        "api_key": SECRET,
+    }
+
+    def brain(self, profile):
+        brain = self.make_brain()
+        cfg = json.loads((brain / "config.json").read_text())
+        cfg["embed_profile"] = profile
+        (brain / "config.json").write_text(json.dumps(cfg))
+
     def test_no_backend_warns_never_fails(self):
         r = ct_doctor.check_embedding()
         self.assertEqual(r.status, ct_doctor.WARN)
@@ -689,6 +703,61 @@ class EmbeddingTests(DoctorTestCase):
             self.assertEqual(r.status, ct_doctor.WARN)
         finally:
             del os.environ["CT_EMBED_API_KEY"]
+
+    def test_external_profile_passes_from_config(self):
+        self.brain(self.EXTERNAL_PROFILE)
+        r = ct_doctor.check_embedding(env={})
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("z-ai/glm-4.5-air", r.detail)
+        self.assertIn("api.example.com", r.detail)
+        self.assertNotIn(self.SECRET, r.detail + (r.hint or ""))
+
+    def test_whitespace_api_key_falls_through(self):
+        self.brain(dict(self.EXTERNAL_PROFILE, api_key="   "))
+        r = ct_doctor.check_embedding(env={})
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("embed_profile", r.hint)
+        self.assertIn("config.json", r.hint)
+
+    def test_config_profile_beats_env_key(self):
+        self.brain(self.EXTERNAL_PROFILE)
+        r = ct_doctor.check_embedding(env={"EMBED_API_KEY": "env-key"})
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("external embedder configured", r.detail)
+        self.assertNotIn("present via", r.detail)
+
+    def test_non_string_api_key_falls_through(self):
+        self.brain(dict(self.EXTERNAL_PROFILE, api_key=12345))
+        self.assertEqual(ct_doctor.check_embedding(env={}).status, ct_doctor.WARN)
+
+    def test_curated_brain_config_override(self):
+        cfg = self.make_brain() / "config.json"
+        data = json.loads(cfg.read_text())
+        data["embed_profile"] = self.EXTERNAL_PROFILE
+        elsewhere = self.fake_home / "elsewhere.json"
+        elsewhere.write_text(json.dumps(data))
+        r = ct_doctor.check_embedding(
+            env={"CURATED_BRAIN_CONFIG": str(elsewhere)}
+        )
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("api.example.com", r.detail)
+
+    def test_local_profile_warns(self):
+        self.brain({"type": "local"})
+        r = ct_doctor.check_embedding(env={})
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("embed_profile", r.hint)
+
+    def test_cloud_profile_warns(self):
+        self.brain({"type": "cloud", "model": "m", "api_key": self.SECRET})
+        self.assertEqual(ct_doctor.check_embedding(env={}).status, ct_doctor.WARN)
+
+    def test_run_checks_threads_brain_paths(self):
+        self.brain(self.EXTERNAL_PROFILE)
+        by_name = {
+            r.name: r for r in ct_doctor.run_checks(timeout=3.0, env=self.with_path())
+        }
+        self.assertEqual(by_name["embedding-backend"].status, ct_doctor.PASS)
 
 
 class NormalizerPortTests(unittest.TestCase):
