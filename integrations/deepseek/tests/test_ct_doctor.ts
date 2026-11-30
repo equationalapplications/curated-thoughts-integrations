@@ -10,6 +10,7 @@ import {
   runChecks,
   cmdCheck,
   checkDshRegistration,
+  checkEmbedding,
   checkImportPreflight,
   PASS, WARN, FAIL,
   type CheckResult,
@@ -258,5 +259,232 @@ describe('checkImportPreflight', () => {
     const r = checkImportPreflight({ brainPaths: paths });
     expect(r.status).toBe('PASS');
     expect(r.detail).not.toContain('soft-deleted');
+  });
+});
+
+describe('checkEmbedding embed_profile', () => {
+  const SECRET = 'test-only-not-a-secret';
+  const EXTERNAL_PROFILE = {
+    type: 'external', model: 'z-ai/glm-4.5-air',
+    base_url: 'https://api.example.com/v1', api_key: SECRET,
+  };
+  // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:91 (OLLAMA_HOST
+  // is not in that list but checkEmbedding reads it for the Ollama probe).
+  const EMBED_KEYS = [
+    'CT_EMBED_API_KEY', 'EMBED_API_KEY', 'OPENROUTER_API_KEY',
+    'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY',
+    'GEMINI_API_KEY', 'OLLAMA_HOST',
+  ];
+
+  beforeEach(() => {
+    for (const k of EMBED_KEYS) delete process.env[k];
+    // An ambient brain location would send runChecks() (process.env) to
+    // the real config instead of the tmp home's.
+    delete process.env.CURATED_BRAIN_CONFIG;
+    delete process.env.CURATED_BRAIN_DB;
+  });
+
+  /** Empty spawn-style env, isolated to the tmp home so the check never
+   * resolves the real ~/.brain. */
+  function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+    return {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PATH: '',
+      // Dead host: connection refused immediately, so the WARN-path tests
+      // never depend on whether Ollama runs locally (cf. d4f29f2).
+      OLLAMA_HOST: 'http://127.0.0.1:1',
+      ...extra,
+    };
+  }
+
+  /** Write a brain config.json with the given embed_profile (default
+   * layout: config.json under the tmp home's brain dir). */
+  function brain(profile: unknown, configPath?: string): string {
+    const path = configPath ?? join(tmpHome, '.brain', 'config.json');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ embed_profile: profile }));
+    return path;
+  }
+
+  it('external profile passes from config', () => {
+    brain(EXTERNAL_PROFILE);
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('z-ai/glm-4.5-air');
+    expect(r.detail).toContain('api.example.com');
+    expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
+  });
+
+  it('credential-bearing base_url leaks no userinfo', () => {
+    // review fix: credentials in userinfo must never reach the PASS
+    // detail; a valid URL shows the bare host only.
+    brain({ ...EXTERNAL_PROFILE, base_url: 'https://user:host-cred@api.example.com/v1' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('api.example.com');
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+    expect(r.detail + (r.hint ?? '')).not.toContain('user:');
+
+  });
+
+  it.each([
+    'sk-or-v1-host-cred', 'api.example.com:host-cred',
+    'https://api.example.com:host-cred/v1', '//user:host-cred@api.example.com/v1',
+    'http://[::1?key=host-cred', 'https://', '   ', null, 42,
+  ])('unusable base_url %j warns without echoing it', (base) => {
+    // CT's HTTP client needs an absolute http(s) URL; anything else (a
+    // pasted key, a schemeless host:secret, a bad port, an unparseable or
+    // blank value, a non-string) is a profile CT cannot use, so no PASS —
+    // and the raw text never reaches the output.
+    brain({ ...EXTERNAL_PROFILE, base_url: base });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+  });
+
+  it.each([
+    'https://user:4242/rest@api.example.com/v1',
+    'https://api.example.com:4242/v1?k=x@y',
+    'https://user:4242\\rest@api.example.com/v1',
+  ])('@ outside the authority (%j) does not pass or echo', (base) => {
+    // PR #109 review: the authority ends at the first '/', so
+    // "user:4242/rest@host" would print "user:4242" (part of a password).
+    brain({ ...EXTERNAL_PROFILE, base_url: base });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).not.toBe('PASS');
+    expect(r.detail + (r.hint ?? '')).not.toContain('4242');
+  });
+
+  it.each([
+    'https://api .example.com/v1', 'https://exa%20mple.com/v1',
+    'https://ex<ample.com/', 'https://exa|mple.com/', 'http://[zz]/v1',
+    'https://api.example.com ', 'https://api.example.com/v1\n',
+    'https://api.example.com?route=x', 'https://api.example.com/v1?k=v',
+    'https://api.example.com#frag',
+  ])('malformed host, trailing whitespace, or query/fragment %j is unusable', (base) => {
+    // CT's URL parser rejects these hosts, and CT appends "/v1/embeddings"
+    // to base_url verbatim, so trailing whitespace — or a query or fragment,
+    // which would absorb the appended path — lands inside its URL.
+    brain({ ...EXTERNAL_PROFILE, base_url: base });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    expect(r.detail).toContain('not usable as written');
+  });
+
+  it.each([
+    ['http://localhost:8080/v1', 'localhost:8080', null],
+    ['http://[::1]:8080/v1', '[::1]:8080', null],
+    ['  https://api.example.com/v1', '@ api.example.com', null],
+    ['https://u:p@ss-cred@api.example.com/v1', '@ api.example.com', 'ss-cred'],
+    ['https://sk-or-cred@api.example.com/v1', '@ api.example.com', 'sk-or-cred'],
+  ])('PASS for %j shows host[:port] without credentials', (base, shown, hidden) => {
+    brain({ ...EXTERNAL_PROFILE, base_url: base });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail.endsWith(shown as string)).toBe(true);
+    if (hidden) expect(r.detail).not.toContain(hidden);
+  });
+
+  it.each([
+    { model: 'm\nINJECTED' }, { api_key: '${OPENROUTER_API_KEY}' },
+    { api_key: '$OPENROUTER_API_KEY' }, { api_key: 12345 },
+  ])('unusable profile %j warns even with an env key, echoing nothing', (change) => {
+    // The user chose an external embedder that CT cannot use: the verdict
+    // is about that profile, not some other backend.
+    brain({ ...EXTERNAL_PROFILE, ...change });
+    const r = checkEmbedding(undefined, env({ EMBED_API_KEY: 'env-key' }));
+    expect(r.status).toBe('WARN');
+    expect(r.detail).toContain('not usable as written');
+    expect(r.hint).toContain('EMBED_API_KEY');
+    expect(r.detail + (r.hint ?? '')).not.toContain('INJECTED');
+    expect(r.detail + (r.hint ?? '')).not.toContain('${OPENROUTER_API_KEY}');
+  });
+
+  it('no-backend hint leads with EMBED_API_KEY, not a fastembed fallback', () => {
+    // CT has no fastembed fallback in the sidecar: local embeds via Ollama.
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    expect(r.hint).toContain('EMBED_API_KEY');
+    expect(r.hint).not.toContain('fastembed');
+  });
+
+  it('absent base_url defaults to OpenRouter', () => {
+    const { base_url: _omit, ...profile } = EXTERNAL_PROFILE;
+    brain(profile);
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('openrouter.ai');
+  });
+
+  it.each([undefined, '', '   ', 7])('unusable model %j warns', (model) => {
+    // CT's ExternalEmbedProfile.model has no serde default: a profile
+    // without one fails to load, so the doctor must not PASS it.
+    const profile: Record<string, unknown> = { ...EXTERNAL_PROFILE, model };
+    if (model === undefined) delete profile.model;
+    brain(profile);
+    expect(checkEmbedding(undefined, env()).status).toBe('WARN');
+  });
+
+  it.each(['EMBED_API_KEY', 'OPENROUTER_API_KEY'])(
+    '%s in env passes (the WARN hint names EMBED_API_KEY)', (name) => {
+      const r = checkEmbedding(undefined, env({ [name]: 'env-key' }));
+      expect(r.status).toBe('PASS');
+      expect(r.detail).toContain(`present via ${name}`);
+    },
+  );
+
+  it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
+    brain({ ...EXTERNAL_PROFILE, api_key: '   ' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    const text = r.detail + (r.hint ?? '');
+    expect(text).toContain('embed_profile');
+    expect(text).toContain('config.json');
+    expect(text).not.toContain(SECRET);
+  });
+
+  it('config beats env keys', () => {
+    brain(EXTERNAL_PROFILE);
+    const r = checkEmbedding(undefined, env({ CT_EMBED_API_KEY: 'env-key' }));
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('external embedder configured');
+  });
+
+  it('non-string api key warns', () => {
+    brain({ ...EXTERNAL_PROFILE, api_key: 12345 as unknown as string });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+  });
+
+  it('CURATED_BRAIN_CONFIG override passes', () => {
+    const cfg = join(tmpHome, 'elsewhere', 'config.json');
+    brain(EXTERNAL_PROFILE, cfg);
+    const r = checkEmbedding(undefined, env({ CURATED_BRAIN_CONFIG: cfg }));
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('z-ai/glm-4.5-air');
+  });
+
+  it('local profile warns with a hint naming embed_profile', () => {
+    brain({ ...EXTERNAL_PROFILE, type: 'local' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    expect(r.detail + (r.hint ?? '')).toContain('embed_profile');
+  });
+
+  it('cloud profile warns', () => {
+    brain({ ...EXTERNAL_PROFILE, type: 'cloud' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+  });
+
+  it('runChecks reports the external embedder from the brain config', () => {
+    brain(EXTERNAL_PROFILE);
+    process.env.HOME = tmpHome;
+    process.env.USERPROFILE = tmpHome;
+    const rs = runChecks();
+    const embedding = rs.find((r) => r.name === 'embedding-backend');
+    expect(embedding?.status).toBe('PASS');
+    expect(embedding?.detail).toContain('external embedder configured');
   });
 });

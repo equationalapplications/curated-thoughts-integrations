@@ -9,10 +9,10 @@
 
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   FAIL,
@@ -20,6 +20,7 @@ import {
   UNKNOWN,
   WARN,
   checkBrainDir,
+  checkEmbedding,
   checkImportPreflight,
   checkOpencodeRegistration,
   checkSidecarBinary,
@@ -37,14 +38,11 @@ import {
 // fixture helpers
 // --------------------------------------------------------------------------
 
-let _dirCounter = 0;
-
 function makeHome(): string {
-  _dirCounter += 1;
-  const base = join(tmpdir(), `ct-doctor-test-${process.pid}-${_dirCounter}`);
-  rmSync(base, { recursive: true, force: true });
-  mkdirSync(base, { recursive: true });
-  return base;
+  // mkdtempSync: unpredictable dir (0700), so nothing in these fixtures
+  // writes to a predictable path in the shared temp dir (CodeQL
+  // js/insecure-temporary-file).
+  return mkdtempSync(join(tmpdir(), 'ct-doctor-test-'));
 }
 
 function cleanupHome(base: string): void {
@@ -721,6 +719,331 @@ describe('CLI', () => {
       expect(res.error ?? null).toBeNull();
       expect(res.status).toBe(0);
       expect(res.stdout).toContain('Usage');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+});
+
+describe('checkEmbedding embed_profile', () => {
+  const SECRET = 'test-only-not-a-secret';
+  const EXTERNAL_PROFILE = {
+    type: 'external', model: 'z-ai/glm-4.5-air',
+    base_url: 'https://api.example.com/v1', api_key: SECRET,
+  };
+  // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:98 (OLLAMA_HOST
+  // is not in that list but checkEmbedding reads it for the Ollama probe,
+  // where it is pinned to a dead host in every env below so the WARN paths
+  // stay WARN even on a machine running Ollama on the default port).
+  const EMBED_KEYS = [
+    'CT_EMBED_API_KEY', 'EMBED_API_KEY', 'OPENROUTER_API_KEY',
+    'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY',
+    'GEMINI_API_KEY', 'OLLAMA_HOST',
+  ];
+
+  const savedEnv: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of EMBED_KEYS) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+  });
+  afterEach(() => {
+    for (const k of EMBED_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  /** Write a brain config.json with the given embed_profile, fresh full
+   * content, so the file under test is always exactly what this test wrote. */
+  function brain(profile: unknown, configPath: string): string {
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, JSON.stringify({ embed_profile: profile }));
+    return configPath;
+  }
+
+  it('external profile passes from config', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('z-ai/glm-4.5-air');
+      expect(r.detail).toContain('api.example.com');
+      expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('credential-bearing base_url leaks no userinfo', () => {
+    // review fix: credentials in userinfo must never reach the PASS
+    // detail; a valid URL shows the bare host only.
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+
+      brain({ ...EXTERNAL_PROFILE, base_url: 'https://user:host-cred@api.example.com/v1' }, join(brainDir, 'config.json'));
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('api.example.com');
+      expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+      expect(r.detail + (r.hint ?? '')).not.toContain('user:');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  /** Run checkEmbedding against a fresh tmp brain carrying `profile`. */
+  function checkWith(profile: unknown, extra: NodeJS.ProcessEnv = {}): CheckResult {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(profile, join(brainDir, 'config.json'));
+      return checkEmbedding(undefined, {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+        ...extra,
+      } as NodeJS.ProcessEnv);
+    } finally {
+      cleanupHome(home);
+    }
+  }
+
+  it.each([
+    'sk-or-v1-host-cred', 'api.example.com:host-cred',
+    'https://api.example.com:host-cred/v1', '//user:host-cred@api.example.com/v1',
+    'http://[::1?key=host-cred', 'https://', '   ', null, 42,
+  ])('unusable base_url %j warns without echoing it', (base) => {
+    // CT's HTTP client needs an absolute http(s) URL; anything else (a
+    // pasted key, a schemeless host:secret, a bad port, an unparseable or
+    // blank value, a non-string) is a profile CT cannot use, so no PASS —
+    // and the raw text never reaches the output.
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).toBe(WARN);
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+  });
+
+  it.each([
+    'https://user:4242/rest@api.example.com/v1',
+    'https://api.example.com:4242/v1?k=x@y',
+    'https://user:4242\\rest@api.example.com/v1',
+  ])('@ outside the authority (%j) does not pass or echo', (base) => {
+    // PR #109 review: the authority ends at the first '/', so
+    // "user:4242/rest@host" would print "user:4242" (part of a password).
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).not.toBe(PASS);
+    expect(r.detail + (r.hint ?? '')).not.toContain('4242');
+  });
+
+  it.each([
+    'https://api .example.com/v1', 'https://exa%20mple.com/v1',
+    'https://ex<ample.com/', 'https://exa|mple.com/', 'http://[zz]/v1',
+    'https://api.example.com ', 'https://api.example.com/v1\n',
+    'https://api.example.com?route=x', 'https://api.example.com/v1?k=v',
+    'https://api.example.com#frag',
+  ])('malformed host, trailing whitespace, or query/fragment %j is unusable', (base) => {
+    // CT's URL parser rejects these hosts, and CT appends "/v1/embeddings"
+    // to base_url verbatim, so trailing whitespace — or a query or fragment,
+    // which would absorb the appended path — lands inside its URL.
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).toBe(WARN);
+    expect(r.detail).toContain('not usable as written');
+  });
+
+  it.each([
+    ['http://localhost:8080/v1', 'localhost:8080', null],
+    ['http://[::1]:8080/v1', '[::1]:8080', null],
+    ['  https://api.example.com/v1', '@ api.example.com', null],
+    ['https://u:p@ss-cred@api.example.com/v1', '@ api.example.com', 'ss-cred'],
+    ['https://sk-or-cred@api.example.com/v1', '@ api.example.com', 'sk-or-cred'],
+  ])('PASS for %j shows host[:port] without credentials', (base, shown, hidden) => {
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).toBe(PASS);
+    expect(r.detail.endsWith(shown as string)).toBe(true);
+    if (hidden) expect(r.detail).not.toContain(hidden);
+  });
+
+  it.each([
+    { model: 'm\nINJECTED' }, { api_key: '${OPENROUTER_API_KEY}' },
+    { api_key: '$OPENROUTER_API_KEY' }, { api_key: 12345 },
+  ])('unusable profile %j warns even with an env key, echoing nothing', (change) => {
+    // The user chose an external embedder that CT cannot use: the verdict
+    // is about that profile, not some other backend.
+    const r = checkWith({ ...EXTERNAL_PROFILE, ...change }, { EMBED_API_KEY: 'env-key' });
+    expect(r.status).toBe(WARN);
+    expect(r.detail).toContain('not usable as written');
+    expect(r.hint).toContain('EMBED_API_KEY');
+    expect(r.detail + (r.hint ?? '')).not.toContain('INJECTED');
+    expect(r.detail + (r.hint ?? '')).not.toContain('${OPENROUTER_API_KEY}');
+  });
+
+  it('no-backend hint leads with EMBED_API_KEY, not a fastembed fallback', () => {
+    // CT has no fastembed fallback in the sidecar: local embeds via Ollama.
+    const r = checkWith({ type: 'local' });
+    expect(r.status).toBe(WARN);
+    expect(r.hint).toContain('EMBED_API_KEY');
+    expect(r.hint).not.toContain('fastembed');
+  });
+
+  it('absent base_url defaults to OpenRouter', () => {
+    const { base_url: _omit, ...profile } = EXTERNAL_PROFILE;
+    const r = checkWith(profile);
+    expect(r.status).toBe(PASS);
+    expect(r.detail).toContain('openrouter.ai');
+  });
+
+  it.each([undefined, '', '   ', 7])('unusable model %j warns', (model) => {
+    // CT's ExternalEmbedProfile.model has no serde default: a profile
+    // without one fails to load, so the doctor must not PASS it.
+    const profile: Record<string, unknown> = { ...EXTERNAL_PROFILE, model };
+    if (model === undefined) delete profile.model;
+    expect(checkWith(profile).status).toBe(WARN);
+  });
+
+  it.each(['EMBED_API_KEY', 'OPENROUTER_API_KEY'])(
+    '%s in env passes (the WARN hint names EMBED_API_KEY)', (name) => {
+      const r = checkWith({ type: 'local' }, { [name]: 'env-key' });
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain(`present via ${name}`);
+    },
+  );
+
+  it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain({ ...EXTERNAL_PROFILE, api_key: '   ' }, join(brainDir, 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(WARN);
+      const text = r.detail + (r.hint ?? '');
+      expect(text).toContain('embed_profile');
+      expect(text).toContain('config.json');
+      expect(text).not.toContain(SECRET);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('config beats env keys', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        CT_EMBED_API_KEY: 'env-key',
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('external embedder configured');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('non-string api key warns', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(
+        { ...EXTERNAL_PROFILE, api_key: 12345 as unknown as string },
+        join(brainDir, 'config.json'),
+      );
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      expect(checkEmbedding(undefined, env).status).toBe(WARN);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('CURATED_BRAIN_CONFIG override passes', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      // Fresh full content at the override path: the override must be the
+      // only route to PASS here.
+      const cfg = brain(EXTERNAL_PROFILE, join(home, 'elsewhere', 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        CURATED_BRAIN_CONFIG: cfg,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('z-ai/glm-4.5-air');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('local profile warns with a hint naming embed_profile', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain({ ...EXTERNAL_PROFILE, type: 'local' }, join(brainDir, 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      const r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(WARN);
+      expect(r.detail + (r.hint ?? '')).toContain('embed_profile');
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('cloud profile warns', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain({ ...EXTERNAL_PROFILE, type: 'cloud' }, join(brainDir, 'config.json'));
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+      expect(checkEmbedding(undefined, env).status).toBe(WARN);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('runChecks reports the external embedder from the brain config', () => {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
+      const env: NodeJS.ProcessEnv = {
+        PATH: join(home, 'empty-bin'),
+        HOME: home,
+        USERPROFILE: home,
+        CURATED_BRAIN_DIR: brainDir,
+        XDG_CONFIG_HOME: join(home, '.config'),
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      };
+      const rs = runChecks({ env });
+      const embedding = rs.find((r) => r.name === 'embedding-backend');
+      expect(embedding?.status).toBe(PASS);
+      expect(embedding?.detail).toContain('external embedder configured');
     } finally {
       cleanupHome(home);
     }

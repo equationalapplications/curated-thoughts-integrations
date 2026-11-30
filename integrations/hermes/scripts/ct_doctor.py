@@ -567,15 +567,45 @@ def check_vault(brain_paths=None, env=None):
     return CheckResult("vault", PASS, f"vault at {vault} exists and is readable")
 
 
-def check_embedding(env=None):
-    """(6) embedding backend hint — env keys present or Ollama reachable.
-    WARN-only: never fails, since local fastembed works without either.
+def check_embedding(brain_paths=None, env=None):
+    """(6) embedding backend hint — the brain's embed_profile config, env
+    keys present, or Ollama reachable. WARN-only: a missing embedder
+    degrades semantic search, but nothing in the install is broken.
 
     `env` (a mapping) is merged over os.environ — issue #29: a caller passing
     a full env dict (e.g. the spawn-time view) gets the embedding verdict for
     THAT view, not for ambient os.environ.
     """
     merged = _merged_env(env)
+    paths = brain_paths or ct_env.resolve_brain_paths(env=merged)
+    config, _cfg_err = ct_env.read_brain_config(paths.config_path)
+    profile = (config or {}).get("embed_profile")
+    if isinstance(profile, dict) and ct_env.embed_profile_kind(config) == "external":
+        target = _external_target(profile)
+        if target is None:
+            # The user chose an external embedder and CT cannot use it as
+            # written; say so instead of falling through to a verdict about
+            # some other backend. Fixed text only: no profile value is echoed.
+            return CheckResult(
+                "embedding-backend",
+                WARN,
+                f"the external embed_profile in {paths.config_path} is not "
+                "usable as written",
+                "CT needs `model` to be a non-empty name; `base_url`, when "
+                "set, to be an absolute http(s) URL with no trailing "
+                "whitespace; and `api_key`, when set, to be the key itself, "
+                "not a ${VAR} reference (CT does not expand it). Prefer "
+                "leaving `api_key` out and setting EMBED_API_KEY in the "
+                "environment.",
+            )
+        key = profile.get("api_key")
+        if isinstance(key, str) and key.strip():
+            model, host = target
+            return CheckResult(
+                "embedding-backend",
+                PASS,
+                f"external embedder configured: {model} @ {host}",
+            )
     present = [k for k in EMBED_ENV_KEYS if merged.get(k)]
     if present:
         return CheckResult(
@@ -605,11 +635,85 @@ def check_embedding(env=None):
             "embedding-backend",
             WARN,
             f"no embedding API key in env and Ollama not reachable at {host}",
-            "Semantic search will fall back to the sidecar's local fastembed "
-            "(slower, first-run model download). For better retrieval set an "
-            "embedding API key in the environment or start Ollama "
-            "(systemctl --user start ollama, or set OLLAMA_HOST).",
+            "Semantic search needs an embedding backend, and CT has no "
+            "built-in fallback: the default local embed_profile embeds "
+            "through Ollama. Configure an external embedder "
+            '(embed_profile.type "external" with model and base_url in '
+            f"{paths.config_path}) with its key in EMBED_API_KEY, or start "
+            "Ollama (systemctl --user start ollama, or set OLLAMA_HOST).",
         )
+
+
+# A ${NAME} / $NAME placeholder: CT sends api_key verbatim, never expanded.
+_KEY_REF = re.compile(r"^\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)$")
+
+
+def _external_target(profile):
+    """(model, host) of an external embed_profile CT can load and call, else
+    None. Mirrors CT's ExternalEmbedProfile: `model` has no serde default
+    (and an empty one, or one with control characters, names no model);
+    `api_key` is Option<String> and is sent verbatim; `base_url` defaults to
+    OpenRouter only when absent — present, it must be a string CT's HTTP
+    client accepts."""
+    model = profile.get("model")
+    if not (isinstance(model, str) and model.strip()) or _has_control(model):
+        return None
+    key = profile.get("api_key")
+    if key is not None and not (isinstance(key, str) and not _KEY_REF.match(key.strip())):
+        return None
+    base = profile.get("base_url", ct_env.DEFAULT_EXTERNAL_BASE_URL)
+    host = _host_of(base) if isinstance(base, str) else None
+    return (model.strip(), host) if host else None
+
+
+def _has_control(text):
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+
+
+# WHATWG forbidden domain code points (what CT's URL parser rejects in a
+# host), minus ':' and the brackets, which only appear in IPv6 literals.
+_FORBIDDEN_HOST_CHARS = frozenset(' #/<>?@\\^|%"`{}')
+
+
+def _host_of(base_url):
+    """Credential-free host[:port] of an absolute http(s) base_url, or None
+    when CT could not call it or the boundary of a credential is unclear —
+    so the raw text never reaches doctor output. Conservative where Python's
+    urlparse and CT's WHATWG parser differ: such a value gets None."""
+    import ipaddress
+    from urllib.parse import urlparse
+    # CT formats "{base_url}/v1/embeddings" before parsing, so trailing
+    # whitespace lands inside the URL; leading whitespace is stripped.
+    if base_url != base_url.rstrip() or _has_control(base_url.strip()):
+        return None
+    # CT appends "/v1/embeddings" to the raw base_url, so a query or fragment
+    # would absorb that path and send CT to the wrong endpoint.
+    if "?" in base_url or "#" in base_url:
+        return None
+    try:
+        parsed = urlparse(base_url.strip())
+        hostname = parsed.hostname
+        if parsed.scheme.lower() not in ("http", "https") or not hostname:
+            return None
+        parsed.port  # raises ValueError on a non-numeric or out-of-range port
+        if "[" in parsed.netloc:
+            ipaddress.IPv6Address(hostname)  # ValueError when malformed
+        elif ":" in hostname or _FORBIDDEN_HOST_CHARS.intersection(hostname):
+            return None
+    except ValueError:
+        return None
+    # An '@' the parser left outside the authority means the userinfo
+    # boundary is ambiguous ("https://user:12345/rest@host" parses as host
+    # "user", port 12345): what precedes it may be a credential.
+    # A backslash is '/' to CT's (WHATWG) URL parser but not to urlparse, so
+    # the two would disagree on where the authority ends.
+    if "\\" in base_url or any(
+        "@" in part for part in (parsed.path, parsed.params, parsed.query, parsed.fragment)
+    ):
+        return None
+    # authority = [userinfo@]host[:port]; drop userinfo (even when the
+    # credential itself contains '@') and keep host[:port].
+    return parsed.netloc.rpartition("@")[2]
 
 
 def _is_set(env, name):
@@ -1326,7 +1430,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
 
     results.append(check_brain_dir(brain_paths, env=merged))
     results.append(check_vault(brain_paths, env=merged))
-    results.append(check_embedding(env=merged))
+    results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
     results.append(
