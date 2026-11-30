@@ -597,13 +597,36 @@ export function checkVault(
   return _pass('vault', `vault at ${vault} exists and is readable`);
 }
 
-export function checkEmbedding(env: NodeJS.ProcessEnv = process.env): CheckResult {
-  /** (6) embedding backend hint — env keys present or Ollama reachable.
-   * WARN-only: never fails, since local fastembed works without either.
+export function checkEmbedding(
+  brainPaths?: BrainPaths,
+  env: NodeJS.ProcessEnv = process.env,
+): CheckResult {
+  /** (6) embedding backend hint — the brain's embed_profile config, env
+   * keys present, or Ollama reachable. WARN-only: never fails, since local
+   * fastembed works without any of them.
    *
    * Synchronous: matches the Python port (which uses urlopen sync). The
    * Ollama probe is run as a `node -e` subprocess so the whole doctor
    * stays blocking. */
+  const paths = brainPaths ?? ctEnvResolveBrainPaths(env);
+  const { config } = ctEnvReadBrainConfig(paths.configPath);
+  const p = config?.embed_profile;
+  if (p !== null && typeof p === 'object' && !Array.isArray(p)) {
+    const profile = p as Record<string, unknown>;
+    const key = profile.api_key;
+    if (profile.type === 'external' && typeof key === 'string' && key.trim() !== '') {
+      const rawModel = profile.model;
+      const model = typeof rawModel === 'string' && rawModel.trim() !== ''
+        ? rawModel.trim() : '(model unset)';
+      const rawBase = profile.base_url;
+      const base = typeof rawBase === 'string' && rawBase.trim() !== ''
+        ? rawBase : 'https://openrouter.ai/api/v1';
+      return _pass(
+        'embedding-backend',
+        `external embedder configured: ${model} @ ${hostOfBase(base)}`,
+      );
+    }
+  }
   const present = EMBED_ENV_KEYS.filter((k) => env[k]);
   if (present.length > 0) {
     return _pass(
@@ -641,10 +664,25 @@ export function checkEmbedding(env: NodeJS.ProcessEnv = process.env): CheckResul
     'embedding-backend',
     `no embedding API key in env and Ollama not reachable at ${host}`,
     "Semantic search will fall back to the sidecar's local fastembed "
-      + '(slower, first-run model download). For better retrieval set an '
-      + 'embedding API key in the environment or start Ollama '
-      + '(systemctl --user start ollama, or set OLLAMA_HOST).',
+      + '(slower, first-run model download). For better retrieval '
+      + 'configure an external embedder in the brain config '
+      + '(embed_profile.type "external" with model, base_url, api_key '
+      + `in ${paths.configPath}), set an embedding API key in the `
+      + 'environment (EMBED_API_KEY), or start Ollama (systemctl --user '
+      + 'start ollama, or set OLLAMA_HOST).',
   );
+}
+
+function hostOfBase(base: string): string {
+  /** Host of an embedder base_url, parsed like the Ollama host; a value
+   * that fails to parse prints as the trimmed raw string. */
+  let h = base;
+  if (!h.includes('//')) h = `http://${h}`;
+  try {
+    const host = new URL(h).host;
+    if (host) return host;
+  } catch { /* fall through */ }
+  return base.trim();
 }
 
 // --------------------------------------------------------------------------
@@ -997,7 +1035,7 @@ export function runChecks(
     probe.result,
     checkBrainDir(brainPaths, env),
     checkVault(brainPaths, env),
-    checkEmbedding(env),
+    checkEmbedding(brainPaths, env),
     checkDshRegistration(env),
     checkImportPreflight({ sidecarPath, brainPaths, env }),
     checkVersionCompat(sidecarPath, { toolCount: probe.toolCount, env }),

@@ -10,6 +10,7 @@ import {
   runChecks,
   cmdCheck,
   checkDshRegistration,
+  checkEmbedding,
   checkImportPreflight,
   PASS, WARN, FAIL,
   type CheckResult,
@@ -258,5 +259,99 @@ describe('checkImportPreflight', () => {
     const r = checkImportPreflight({ brainPaths: paths });
     expect(r.status).toBe('PASS');
     expect(r.detail).not.toContain('soft-deleted');
+  });
+});
+
+describe('checkEmbedding embed_profile', () => {
+  const SECRET = 'test-only-not-a-secret';
+  const EXTERNAL_PROFILE = {
+    type: 'external', model: 'z-ai/glm-4.5-air',
+    base_url: 'https://api.example.com/v1', api_key: SECRET,
+  };
+  const EMBED_KEYS = [
+    'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+    'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
+  ];
+
+  beforeEach(() => {
+    for (const k of EMBED_KEYS) delete process.env[k];
+  });
+
+  /** Empty spawn-style env, isolated to the tmp home so the check never
+   * resolves the real ~/.brain. */
+  function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+    return { HOME: tmpHome, USERPROFILE: tmpHome, PATH: '', ...extra };
+  }
+
+  /** Write a brain config.json with the given embed_profile (default
+   * layout: config.json under the tmp home's brain dir). */
+  function brain(profile: unknown, configPath?: string): string {
+    const path = configPath ?? join(tmpHome, '.brain', 'config.json');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ embed_profile: profile }));
+    return path;
+  }
+
+  it('external profile passes from config', () => {
+    brain(EXTERNAL_PROFILE);
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('z-ai/glm-4.5-air');
+    expect(r.detail).toContain('api.example.com');
+    expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
+  });
+
+  it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
+    brain({ ...EXTERNAL_PROFILE, api_key: '   ' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    const text = r.detail + (r.hint ?? '');
+    expect(text).toContain('embed_profile');
+    expect(text).toContain('config.json');
+    expect(text).not.toContain(SECRET);
+  });
+
+  it('config beats env keys', () => {
+    brain(EXTERNAL_PROFILE);
+    const r = checkEmbedding(undefined, env({ CT_EMBED_API_KEY: 'env-key' }));
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('external embedder configured');
+  });
+
+  it('non-string api key warns', () => {
+    brain({ ...EXTERNAL_PROFILE, api_key: 12345 as unknown as string });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+  });
+
+  it('CURATED_BRAIN_CONFIG override passes', () => {
+    const cfg = join(tmpHome, 'elsewhere', 'config.json');
+    brain(EXTERNAL_PROFILE, cfg);
+    const r = checkEmbedding(undefined, env({ CURATED_BRAIN_CONFIG: cfg }));
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('z-ai/glm-4.5-air');
+  });
+
+  it('local profile warns with a hint naming embed_profile', () => {
+    brain({ ...EXTERNAL_PROFILE, type: 'local' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+    expect(r.detail + (r.hint ?? '')).toContain('embed_profile');
+  });
+
+  it('cloud profile warns', () => {
+    brain({ ...EXTERNAL_PROFILE, type: 'cloud' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('WARN');
+  });
+
+  it('runChecks threads brainPaths into the embedding check', () => {
+    brain(EXTERNAL_PROFILE);
+    process.env.HOME = tmpHome;
+    process.env.USERPROFILE = tmpHome;
+    const rs = runChecks();
+    const embedding = rs.find((r) => r.name === 'embedding-backend');
+    expect(embedding?.status).toBe('PASS');
+    expect(embedding?.detail).toContain('external embedder configured');
   });
 });
