@@ -741,6 +741,10 @@ def _host_of(base_url):
     # whitespace lands inside the URL; leading whitespace is stripped.
     if base_url != base_url.rstrip() or _has_control(base_url.strip()):
         return None
+    # CT appends "/v1/embeddings" to the raw base_url, so a query or fragment
+    # would absorb that path and send CT to the wrong endpoint.
+    if "?" in base_url or "#" in base_url:
+        return None
     try:
         parsed = urlparse(base_url.strip())
         hostname = parsed.hostname

@@ -360,9 +360,12 @@ describe('checkEmbedding embed_profile', () => {
     'https://api .example.com/v1', 'https://exa%20mple.com/v1',
     'https://ex<ample.com/', 'https://exa|mple.com/', 'http://[zz]/v1',
     'https://api.example.com ', 'https://api.example.com/v1\n',
-  ])('malformed host or trailing whitespace %j is unusable', (base) => {
+    'https://api.example.com?route=x', 'https://api.example.com/v1?k=v',
+    'https://api.example.com#frag',
+  ])('malformed host, trailing whitespace, or query/fragment %j is unusable', (base) => {
     // CT's URL parser rejects these hosts, and CT appends "/v1/embeddings"
-    // to base_url verbatim, so trailing whitespace lands inside its URL.
+    // to base_url verbatim, so trailing whitespace — or a query or fragment,
+    // which would absorb the appended path — lands inside its URL.
     brain({ ...EXTERNAL_PROFILE, base_url: base });
     const r = checkEmbedding(undefined, env());
     expect(r.status).toBe('WARN');

@@ -739,6 +739,9 @@ function hostOfBase(base: string): string | null {
   // CT formats "{base_url}/v1/embeddings" before parsing, so trailing
   // whitespace lands inside the URL (here, URL() would trim it away).
   if (base !== base.trimEnd()) return null;
+  // CT appends "/v1/embeddings" to the raw base_url, so a query or fragment
+  // would absorb that path and send CT to the wrong endpoint.
+  if (base.includes('?') || base.includes('#')) return null;
   try {
     const u = new URL(base);
     // An '@' the parser left outside the authority means the userinfo

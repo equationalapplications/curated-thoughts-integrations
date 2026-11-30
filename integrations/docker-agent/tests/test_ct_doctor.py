@@ -206,11 +206,16 @@ class EmbeddingTests(unittest.TestCase):
     def test_malformed_host_or_trailing_space_is_unusable(self):
         # PR #109 review: urlparse validates no host characters, but CT's
         # URL parser rejects these; and CT appends "/v1/embeddings" to
-        # base_url verbatim, so trailing whitespace lands inside its URL.
+        # base_url verbatim, so trailing whitespace — or a query or
+        # fragment, which would absorb the appended path — lands inside
+        # its URL.
         for base in ("https://api .example.com/v1", "https://exa%20mple.com/v1",
                      "https://ex<ample.com/", "https://exa|mple.com/",
                      "http://[zz]/v1", "https://api.example.com ",
-                     "https://api.example.com/v1\n"):
+                     "https://api.example.com/v1\n",
+                     "https://api.example.com?route=x",
+                     "https://api.example.com/v1?k=v",
+                     "https://api.example.com#frag"):
             with self.subTest(base_url=base):
                 self.brain(dict(self.EXTERNAL_PROFILE, base_url=base))
                 r = ct_doctor.check_embedding(env=self.env())

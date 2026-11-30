@@ -103,8 +103,10 @@ everything after it stays exactly as it is.
      - `base_url` is present but not a string, or is not an absolute
        `http`/`https` URL with a valid host and port, or has trailing
        whitespace (CT formats `{base_url}/v1/embeddings` before parsing, so
-       it lands inside the URL). An absent `base_url` means the OpenRouter
-       default.
+       it lands inside the URL), or contains `?` or `#` (the appended
+       `/v1/embeddings` path would land inside the query or fragment, so
+       CT would call the wrong endpoint). An absent `base_url` means the
+       OpenRouter default.
      - `base_url` has an `@` outside the parsed authority
        (`https://user:12345/rest@host` parses as host `user`, port `12345`):
        the userinfo boundary is ambiguous and the prefix may be a
