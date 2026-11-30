@@ -14,6 +14,7 @@ import {
   parseJson5Lenient,
   checkImportPreflight,
   checkSidecarEnv,
+  checkEmbedding,
   PASS, WARN, FAIL,
   type CheckResult,
 } from '../scripts/ct_doctor.js';
@@ -403,5 +404,98 @@ describe('checkSidecarEnv (OpenClaw gives a plugin stdio server only the MCP SDK
   it('is part of runChecks, right after embedding-backend', () => {
     const order = runChecks().map((r) => r.name);
     expect(order.indexOf('sidecar-env')).toBe(order.indexOf('embedding-backend') + 1);
+  });
+});
+
+describe('checkEmbedding embed_profile', () => {
+  const SECRET = 'test-only-not-a-secret';
+  const EXTERNAL_PROFILE = {
+    type: 'external', model: 'z-ai/glm-4.5-air',
+    base_url: 'https://api.example.com/v1', api_key: SECRET,
+  };
+  // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:87 (OLLAMA_HOST
+  // is not in that list but checkEmbedding reads it for the Ollama probe).
+  const EMBED_KEYS = [
+    'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
+    'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
+  ];
+
+  beforeEach(() => {
+    for (const k of EMBED_KEYS) delete process.env[k];
+    delete process.env.CURATED_BRAIN_CONFIG;
+  });
+
+  /** Spawn-style env on top of the suite's tmp-home isolation: the check
+   * must never resolve the real ~/.brain. */
+  function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+    return { ...process.env, ...extra };
+  }
+
+  /** Write a brain config.json with the given embed_profile, fresh full
+   * content, so the file under test is always exactly what this test wrote. */
+  function brain(profile: unknown, configPath = join(tmpHome, '.brain', 'config.json')): string {
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, JSON.stringify({ embed_profile: profile }));
+    return configPath;
+  }
+
+  it('external profile passes from config', () => {
+    brain(EXTERNAL_PROFILE);
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe(PASS);
+    expect(r.detail).toContain('z-ai/glm-4.5-air');
+    expect(r.detail).toContain('api.example.com');
+    expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
+  });
+
+  it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
+    brain({ ...EXTERNAL_PROFILE, api_key: '   ' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe(WARN);
+    const text = r.detail + (r.hint ?? '');
+    expect(text).toContain('embed_profile');
+    expect(text).toContain('config.json');
+    expect(text).not.toContain(SECRET);
+  });
+
+  it('config beats env keys', () => {
+    brain(EXTERNAL_PROFILE);
+    const r = checkEmbedding(undefined, env({ CT_EMBED_API_KEY: 'env-key' }));
+    expect(r.status).toBe(PASS);
+    expect(r.detail).toContain('external embedder configured');
+  });
+
+  it('non-string api key warns', () => {
+    brain({ ...EXTERNAL_PROFILE, api_key: 12345 as unknown as string });
+    expect(checkEmbedding(undefined, env()).status).toBe(WARN);
+  });
+
+  it('CURATED_BRAIN_CONFIG override passes', () => {
+    // Fresh full content at the override path: the override must be the
+    // only route to PASS here.
+    const cfg = brain(EXTERNAL_PROFILE, join(tmpHome, 'elsewhere', 'config.json'));
+    const r = checkEmbedding(undefined, env({ CURATED_BRAIN_CONFIG: cfg }));
+    expect(r.status).toBe(PASS);
+    expect(r.detail).toContain('z-ai/glm-4.5-air');
+  });
+
+  it('local profile warns with a hint naming embed_profile', () => {
+    brain({ ...EXTERNAL_PROFILE, type: 'local' });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).toBe(WARN);
+    expect(r.detail + (r.hint ?? '')).toContain('embed_profile');
+  });
+
+  it('cloud profile warns', () => {
+    brain({ ...EXTERNAL_PROFILE, type: 'cloud' });
+    expect(checkEmbedding(undefined, env()).status).toBe(WARN);
+  });
+
+  it('runChecks threads brainPaths into the embedding check', () => {
+    brain(EXTERNAL_PROFILE);
+    const rs = runChecks();
+    const embedding = rs.find((r) => r.name === 'embedding-backend');
+    expect(embedding?.status).toBe(PASS);
+    expect(embedding?.detail).toContain('external embedder configured');
   });
 });
