@@ -414,14 +414,19 @@ describe('checkEmbedding embed_profile', () => {
     base_url: 'https://api.example.com/v1', api_key: SECRET,
   };
   // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:87 (OLLAMA_HOST
-  // is not in that list but checkEmbedding reads it for the Ollama probe).
+  // is not in that list but checkEmbedding reads it for the Ollama probe,
+  // where it is pinned to a dead host so the WARN paths stay WARN even on
+  // a machine running Ollama on the default port).
   const EMBED_KEYS = [
     'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
-    'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
+    'VOYAGE_API_KEY', 'GEMINI_API_KEY',
   ];
 
   beforeEach(() => {
     for (const k of EMBED_KEYS) delete process.env[k];
+    // Dead host: connection refused immediately, so the WARN-path tests
+    // never depend on whether Ollama runs locally (cf. d4f29f2).
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:9';
     delete process.env.CURATED_BRAIN_CONFIG;
   });
 
