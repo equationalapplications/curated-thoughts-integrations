@@ -170,7 +170,7 @@ export async function wisdomMatch(
   const sentFlagForm = kind !== undefined && (kind !== 'path' || cwd !== undefined);
   const spec: SpawnLike = {
     command: ctPath,
-    args: matchArgs(query, max, exclude, kind !== 'path' || cwd !== undefined ? kind : undefined),
+    args: matchArgs(query, max, exclude, sentFlagForm ? kind : undefined),
     timeoutMs: TIMEOUT_MS,
     ...(signal ? { signal } : {}),
     ...(cwd !== undefined ? { cwd } : {}),

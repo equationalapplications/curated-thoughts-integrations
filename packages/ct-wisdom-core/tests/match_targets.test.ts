@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, realpathSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 
 import { hasTargetFlags, matchArgs, wisdomMatch, type SpawnFn, type SpawnLike, type SpawnOutcome } from '../src/match.js';
 
@@ -261,35 +261,41 @@ describe('cwd_gone outcome', () => {
 
 describe('wisdomMatch sentFlagForm', () => {
   const outcome = { code: 0, stdout: '{}', stderr: '', spawnError: false, timedOut: false } as const;
+  const made: { cleanup(): void }[] = [];
+  afterEach(() => { for (const m of made.splice(0)) m.cleanup(); });
+  // makeRootAndCt with cleanup tracking: every tempdir in this describe is
+  // removed after its test (r1 task-review minor: the first draft leaked two
+  // tempdirs per test).
+  const makeRoot = () => { const m = makeRootAndCt(); made.push(m); return m; };
 
   it('reports true for a safe path root', async () => {
-    const { root, ctPath } = makeRootAndCt();
+    const { root, ctPath } = makeRoot();
     const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined,
       { kind: 'path', cwd: root, env: { CURATED_BRAIN_DIR: '/b', CURATED_BRAIN_DB: '/b/db', CURATED_BRAIN_CONFIG: '/b/c' } });
     expect(res.sentFlagForm).toBe(true);
   });
 
   it('reports false when env is undefined (fail closed)', async () => {
-    const { root, ctPath } = makeRootAndCt();
+    const { root, ctPath } = makeRoot();
     const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined, { kind: 'path', cwd: root });
     expect(res.sentFlagForm).toBe(false);
   });
 
   it('reports false for a root missing at check time', async () => {
-    const { ctPath } = makeRootAndCt();
+    const { ctPath } = makeRoot();
     const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined,
       { kind: 'path', cwd: join(ctPath, '..', 'nonexistent-root'), env: {} });
     expect(res.sentFlagForm).toBe(false);
   });
 
   it('reports false when kind is absent', async () => {
-    const { ctPath } = makeRootAndCt();
+    const { ctPath } = makeRoot();
     const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined, undefined);
     expect(res.sentFlagForm).toBe(false);
   });
 
   it('reports true for command and pattern kinds unconditionally', async () => {
-    const { ctPath } = makeRootAndCt();
+    const { ctPath } = makeRoot();
     for (const kind of ['command', 'pattern'] as const) {
       const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined, { kind });
       expect(res.sentFlagForm).toBe(true);
@@ -299,7 +305,7 @@ describe('wisdomMatch sentFlagForm', () => {
   it('root vanishing before spawn: cwd_gone with sentFlagForm true', async () => {
     // r1 review B2: the root passed the check and the argv carries --path=,
     // so the honest report is true even though the child could not start.
-    const { root, ctPath } = makeRootAndCt();
+    const { root, ctPath } = makeRoot();
     const res = await wisdomMatch(ctPath, 'q', 3, [], vanishingFn(), undefined,
       { kind: 'path', cwd: root, env: {} });
     expect(res.outcome).toBe('cwd_gone');
