@@ -311,6 +311,33 @@ describe('checkEmbedding embed_profile', () => {
     expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
   });
 
+  it('credential-bearing base_url leaks no userinfo', () => {
+    // review fix: the old parse-failure fallback returned the raw
+    // base_url, so credentials in userinfo could reach the PASS detail.
+    // Valid URLs show the bare host; unparseable ones "(invalid host)";
+    // the secret material appears nowhere.
+    brain({ ...EXTERNAL_PROFILE, base_url: 'https://user:host-cred@api.example.com/v1' });
+    let r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('api.example.com');
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+    expect(r.detail + (r.hint ?? '')).not.toContain('user:');
+
+    // scheme-relative URL: new URL() throws without a base
+    brain({ ...EXTERNAL_PROFILE, base_url: '//user:host-cred@api.example.com/v1' });
+    r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('(invalid host)');
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+
+    // unclosed IPv6 bracket: new URL() throws
+    brain({ ...EXTERNAL_PROFILE, base_url: 'http://[::1?key=host-cred' });
+    r = checkEmbedding(undefined, env());
+    expect(r.status).toBe('PASS');
+    expect(r.detail).toContain('(invalid host)');
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+  });
+
   it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
     brain({ ...EXTERNAL_PROFILE, api_key: '   ' });
     const r = checkEmbedding(undefined, env());

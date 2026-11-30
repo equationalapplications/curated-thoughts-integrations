@@ -38,14 +38,11 @@ import {
 // fixture helpers
 // --------------------------------------------------------------------------
 
-let _dirCounter = 0;
-
 function makeHome(): string {
-  _dirCounter += 1;
-  const base = join(tmpdir(), `ct-doctor-test-${process.pid}-${_dirCounter}`);
-  rmSync(base, { recursive: true, force: true });
-  mkdirSync(base, { recursive: true });
-  return base;
+  // mkdtempSync: unpredictable dir (0700), so nothing in these fixtures
+  // writes to a predictable path in the shared temp dir (CodeQL
+  // js/insecure-temporary-file).
+  return mkdtempSync(join(tmpdir(), 'ct-doctor-test-'));
 }
 
 function cleanupHome(base: string): void {
@@ -769,6 +766,44 @@ describe('checkEmbedding embed_profile', () => {
       expect(r.detail).toContain('z-ai/glm-4.5-air');
       expect(r.detail).toContain('api.example.com');
       expect(r.detail + (r.hint ?? '')).not.toContain(SECRET);
+    } finally {
+      cleanupHome(home);
+    }
+  });
+
+  it('credential-bearing base_url leaks no userinfo', () => {
+    // review fix: the old parse-failure fallback returned the raw
+    // base_url, so credentials in userinfo could reach the PASS detail.
+    // Valid URLs show the bare host; unparseable ones "(invalid host)";
+    // the secret material appears nowhere.
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
+
+      brain({ ...EXTERNAL_PROFILE, base_url: 'https://user:host-cred@api.example.com/v1' }, join(brainDir, 'config.json'));
+      let r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('api.example.com');
+      expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+      expect(r.detail + (r.hint ?? '')).not.toContain('user:');
+
+      // scheme-relative URL: new URL() throws without a base
+      brain({ ...EXTERNAL_PROFILE, base_url: '//user:host-cred@api.example.com/v1' }, join(brainDir, 'config.json'));
+      r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('(invalid host)');
+      expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+
+      // unclosed IPv6 bracket: new URL() throws
+      brain({ ...EXTERNAL_PROFILE, base_url: 'http://[::1?key=host-cred' }, join(brainDir, 'config.json'));
+      r = checkEmbedding(undefined, env);
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain('(invalid host)');
+      expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
     } finally {
       cleanupHome(home);
     }

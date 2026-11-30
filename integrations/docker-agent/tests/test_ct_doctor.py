@@ -162,6 +162,26 @@ class EmbeddingTests(unittest.TestCase):
         self.assertIn("api.example.com", r.detail)
         self.assertNotIn(self.SECRET, r.detail + (r.hint or ""))
 
+    def test_credential_bearing_base_url_leaks_nothing(self):
+        # review fix: netloc includes userinfo and the old parse-failure
+        # fallback returned the raw string, so a credential-bearing (or
+        # unparseable) base_url could reach the PASS detail. Valid URLs
+        # show the bare host; unparseable ones "(invalid host)"; the
+        # secret material appears nowhere.
+        env = {"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")}
+        self.brain(dict(self.EXTERNAL_PROFILE, base_url="https://user:host-cred@api.example.com/v1"))
+        r = ct_doctor.check_embedding(env=env)
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("api.example.com", r.detail)
+        self.assertNotIn("host-cred", r.detail + (r.hint or ""))
+        self.assertNotIn("user:", r.detail + (r.hint or ""))
+
+        self.brain(dict(self.EXTERNAL_PROFILE, base_url="http://[::1?key=host-cred"))
+        r = ct_doctor.check_embedding(env=env)
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("(invalid host)", r.detail)
+        self.assertNotIn("host-cred", r.detail + (r.hint or ""))
+
     def test_whitespace_api_key_falls_through(self):
         self.brain(dict(self.EXTERNAL_PROFILE, api_key="   "))
         r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")})

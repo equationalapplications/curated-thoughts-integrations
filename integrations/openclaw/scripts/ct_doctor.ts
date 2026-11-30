@@ -669,15 +669,16 @@ export function checkEmbedding(
 }
 
 function hostOfBase(base: string): string {
-  /** Host of an embedder base_url, parsed like the Ollama host; a value
-   * that fails to parse prints as the trimmed raw string. */
+  /** Credential-free host of an embedder base_url, parsed like the Ollama
+   * host; a value that fails to parse prints as "(invalid host)" so a raw
+   * base_url carrying credentials never reaches doctor output. */
   let h = base;
   if (!h.includes('//')) h = `http://${h}`;
   try {
     const host = new URL(h).host;
     if (host) return host;
   } catch { /* fall through */ }
-  return base.trim();
+  return '(invalid host)';
 }
 
 // --------------------------------------------------------------------------

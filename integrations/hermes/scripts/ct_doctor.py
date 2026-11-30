@@ -636,17 +636,21 @@ def check_embedding(brain_paths=None, env=None):
 
 
 def _host_of(base_url):
-    """Host of an embedder base_url, parsed like the Ollama host; a value
-    that fails to parse prints as the trimmed raw string."""
+    """Credential-free host:port of an embedder base_url, parsed like the
+    Ollama host; a value that fails to parse prints as "(invalid host)" so
+    a raw base_url carrying credentials never reaches doctor output."""
     from urllib.parse import urlparse
     candidate = base_url if "//" in base_url else "http://" + base_url
     try:
         parsed = urlparse(candidate)
-        if parsed.netloc:
-            return parsed.netloc
+        # authority = [userinfo@]host[:port]; drop userinfo (even when the
+        # credential itself contains '@') and keep host[:port].
+        host = parsed.netloc.rpartition("@")[2]
+        if host:
+            return host
     except ValueError:
         pass
-    return base_url.strip()
+    return "(invalid host)"
 
 
 def _is_set(env, name):

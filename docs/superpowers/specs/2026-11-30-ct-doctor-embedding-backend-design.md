@@ -98,8 +98,13 @@ everything after it stays exactly as it is.
      - `<host>` is the host of the profile's `base_url` when it is a
        non-empty string, else the integration's external default
        (`https://openrouter.ai/api/v1`), parsed the way the Ollama host is
-       parsed (prepend `http://` when `//` is absent, take the netloc; a
-       value that still fails to parse prints as the trimmed raw string);
+       parsed (prepend `http://` when `//` is absent, take the host:port
+       part of the authority — userinfo credentials, if any, are dropped);
+       a value that fails to parse prints the fixed label `(invalid host)`.
+       The raw URL never reaches the output: the profile gate does not
+       validate `base_url`, so it can carry credentials as userinfo
+       (`https://user:secret@host/v1`) and this PASS line is doctor output
+       the same rule protects as the key value itself;
      - **the key's value must never appear anywhere in the result** — the
        message names the model and host only.
    - `type == "cloud"` falls through: CT rejects it ("cloud embed not
@@ -171,14 +176,20 @@ Same matrix in all six suites, following each suite's existing fixtures
 6. **`brain_paths` threading.** `run_checks` on a fixture brain with an
    external profile PASSes check 6 through the caller-supplied paths (the
    #29 property: the verdict is for the env view the caller passed).
+7. **No credentials in the host display.** Profile with
+   `base_url: "https://user:host-cred@api.example.com/v1"` → PASS shows
+   `api.example.com` only (userinfo dropped; `host-cred` appears nowhere).
+   A second profile whose `base_url` cannot parse (`http://[::1?key=…`)
+   → PASS shows `(invalid host)`, and the credential appears nowhere. The
+   key/secret never reaches detail or hint in either case.
 
 Run: `python3 -m unittest discover -s tests` per Python integration (hermes
 is slow — >2 min, real-time probes; run it in the background), `pnpm install
 && pnpm test` per TS integration (the 4 pre-existing host-env isolation
 failures in the deepseek/opencode *wisdom* suites are out of scope — this
 issue touches `test_ct_doctor` only; CI is the arbiter), then
-`python tools/ct_ci.py validate | generate --check | policy --base
-origin/main`, then CI green on the PR.
+`python tools/ct_ci.py validate`, `python tools/ct_ci.py generate --check`,
+`python tools/ct_ci.py policy --base origin/main`, then CI green on the PR.
 
 ## Release hygiene
 

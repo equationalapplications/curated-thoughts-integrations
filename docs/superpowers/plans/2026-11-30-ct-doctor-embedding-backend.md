@@ -188,17 +188,21 @@ Expected: the new tests FAIL (no config branch; `check_embedding() takes no brai
 
 ```python
 def _host_of(base_url):
-    """Host of an embedder base_url, parsed like the Ollama host; a value
-    that fails to parse prints as the trimmed raw string."""
+    """Credential-free host:port of an embedder base_url, parsed like the
+    Ollama host; a value that fails to parse prints as "(invalid host)" so
+    a raw base_url carrying credentials never reaches doctor output."""
     from urllib.parse import urlparse
     candidate = base_url if "//" in base_url else "http://" + base_url
     try:
         parsed = urlparse(candidate)
-        if parsed.netloc:
-            return parsed.netloc
+        # authority = [userinfo@]host[:port]; drop userinfo (even when the
+        # credential itself contains '@') and keep host[:port].
+        host = parsed.netloc.rpartition("@")[2]
+        if host:
+            return host
     except ValueError:
         pass
-    return base_url.strip()
+    return "(invalid host)"
 ```
 
   Then the WARN hint becomes (detail line unchanged; `{config_path}` is
@@ -345,7 +349,7 @@ function hostOfBase(base: string): string {
     const host = new URL(h).host;
     if (host) return host;
   } catch { /* fall through */ }
-  return base.trim();
+  return '(invalid host)';
 }
 ```
 

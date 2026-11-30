@@ -5,6 +5,7 @@
 ## 0.7.1 — 2026-11-30
 
 - Changed: embedding-backend check now honors the brain's external embed profile before env keys / Ollama (#94).
+- Fixed: the external-embedder host display never leaks userinfo credentials from `embed_profile.base_url`; an unparseable value prints as `(invalid host)` (#94).
 
 
 ## 0.7.0 — 2026-11-29
