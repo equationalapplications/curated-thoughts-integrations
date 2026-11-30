@@ -1,6 +1,6 @@
 # Activity targets: report the sent match form, align the key lifecycle, pin leaks field-wise — design
 
-**Date:** 2026-11-30 · **Status:** Draft · **Branch:** `spec/104-activity-target-sent-form` · **Issues:** #104 (carries #105, #107)
+**Date:** 2026-11-30 · **Status:** Approved (owner, Discord 2026-11-30) · **Branch:** `spec/104-activity-target-sent-form` · **Issues:** #104 (carries #105, #107)
 
 ## Problem
 
@@ -75,7 +75,7 @@ key stays spent, so the step's activity match never retries.
 `integrations/opencode/tests/test_wisdom_activity_vectors.ts:196`
 (`expect(JSON.stringify({ ...a, root: undefined })).not.toContain(tmp)`).
 
-## Decision needed from the owner (spec gate)
+## Owner decision (resolved 2026-11-30, recorded in the Addendum)
 
 **#105: which lifecycle wins on a `capability_missing` skip?**
 
@@ -111,13 +111,21 @@ below are unaffected by this ruling.
    on its own timeout. The cost is one extra failed flag call on a later safe
    root; the breaker and n3 paths still contain it. DeepSeek keeps its
    unconditional reset — host plan, unchanged.
-4. **DA releases the key** per the owner ruling above: on a Phase B `find_ct`
+4. **DA releases the key** per the owner ruling below: on a Phase B `find_ct`
    failure, remove the key from `recent_keys` under the store lock, mirroring
-   CC's `_release_key`. Never raises; a failed release logs and moves on.
-5. **Field-wise leak pins.** The Python and TS vector tests pin every field of
-   the activity object, not just the root-excluded remainder: verb, target,
-   key, line, query, `str()` of the object, and `repr()` of the object with a
-   doubled-backslash Windows path. The rendered block keeps its pin.
+   CC's `_release_key`. The release re-reads state under the lock and removes
+   only the target key, and only if still present: keys appended by concurrent
+   steps between Phase A and Phase B stay intact. Never raises; a failed
+   release logs and moves on.
+5. **Field-wise leak pins.** The Python and TS vector tests iterate
+   dynamically over every field of the activity object (`_asdict()` in Python,
+   `Object.entries` in TypeScript) except `root`, so a newly added field is
+   checked automatically; `str()` and `repr()` are checked on
+   `a._replace(root=None)` only. To close the Windows `repr` escaping blind
+   spot, the pins assert that none of three forms of a Windows root — raw
+   (`C:\tmp\ww`), escaped (`\` doubled), and slash-normalized (`\` to `/`) —
+   appears in any non-`root` field, in `repr(a._replace(root=None))`, or in
+   the rendered block.
 6. **Per-adapter env/cwd test.** Each TS adapter must pass `env` and `cwd` to
    `wisdomMatch` when the root is safe. The test asserts the spawn spec carries
    both, so an adapter that forgets them fails closed in the test, not in
@@ -136,14 +144,35 @@ TypeScript:
 
 - `packages/ct-wisdom-core/src/match.ts` (return field; `matchArgs` unchanged)
 - `integrations/openclaw/src/wisdom/adapter.ts`, `integrations/opencode/src/wisdom-live/adapter.ts` (reset condition)
-- `integrations/deepseek/src/wisdom-live/adapter.ts` (pass-through only, if its shape requires it)
+- `integrations/deepseek/src/wisdom-live/adapter.ts` (declared return type gains `sentFlagForm`; reset stays unconditional by host plan)
+
+**Caller sweep (mandatory, done 2026-11-30).** Changing `match_wisdom` to a
+three-tuple breaks every two-tuple unpack. Repo-wide grep for `match_wisdom(`
+across `integrations/` and `tests/` found these production call sites, all of
+which must move to the three-tuple in this lane:
+
+- `integrations/claude-code/hooks/ct_wisdom_cc.py:515` (live message match) and `:1103` (activity)
+- `integrations/docker-agent/hooks/ct_wisdom_da.py:867` (live message match) and `:1067` (activity)
+- `integrations/hermes/scripts/ct_wisdom_activity_delivery.py:330` (activity)
+- `ct_wisdom_live.py:453` in all three byte-for-byte copies (live turn match)
+
+Plus the existing unit tests at `integrations/hermes/tests/test_ct_wisdom_live.py`
+(`result, cls = ...` unpacks and bare calls throughout). Any site added before
+this lane merges must be swept again with the same grep before the PR is
+marked ready.
+
+**DeepSeek scope ruling.** DeepSeek is not exempt from the env/cwd assertion:
+its adapter builds target opts with `kind`, `cwd`, and `env`
+(`integrations/deepseek/src/wisdom-live/adapter.ts:365–370`), so it runs
+path-scoped activity calls exactly like opencode and openclaw. It joins
+opencode and openclaw in item 6 of the Test plan.
 
 Tests:
 
 - `tests/tools/test_activity_target_vectors.py` (field-wise pins, Windows case)
 - `integrations/opencode/tests/test_wisdom_activity_vectors.ts` (field-wise pins)
 - `packages/ct-wisdom-core/tests/match_targets.test.ts` (`sentFlagForm` truth table)
-- `packages/ct-wisdom-core/tests/activity.test.ts` and the per-host contract tests (`integrations/opencode/tests/host/contract.test.ts`, `integrations/openclaw/tests/host/contract.test.ts`) for the env/cwd spawn assertions
+- `packages/ct-wisdom-core/tests/activity.test.ts` and the per-host contract tests (`integrations/opencode/tests/host/contract.test.ts`, `integrations/openclaw/tests/host/contract.test.ts`) for the env/cwd spawn assertions — and the deepseek equivalent for the same spawn assertion
 - `integrations/claude-code/tests/test_activity_cc.py`, `integrations/claude-code/tests/test_activity_delivery_cc.py`, `integrations/docker-agent/tests/test_activity.py`, `integrations/hermes/tests/test_ct_wisdom_activity.py` (reported-form consumption, DA release path)
 
 Docs and release files: per-integration `CHANGELOG.md` and manifest versions touched by item 7.
@@ -151,9 +180,11 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
 ## Test plan
 
 1. **Core truth table.** `packages/ct-wisdom-core/tests/match_targets.test.ts`:
-   safe root reports true; missing root, relative root, `env === undefined`,
-   and non-path kinds report false; a root removed between check and spawn
-   reports false (force via a deleted temp dir).
+   a safe root reports true; a missing root, a relative root, and
+   `env === undefined` report false; a missing kind reports false; non-`path`
+   kinds (`command`, `pattern`) spawn `--<kind>=<text>` and report true
+   unconditionally; a root removed between check and spawn reports false
+   (force via a deleted temp dir).
 2. **Python parity.** Hermes live tests (`integrations/hermes/tests/test_ct_wisdom_live.py`)
    gain the same truth table for `match_wisdom`; the byte-for-byte copies are
    diffed in CI by the existing copy check if one exists, else asserted in the
@@ -168,8 +199,9 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
    true flag call plus `timeout_or_exit` resets both. DeepSeek: any
    `timeout_or_exit` resets (unchanged pin).
 5. **Leak pins.** Run the extended vector suites with a Windows-style
-   double-backslash root; every field, `str()`, and `repr()` stay clean; the
-   rendered block stays clean.
+   double-backslash root; every non-`root` field, `repr(a._replace(root=None))`,
+   and the rendered block stay clean of the raw, escaped, and slash-normalized
+   root forms.
 6. **Env/cwd assertions.** Each TS adapter test asserts the spawn spec carries
    `env` and `cwd` for a safe root, and that an adapter-shaped call without
    them fails closed.
@@ -219,3 +251,20 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
   failures trigger it.
 - **Rule 8 (relevance is CT's job):** CT stays read-only behind the same
   single CLI call; the form contract is unchanged on CT's side.
+
+## Addendum — 2026-11-30 (owner ruling + approval fixes)
+
+- **#105 ruled:** Docker Agent aligns to Claude Code and Hermes — release the
+  activity key under the store lock on the Phase B `find_ct` /
+  `capability_missing` skip, so a later step can retry after an install or
+  upgrade. The fail-closed alternative is rejected.
+- **Fix 1:** Test plan item 1 corrected — non-`path` kinds report true; only a
+  missing kind reports false.
+- **Fix 2:** Rule 5 restated — pins iterate dynamically over every field
+  except `root`; `str()`/`repr()` run on `a._replace(root=None)` only; the
+  Windows assertion covers raw, escaped, and slash-normalized root forms.
+- **Fix 3:** Scope gained the mandatory `match_wisdom(` caller sweep with the
+  found sites; DeepSeek confirmed path-scoped and added to the env/cwd
+  assertion list.
+- **Fix 4:** Rule 4 gained the concurrency clause — the release re-reads state
+  under the store lock and removes only the target key if still present.
