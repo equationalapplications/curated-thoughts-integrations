@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.1 — 2026-11-30
+
+- Changed: embedding-backend check now honors the brain's external embed profile before env keys / Ollama (#94).
+
+
 ## 0.7.0 — 2026-11-29
 
 - Changed: the TypeScript core and adapter send CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` in the project root, command and search targets run from home, on a `ct` whose probe advertises the flags; an older `ct` gets the positional form, and a timeout-or-exit failure (not after a cancel) clears the target answer so a downgrade re-probes.

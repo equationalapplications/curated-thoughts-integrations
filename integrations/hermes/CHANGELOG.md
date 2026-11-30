@@ -6,6 +6,11 @@ format below is load-bearing: `## <version> — <date>`.
 
 ## Unreleased
 
+## 0.8.1 — 2026-11-30
+
+- Changed: embedding-backend check now honors the brain's external embed profile before env keys / Ollama (#94).
+
+
 ## 0.8.0 — 2026-11-29
 
 - Changed: autonomous-work activity calls now use CT's activity mode target flags (`--path=`/`--command=`/`--pattern=`, curated-thoughts#282): path targets are scoped with `--path=` and run in the project root, command and search targets run from home, on a `ct` whose probe advertises the flags.
