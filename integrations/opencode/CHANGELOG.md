@@ -5,7 +5,9 @@
 ## 0.5.1 — 2026-11-30
 
 - Changed: embedding-backend check now honors the brain's external embed profile before env keys / Ollama (#94).
-- Fixed: the external-embedder host display never leaks userinfo credentials from `embed_profile.base_url`; an unparseable value prints as `(invalid host)` (#94).
+- Fixed: the external-embedder PASS needs a profile CT can actually load and call — a non-empty `model` and a `base_url` that is absent or an absolute http(s) URL; anything else falls through to the env/Ollama checks instead of passing (#94).
+- Fixed: the external-embedder host display never leaks credentials from `embed_profile.base_url` — userinfo is dropped, and a value that is not an http(s) URL is never printed (#94).
+- Fixed: `EMBED_API_KEY` and `OPENROUTER_API_KEY` in the environment now count as an embedding key, as they do for CT and the Python doctors — following the WARN hint's advice to set `EMBED_API_KEY` clears the WARN (#94).
 
 
 ## 0.5.0 — 2026-11-29

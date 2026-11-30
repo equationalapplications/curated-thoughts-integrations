@@ -144,6 +144,9 @@ class EmbeddingTests(unittest.TestCase):
             else:
                 os.environ.pop(key, None)
 
+    def env(self):
+        return {"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")}
+
     def brain(self, profile):
         """Write a brain config.json (with vault_path, like the real layout)
         carrying `profile` as embed_profile; return its path."""
@@ -176,11 +179,40 @@ class EmbeddingTests(unittest.TestCase):
         self.assertNotIn("host-cred", r.detail + (r.hint or ""))
         self.assertNotIn("user:", r.detail + (r.hint or ""))
 
-        self.brain(dict(self.EXTERNAL_PROFILE, base_url="http://[::1?key=host-cred"))
-        r = ct_doctor.check_embedding(env=env)
+    def test_unusable_base_url_falls_through_without_echoing_it(self):
+        # CT's HTTP client needs an absolute http(s) URL; anything else
+        # (a pasted key, a schemeless host:secret, a bad port, an
+        # unparseable or blank value, a non-string) is a profile CT cannot
+        # use, so no PASS — and the raw text never reaches the output.
+        for base in ("sk-or-v1-host-cred", "api.example.com:host-cred",
+                     "https://api.example.com:host-cred/v1",
+                     "//user:host-cred@api.example.com/v1",
+                     "http://[::1?key=host-cred", "https://", "   ", None, 42):
+            with self.subTest(base_url=base):
+                self.brain(dict(self.EXTERNAL_PROFILE, base_url=base))
+                r = ct_doctor.check_embedding(env=self.env())
+                self.assertEqual(r.status, ct_doctor.WARN)
+                self.assertNotIn("host-cred", r.detail + (r.hint or ""))
+
+    def test_absent_base_url_defaults_to_openrouter(self):
+        profile = dict(self.EXTERNAL_PROFILE)
+        del profile["base_url"]
+        self.brain(profile)
+        r = ct_doctor.check_embedding(env=self.env())
         self.assertEqual(r.status, ct_doctor.PASS)
-        self.assertIn("(invalid host)", r.detail)
-        self.assertNotIn("host-cred", r.detail + (r.hint or ""))
+        self.assertIn("openrouter.ai", r.detail)
+
+    def test_unusable_model_falls_through(self):
+        # CT's ExternalEmbedProfile.model has no serde default: a profile
+        # without one fails to load, so the doctor must not PASS it.
+        for model in (None, "", "   ", 7):
+            with self.subTest(model=model):
+                profile = dict(self.EXTERNAL_PROFILE, model=model)
+                if model is None:
+                    del profile["model"]
+                self.brain(profile)
+                self.assertEqual(ct_doctor.check_embedding(env=self.env()).status, ct_doctor.WARN)
+
 
     def test_whitespace_api_key_falls_through(self):
         self.brain(dict(self.EXTERNAL_PROFILE, api_key="   "))
@@ -224,8 +256,15 @@ class EmbeddingTests(unittest.TestCase):
 
     def test_run_checks_threads_brain_paths(self):
         self.brain(self.EXTERNAL_PROFILE)
+        # Every brain location points into the tmp dir: run_checks runs the
+        # other checks too (brain-dir, import census, registration), which
+        # must never resolve the developer's real ~/.brain.
         env = {
+            "HOME": str(self.tmp),
+            "USERPROFILE": str(self.tmp),
+            "CURATED_BRAIN_DIR": str(self.tmp),
             "CURATED_BRAIN_CONFIG": str(self.tmp / "config.json"),
+            "CURATED_BRAIN_DB": str(self.tmp / "brain.db"),
             "PATH": str(self.tmp / "bin"),
         }
         by_name = {r.name: r for r in ct_doctor.run_checks(timeout=3.0, env=env)}

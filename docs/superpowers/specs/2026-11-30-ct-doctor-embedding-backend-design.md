@@ -1,6 +1,6 @@
 # ct_doctor: the embedding-backend check must honor the brain's external embed profile — design
 
-**Date:** 2026-11-30 · **Status:** Draft (review gate pending) · **Branch:**
+**Date:** 2026-11-30 · **Status:** Approved; implemented in PR #109 (code-review follow-ups folded in) · **Branch:**
 `fix/ct-doctor-embedding-backend` · **Issue:** #94
 
 ## Problem
@@ -21,8 +21,11 @@ process env, then probes `OLLAMA_HOST`, then warns. It never reads the brain
 config. CT's embedder reads the brain config first:
 
 - **[V]** `curated-thoughts/src-tauri/src/embedder/mod.rs:44-49` —
-  `ExternalEmbedProfile { base_url (serde-defaulted to OpenRouter), model,
-  api_key: Option<String> }`.
+  `ExternalEmbedProfile { base_url: String (serde-defaulted to OpenRouter
+  only when absent), model: String (no default — required), api_key:
+  Option<String> }`. A profile without `model`, or with a non-string
+  `base_url`, fails to deserialize; `embed()` posts to
+  `{base_url}/v1/embeddings` through reqwest, which needs an absolute URL.
 - **[V]** `mod.rs:53-72` — `resolved_api_key()`: the profile's own `api_key`
   (trimmed, must be non-empty) → `EMBED_API_KEY` → `OPENROUTER_API_KEY` when
   `base_url` contains "openrouter", else `OPENAI_API_KEY`; blank is unset at
@@ -90,29 +93,32 @@ everything after it stays exactly as it is.
      errors loudly; `embed_profile` missing or not a JSON object; `type` is
      not the string `"external"`; `api_key` is not a non-empty string after
      `.strip()` (whitespace-only counts as unset, matching `resolved_api_key`'s
-     trim at `mod.rs:56-59`).
+     trim at `mod.rs:56-59`); `model` is not a non-empty string (CT has no
+     default for it); `base_url` is present but not a string, or is not an
+     absolute `http`/`https` URL with a host and a valid port (CT cannot
+     deserialize or call it). An absent `base_url` means the OpenRouter
+     default.
    - Otherwise **PASS** with:
      `external embedder configured: <model> @ <host>` where:
-     - `<model>` is the profile's `model` when it is a non-empty string, else
-       the literal `(model unset)`;
-     - `<host>` is the host of the profile's `base_url` when it is a
-       non-empty string, else the integration's external default
-       (`https://openrouter.ai/api/v1`), parsed the way the Ollama host is
-       parsed (prepend `http://` when `//` is absent, take the host:port
-       part of the authority — userinfo credentials, if any, are dropped);
-       a value that fails to parse prints the fixed label `(invalid host)`.
-       The raw URL never reaches the output: the profile gate does not
-       validate `base_url`, so it can carry credentials as userinfo
-       (`https://user:secret@host/v1`) and this PASS line is doctor output
-       the same rule protects as the key value itself;
+     - `<model>` is the profile's `model`, trimmed;
+     - `<host>` is the host[:port] of the profile's `base_url`, or of the
+       external default (`https://openrouter.ai/api/v1`) when it is absent
+       — userinfo credentials, if any, are dropped. The raw URL never
+       reaches the output: a `base_url` can carry credentials as userinfo
+       (`https://user:secret@host/v1`), and a schemeless value is as likely
+       a key pasted into the wrong field as a host, which is why the gate
+       requires an absolute http(s) URL instead of guessing a scheme;
      - **the key's value must never appear anywhere in the result** — the
        message names the model and host only.
    - `type == "cloud"` falls through: CT rejects it ("cloud embed not
      implemented"), so the doctor must not bless it.
-3. **Env-keys branch, Ollama probe: unchanged.** A profile without an inline
-   key plus an env key stays covered by the existing branch — CT's
-   `resolved_api_key` steps 2–3 are the same env keys the branch already
-   scans. Config beats env: this branch runs first, so when both are present
+3. **Env-keys branch, Ollama probe: unchanged in shape.** A profile without
+   an inline key plus an env key stays covered by the existing branch — CT's
+   `resolved_api_key` steps 2–3 (`EMBED_API_KEY`, then `OPENROUTER_API_KEY`
+   / `OPENAI_API_KEY`) are env keys the branch scans. The Python list
+   already held all three; the TypeScript `EMBED_ENV_KEYS` lacked
+   `EMBED_API_KEY` and `OPENROUTER_API_KEY` and gain them here (the WARN
+   hint names `EMBED_API_KEY`, so following it must clear the WARN). Config beats env: this branch runs first, so when both are present
    the PASS names the external embedder, not `key present via …`.
 4. **WARN hint rewritten** to offer the config option first and name the
    resolved config path; the `fastembed` wording is kept so the existing
@@ -132,8 +138,9 @@ everything after it stays exactly as it is.
 5. **Where the type check comes from:** Python uses
    `ct_env.embed_profile_kind(config) == "external"`; openclaw reuses its
    `embedProfileKind`; deepseek and opencode read `config["embed_profile"]`
-   directly with the same guards (no new helper — the branch needs exactly
-   four fields).
+   directly with the same guards. The model/base_url validity rules live in
+   one small helper per port (`_external_target` / `externalTarget`) next
+   to the host helper (`_host_of` / `hostOfBase`).
 
 ## Scope — files touched
 
@@ -179,9 +186,15 @@ Same matrix in all six suites, following each suite's existing fixtures
 7. **No credentials in the host display.** Profile with
    `base_url: "https://user:host-cred@api.example.com/v1"` → PASS shows
    `api.example.com` only (userinfo dropped; `host-cred` appears nowhere).
-   A second profile whose `base_url` cannot parse (`http://[::1?key=…`)
-   → PASS shows `(invalid host)`, and the credential appears nowhere. The
-   key/secret never reaches detail or hint in either case.
+8. **Unusable `base_url` falls through, unechoed.** A bare token
+   (`sk-or-v1-…`), schemeless `host:secret`, a non-numeric port,
+   scheme-relative `//…`, unclosed IPv6, `https://` with no host, blank,
+   `null`, a number → WARN, and the value appears nowhere. Absent
+   `base_url` → PASS naming `openrouter.ai`.
+9. **Unusable `model` falls through.** Missing, empty, whitespace-only or
+   non-string `model` → WARN.
+10. **TS env keys.** `EMBED_API_KEY` or `OPENROUTER_API_KEY` alone in env →
+    PASS `present via <name>` (TS suites; the Python list already had them).
 
 Run: `python3 -m unittest discover -s tests` per Python integration (hermes
 is slow — >2 min, real-time probes; run it in the background), `pnpm install
@@ -207,7 +220,8 @@ before the bumps commit.
   double-report the same backend under two messages.
 - **Reimplement CT's full `resolved_api_key` order in the doctor** (config
   key → env, with the openrouter/openai switch). The doctor is a hint, not
-  the embedder; steps 2–3 are already the env branch. Only the missing
+  the embedder; steps 2–3 are env keys the env branch scans (once the TS
+  list carries `EMBED_API_KEY` and `OPENROUTER_API_KEY`). Only the missing
   config-first step is added.
 - **FAIL on unreadable/malformed config from this check.** `check_brain_dir`
   and `check_vault` already fail loudly on config problems; duplicating them

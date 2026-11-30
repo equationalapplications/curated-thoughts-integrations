@@ -725,11 +725,40 @@ class EmbeddingTests(DoctorTestCase):
         self.assertNotIn("host-cred", r.detail + (r.hint or ""))
         self.assertNotIn("user:", r.detail + (r.hint or ""))
 
-        self.brain(dict(self.EXTERNAL_PROFILE, base_url="http://[::1?key=host-cred"))
+    def test_unusable_base_url_falls_through_without_echoing_it(self):
+        # CT's HTTP client needs an absolute http(s) URL; anything else
+        # (a pasted key, a schemeless host:secret, a bad port, an
+        # unparseable or blank value, a non-string) is a profile CT cannot
+        # use, so no PASS — and the raw text never reaches the output.
+        for base in ("sk-or-v1-host-cred", "api.example.com:host-cred",
+                     "https://api.example.com:host-cred/v1",
+                     "//user:host-cred@api.example.com/v1",
+                     "http://[::1?key=host-cred", "https://", "   ", None, 42):
+            with self.subTest(base_url=base):
+                self.brain(dict(self.EXTERNAL_PROFILE, base_url=base))
+                r = ct_doctor.check_embedding(env={})
+                self.assertEqual(r.status, ct_doctor.WARN)
+                self.assertNotIn("host-cred", r.detail + (r.hint or ""))
+
+    def test_absent_base_url_defaults_to_openrouter(self):
+        profile = dict(self.EXTERNAL_PROFILE)
+        del profile["base_url"]
+        self.brain(profile)
         r = ct_doctor.check_embedding(env={})
         self.assertEqual(r.status, ct_doctor.PASS)
-        self.assertIn("(invalid host)", r.detail)
-        self.assertNotIn("host-cred", r.detail + (r.hint or ""))
+        self.assertIn("openrouter.ai", r.detail)
+
+    def test_unusable_model_falls_through(self):
+        # CT's ExternalEmbedProfile.model has no serde default: a profile
+        # without one fails to load, so the doctor must not PASS it.
+        for model in (None, "", "   ", 7):
+            with self.subTest(model=model):
+                profile = dict(self.EXTERNAL_PROFILE, model=model)
+                if model is None:
+                    del profile["model"]
+                self.brain(profile)
+                self.assertEqual(ct_doctor.check_embedding(env={}).status, ct_doctor.WARN)
+
 
     def test_whitespace_api_key_falls_through(self):
         self.brain(dict(self.EXTERNAL_PROFILE, api_key="   "))

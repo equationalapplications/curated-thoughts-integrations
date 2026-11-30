@@ -5,6 +5,14 @@
 > superpowers:executing-plans to implement this plan task-by-task. Steps use
 > checkbox (`- [ ]`) syntax for tracking.
 
+> **Superseded detail (PR #109 code review):** the code snippets below show
+> the as-planned branch. Review follow-ups replaced `(model unset)` /
+> `(invalid host)` with fall-through: the PASS now needs a non-empty `model`
+> and a `base_url` that is absent or an absolute http(s) URL
+> (`_external_target` / `externalTarget`), and the TS `EMBED_ENV_KEYS` gained
+> `EMBED_API_KEY` and `OPENROUTER_API_KEY`. The spec's design §2–3 and test
+> cases 7–10 hold the current contract.
+
 **Goal:** the `embedding-backend` doctor check PASSes on a brain config with
 a working external embedder (`embed_profile.type == "external"` with a
 non-blank inline `api_key`) in all six integrations, and the WARN hint offers

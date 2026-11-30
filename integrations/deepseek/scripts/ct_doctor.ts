@@ -90,6 +90,10 @@ const DSH_PLUGIN_PACKAGE = '@equational-applications/dsh-curated-thoughts';
 // Embedding backends: cloud keys OR a local Ollama. WARN-only check.
 const EMBED_ENV_KEYS: readonly string[] = [
   'CT_EMBED_API_KEY',
+  // CT's external-embedder key resolution: EMBED_API_KEY first,
+  // then the provider default (embedder/mod.rs resolved_api_key).
+  'EMBED_API_KEY',
+  'OPENROUTER_API_KEY',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
   'VOYAGE_API_KEY',
@@ -614,16 +618,11 @@ export function checkEmbedding(
   if (p !== null && typeof p === 'object' && !Array.isArray(p)) {
     const profile = p as Record<string, unknown>;
     const key = profile.api_key;
-    if (profile.type === 'external' && typeof key === 'string' && key.trim() !== '') {
-      const rawModel = profile.model;
-      const model = typeof rawModel === 'string' && rawModel.trim() !== ''
-        ? rawModel.trim() : '(model unset)';
-      const rawBase = profile.base_url;
-      const base = typeof rawBase === 'string' && rawBase.trim() !== ''
-        ? rawBase : 'https://openrouter.ai/api/v1';
+    const target = externalTarget(profile, 'https://openrouter.ai/api/v1');
+    if (profile.type === 'external' && typeof key === 'string' && key.trim() !== '' && target) {
       return _pass(
         'embedding-backend',
-        `external embedder configured: ${model} @ ${hostOfBase(base)}`,
+        `external embedder configured: ${target.model} @ ${target.host}`,
       );
     }
   }
@@ -673,17 +672,32 @@ export function checkEmbedding(
   );
 }
 
-function hostOfBase(base: string): string {
-  /** Credential-free host of an embedder base_url, parsed like the Ollama
-   * host; a value that fails to parse prints as "(invalid host)" so a raw
-   * base_url carrying credentials never reaches doctor output. */
-  let h = base;
-  if (!h.includes('//')) h = `http://${h}`;
+function externalTarget(
+  profile: Record<string, unknown>,
+  defaultBase: string,
+): { model: string; host: string } | null {
+  /** Model and host of an external embed_profile CT can load and call, else
+   * null. Mirrors CT's ExternalEmbedProfile: `model` has no serde default
+   * (and an empty one names no model); `base_url` defaults to OpenRouter
+   * only when absent — present, it must be a string CT's HTTP client
+   * accepts. */
+  const model = profile.model;
+  if (typeof model !== 'string' || model.trim() === '') return null;
+  const base = 'base_url' in profile ? profile.base_url : defaultBase;
+  const host = typeof base === 'string' ? hostOfBase(base) : null;
+  return host ? { model: model.trim(), host } : null;
+}
+
+function hostOfBase(base: string): string | null {
+  /** Credential-free host[:port] of an absolute http(s) base_url, or null
+   * when it is not one (no scheme, no host, bad port, unparseable) — CT's
+   * HTTP client rejects those, and a schemeless value is as likely a
+   * pasted key as a host, so the raw text never reaches doctor output. */
   try {
-    const host = new URL(h).host;
-    if (host) return host;
-  } catch { /* fall through */ }
-  return '(invalid host)';
+    const u = new URL(base.trim());
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname) return u.host;
+  } catch { /* not an absolute URL */ }
+  return null;
 }
 
 // --------------------------------------------------------------------------

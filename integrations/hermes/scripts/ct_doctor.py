@@ -582,19 +582,13 @@ def check_embedding(brain_paths=None, env=None):
     profile = (config or {}).get("embed_profile")
     if isinstance(profile, dict) and ct_env.embed_profile_kind(config) == "external":
         key = profile.get("api_key")
-        if isinstance(key, str) and key.strip():
-            model = profile.get("model")
-            if isinstance(model, str) and model.strip():
-                model = model.strip()
-            else:
-                model = "(model unset)"
-            base = profile.get("base_url")
-            if not (isinstance(base, str) and base.strip()):
-                base = ct_env.DEFAULT_EXTERNAL_BASE_URL
+        target = _external_target(profile)
+        if isinstance(key, str) and key.strip() and target:
+            model, host = target
             return CheckResult(
                 "embedding-backend",
                 PASS,
-                f"external embedder configured: {model} @ {_host_of(base)}",
+                f"external embedder configured: {model} @ {host}",
             )
     present = [k for k in EMBED_ENV_KEYS if merged.get(k)]
     if present:
@@ -635,22 +629,35 @@ def check_embedding(brain_paths=None, env=None):
         )
 
 
+def _external_target(profile):
+    """(model, host) of an external embed_profile CT can load and call, else
+    None. Mirrors CT's ExternalEmbedProfile: `model` has no serde default
+    (and an empty one names no model); `base_url` defaults to OpenRouter only
+    when absent — present, it must be a string CT's HTTP client accepts."""
+    model = profile.get("model")
+    if not (isinstance(model, str) and model.strip()):
+        return None
+    base = profile.get("base_url", ct_env.DEFAULT_EXTERNAL_BASE_URL)
+    host = _host_of(base) if isinstance(base, str) else None
+    return (model.strip(), host) if host else None
+
+
 def _host_of(base_url):
-    """Credential-free host:port of an embedder base_url, parsed like the
-    Ollama host; a value that fails to parse prints as "(invalid host)" so
-    a raw base_url carrying credentials never reaches doctor output."""
+    """Credential-free host[:port] of an absolute http(s) base_url, or None
+    when it is not one (no scheme, no host, bad port, unparseable) — CT's
+    HTTP client rejects those, and a schemeless value is as likely a pasted
+    key as a host, so the raw text never reaches doctor output."""
     from urllib.parse import urlparse
-    candidate = base_url if "//" in base_url else "http://" + base_url
     try:
-        parsed = urlparse(candidate)
-        # authority = [userinfo@]host[:port]; drop userinfo (even when the
-        # credential itself contains '@') and keep host[:port].
-        host = parsed.netloc.rpartition("@")[2]
-        if host:
-            return host
+        parsed = urlparse(base_url.strip())
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            return None
+        parsed.port  # raises ValueError on a non-numeric or out-of-range port
     except ValueError:
-        pass
-    return "(invalid host)"
+        return None
+    # authority = [userinfo@]host[:port]; drop userinfo (even when the
+    # credential itself contains '@') and keep host[:port].
+    return parsed.netloc.rpartition("@")[2]
 
 
 def _is_set(env, name):

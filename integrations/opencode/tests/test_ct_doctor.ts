@@ -736,8 +736,9 @@ describe('checkEmbedding embed_profile', () => {
   // where it is pinned to a dead host in every env below so the WARN paths
   // stay WARN even on a machine running Ollama on the default port).
   const EMBED_KEYS = [
-    'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
-    'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
+    'CT_EMBED_API_KEY', 'EMBED_API_KEY', 'OPENROUTER_API_KEY',
+    'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY',
+    'GEMINI_API_KEY', 'OLLAMA_HOST',
   ];
 
   beforeEach(() => {
@@ -772,10 +773,8 @@ describe('checkEmbedding embed_profile', () => {
   });
 
   it('credential-bearing base_url leaks no userinfo', () => {
-    // review fix: the old parse-failure fallback returned the raw
-    // base_url, so credentials in userinfo could reach the PASS detail.
-    // Valid URLs show the bare host; unparseable ones "(invalid host)";
-    // the secret material appears nowhere.
+    // review fix: credentials in userinfo must never reach the PASS
+    // detail; a valid URL shows the bare host only.
     const home = makeHome();
     try {
       const brainDir = join(home, 'brain');
@@ -785,29 +784,68 @@ describe('checkEmbedding embed_profile', () => {
       } as NodeJS.ProcessEnv;
 
       brain({ ...EXTERNAL_PROFILE, base_url: 'https://user:host-cred@api.example.com/v1' }, join(brainDir, 'config.json'));
-      let r = checkEmbedding(undefined, env);
+      const r = checkEmbedding(undefined, env);
       expect(r.status).toBe(PASS);
       expect(r.detail).toContain('api.example.com');
       expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
       expect(r.detail + (r.hint ?? '')).not.toContain('user:');
-
-      // scheme-relative URL: new URL() throws without a base
-      brain({ ...EXTERNAL_PROFILE, base_url: '//user:host-cred@api.example.com/v1' }, join(brainDir, 'config.json'));
-      r = checkEmbedding(undefined, env);
-      expect(r.status).toBe(PASS);
-      expect(r.detail).toContain('(invalid host)');
-      expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
-
-      // unclosed IPv6 bracket: new URL() throws
-      brain({ ...EXTERNAL_PROFILE, base_url: 'http://[::1?key=host-cred' }, join(brainDir, 'config.json'));
-      r = checkEmbedding(undefined, env);
-      expect(r.status).toBe(PASS);
-      expect(r.detail).toContain('(invalid host)');
-      expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
     } finally {
       cleanupHome(home);
     }
   });
+
+  /** Run checkEmbedding against a fresh tmp brain carrying `profile`. */
+  function checkWith(profile: unknown, extra: NodeJS.ProcessEnv = {}): CheckResult {
+    const home = makeHome();
+    try {
+      const brainDir = join(home, 'brain');
+      brain(profile, join(brainDir, 'config.json'));
+      return checkEmbedding(undefined, {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+        ...extra,
+      } as NodeJS.ProcessEnv);
+    } finally {
+      cleanupHome(home);
+    }
+  }
+
+  it.each([
+    'sk-or-v1-host-cred', 'api.example.com:host-cred',
+    'https://api.example.com:host-cred/v1', '//user:host-cred@api.example.com/v1',
+    'http://[::1?key=host-cred', 'https://', '   ', null, 42,
+  ])('unusable base_url %j warns without echoing it', (base) => {
+    // CT's HTTP client needs an absolute http(s) URL; anything else (a
+    // pasted key, a schemeless host:secret, a bad port, an unparseable or
+    // blank value, a non-string) is a profile CT cannot use, so no PASS —
+    // and the raw text never reaches the output.
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).toBe(WARN);
+    expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
+  });
+
+  it('absent base_url defaults to OpenRouter', () => {
+    const { base_url: _omit, ...profile } = EXTERNAL_PROFILE;
+    const r = checkWith(profile);
+    expect(r.status).toBe(PASS);
+    expect(r.detail).toContain('openrouter.ai');
+  });
+
+  it.each([undefined, '', '   ', 7])('unusable model %j warns', (model) => {
+    // CT's ExternalEmbedProfile.model has no serde default: a profile
+    // without one fails to load, so the doctor must not PASS it.
+    const profile: Record<string, unknown> = { ...EXTERNAL_PROFILE, model };
+    if (model === undefined) delete profile.model;
+    expect(checkWith(profile).status).toBe(WARN);
+  });
+
+  it.each(['EMBED_API_KEY', 'OPENROUTER_API_KEY'])(
+    '%s in env passes (the WARN hint names EMBED_API_KEY)', (name) => {
+      const r = checkWith({ type: 'local' }, { [name]: 'env-key' });
+      expect(r.status).toBe(PASS);
+      expect(r.detail).toContain(`present via ${name}`);
+    },
+  );
 
   it('whitespace api key warns with a hint naming embed_profile and config.json', () => {
     const home = makeHome();
