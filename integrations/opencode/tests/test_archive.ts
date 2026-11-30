@@ -115,7 +115,14 @@ beforeAll(() => {
   try {
     const dest = join(workdir, 'npm');
     mkdirSync(dest, { recursive: true });
-    run('pnpm', ['pack', '--pack-destination', dest], { cwd: PKG_ROOT });
+    // --config.ignore-scripts=true: prepack must NOT rebuild lib/ here — a
+    // rebuild races the concurrent vitest workers reading lib/ (a macos-24
+    // CI run caught lib/src/verbose.js inside its tsc-output, pre-vendor
+    // window and failed test_runtime_imports on content test_runtime's
+    // build had already vendored). The payload under test is the one the
+    // workflow's build step already produced.
+    run('pnpm', ['pack', '--config.ignore-scripts=true', '--pack-destination', dest],
+      { cwd: PKG_ROOT });
     packedNpm = join(dest, `equational-applications-opencode-curated-thoughts-${VERSION}.tgz`);
   } catch {
     packedNpm = '';
