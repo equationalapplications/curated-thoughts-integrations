@@ -1,0 +1,221 @@
+# Activity targets: report the sent match form, align the key lifecycle, pin leaks field-wise — design
+
+**Date:** 2026-11-30 · **Status:** Draft · **Branch:** `spec/104-activity-target-sent-form` · **Issues:** #104 (carries #105, #107)
+
+## Problem
+
+PR #103 shipped activity target flags and deferred three follow-ups. This lane carries all three.
+
+**#104 — the sent form is recomputed, not reported.** `match_wisdom` and the TS
+`wisdomMatch` decide the call form internally, but return nothing about it. Each
+delivery layer recomputes the decision before the call. If the session root
+changes between the recompute and the internal check, a positional failure can
+be classed as a flag-form failure. The cost is bounded: one spurious re-probe,
+or one missed target forget plus an extra breaker charge. The duplicated
+fallback rule can also drift when the rule changes.
+
+**#105 — one skip class, two key lifecycles.** On a `capability_missing` skip,
+Claude Code releases the activity key and Docker Agent keeps it spent. One
+lifecycle must win. This needs an owner ruling; this spec recommends one below.
+
+**#107 — the leak pins have blind spots.** The activity pins exclude only the
+`root` field. A future rename of `root` could leak under a different field name
+and pass every pin. The Python pin uses `repr(a._replace(root=None))`; on
+Windows, `repr` doubles backslashes, so a leak can hide behind escaping. No TS
+adapter test proves the adapter passes `env` and `cwd` for a safe root, yet
+`rootCwdOk` fails closed on `env === undefined`.
+
+## Root cause
+
+**Python.** `match_wisdom` lives in three byte-for-byte copies:
+`integrations/hermes/scripts/ct_wisdom_live.py`, `integrations/claude-code/scripts/ct_wisdom_live.py`,
+and `integrations/docker-agent/scripts/ct_wisdom_live.py`. The internal form
+check sits at lines 180–184 of the Hermes copy: `root_cwd_ok` decides between a
+`--path=<text>` tail with `cwd` set and a positional `-- <text>` tail at home.
+The return is a two-tuple `(result | None, failure_class | None)`.
+
+Each delivery layer then recomputes the same decision before the call and
+consumes it after:
+
+- `integrations/claude-code/hooks/ct_wisdom_cc.py:1098–1107`
+- `integrations/docker-agent/hooks/ct_wisdom_da.py:1062–1071`
+- `integrations/hermes/scripts/ct_wisdom_activity_delivery.py:326–338`
+
+All three compute `flag_call = kind is not None and (kind != "path" or
+ct_wisdom.root_cwd_ok(cwd, path, os.environ))`. The check runs before the
+child spawns; the internal check runs at spawn time. Two checks, one truth —
+that is the time-of-check/time-of-use gap.
+
+**TypeScript.** `wisdomMatch` in `packages/ct-wisdom-core/src/match.ts` checks
+`rootCwdOk` internally (line 164) and downgrades `kind` in the argv (line 169),
+but returns only `{ outcome, result }`. The adapters re-derive the flag-form
+condition from `opts !== undefined`:
+
+- `integrations/openclaw/src/wisdom/adapter.ts:445` (also 436–444)
+- `integrations/opencode/src/wisdom-live/adapter.ts:698`
+
+Both reset capability and target-flag state on any `timeout_or_exit` with
+`opts` set. The openclaw comment (lines 436–439) states this includes a
+positional fallback call — a deliberate over-reset that costs one `--help`
+spawn. DeepSeek resets on any `timeout_or_exit` regardless of form
+(`integrations/deepseek/src/wisdom-live/adapter.ts:381`), by host plan.
+
+**#105.** Claude Code releases on any `find_ct` failure before the activity
+call: `integrations/claude-code/hooks/ct_wisdom_cc.py:1083–1086` calls
+`_release_key` (defined at line 960), which removes the key from the agent's
+key set under the store lock, so a later step can retry. Hermes releases too
+(`integrations/hermes/scripts/ct_wisdom_activity_delivery.py:295,547`). Docker
+Agent has no release path: Phase A appends the key to the `recent_keys` ring
+(`integrations/docker-agent/hooks/ct_wisdom_da.py:1040`), and the Phase B
+`find_ct` failure skips without touching it (`ct_wisdom_da.py:1051–1053`). The
+key stays spent, so the step's activity match never retries.
+
+**#107 pins.** The adopted Python pin is `tests/tools/test_activity_target_vectors.py:190`
+(`assertNotIn(world.tmp, repr(a._replace(root=None)))`). The opencode pin is
+`integrations/opencode/tests/test_wisdom_activity_vectors.ts:196`
+(`expect(JSON.stringify({ ...a, root: undefined })).not.toContain(tmp)`).
+
+## Decision needed from the owner (spec gate)
+
+**#105: which lifecycle wins on a `capability_missing` skip?**
+
+Recommendation: **Docker Agent aligns to Claude Code — release the key.**
+
+- `capability_missing` is transient: a CT install or upgrade fixes it.
+- A spent key kills the step's activity match forever, with no retry path.
+- Two of three hosts already release; DA is the outlier.
+- The fail-closed alternative protects nothing real here: the skip records the
+  class either way, and the step content still delivers without the match.
+
+If the owner prefers to document fail-closed as intentional instead, the DA
+code stays untouched and only the tests and docs change; items 1–3 of the Rule
+below are unaffected by this ruling.
+
+## Rule (proposed change)
+
+1. **`match_wisdom` reports the form.** The function returns a three-tuple
+   `(result | None, failure_class | None, sent_flag_form)`. `sent_flag_form` is
+   true only when the spawned argv carried a `--<kind>=<text>` form. The
+   internal `root_cwd_ok` check stays the single decision point. Edit the
+   Hermes copy first, then copy byte-for-byte to the claude-code and
+   docker-agent scripts.
+2. **Call sites consume the report.** The three delivery layers delete their
+   pre-call `flag_call` recompute and use `sent_flag_form`. The reaction stays
+   unchanged: on `exit` with a true report, drop the stored targets, run the
+   target forget command, and charge the breaker once. Every other failure
+   class keeps its existing path.
+3. **`wisdomMatch` reports the form.** The core returns `sentFlagForm: boolean`
+   alongside `outcome`. The openclaw and opencode adapters reset capability and
+   target-flag state only when `sentFlagForm` is true. This narrows the
+   deliberate openclaw over-reset: a positional fallback call no longer resets
+   on its own timeout. The cost is one extra failed flag call on a later safe
+   root; the breaker and n3 paths still contain it. DeepSeek keeps its
+   unconditional reset — host plan, unchanged.
+4. **DA releases the key** per the owner ruling above: on a Phase B `find_ct`
+   failure, remove the key from `recent_keys` under the store lock, mirroring
+   CC's `_release_key`. Never raises; a failed release logs and moves on.
+5. **Field-wise leak pins.** The Python and TS vector tests pin every field of
+   the activity object, not just the root-excluded remainder: verb, target,
+   key, line, query, `str()` of the object, and `repr()` of the object with a
+   doubled-backslash Windows path. The rendered block keeps its pin.
+6. **Per-adapter env/cwd test.** Each TS adapter must pass `env` and `cwd` to
+   `wisdomMatch` when the root is safe. The test asserts the spawn spec carries
+   both, so an adapter that forgets them fails closed in the test, not in
+   production.
+7. **Releases.** One version bump and CHANGELOG entry per touched integration,
+   per CONTRIBUTING step 7.
+
+## Scope — files touched
+
+Python (Hermes copy first, then byte-for-byte copies):
+
+- `integrations/hermes/scripts/ct_wisdom_live.py`, `integrations/claude-code/scripts/ct_wisdom_live.py`, `integrations/docker-agent/scripts/ct_wisdom_live.py`
+- `integrations/claude-code/hooks/ct_wisdom_cc.py`, `integrations/docker-agent/hooks/ct_wisdom_da.py`, `integrations/hermes/scripts/ct_wisdom_activity_delivery.py`
+
+TypeScript:
+
+- `packages/ct-wisdom-core/src/match.ts` (return field; `matchArgs` unchanged)
+- `integrations/openclaw/src/wisdom/adapter.ts`, `integrations/opencode/src/wisdom-live/adapter.ts` (reset condition)
+- `integrations/deepseek/src/wisdom-live/adapter.ts` (pass-through only, if its shape requires it)
+
+Tests:
+
+- `tests/tools/test_activity_target_vectors.py` (field-wise pins, Windows case)
+- `integrations/opencode/tests/test_wisdom_activity_vectors.ts` (field-wise pins)
+- `packages/ct-wisdom-core/tests/match_targets.test.ts` (`sentFlagForm` truth table)
+- `packages/ct-wisdom-core/tests/activity.test.ts` and the per-host contract tests (`integrations/opencode/tests/host/contract.test.ts`, `integrations/openclaw/tests/host/contract.test.ts`) for the env/cwd spawn assertions
+- `integrations/claude-code/tests/test_activity_cc.py`, `integrations/claude-code/tests/test_activity_delivery_cc.py`, `integrations/docker-agent/tests/test_activity.py`, `integrations/hermes/tests/test_ct_wisdom_activity.py` (reported-form consumption, DA release path)
+
+Docs and release files: per-integration `CHANGELOG.md` and manifest versions touched by item 7.
+
+## Test plan
+
+1. **Core truth table.** `packages/ct-wisdom-core/tests/match_targets.test.ts`:
+   safe root reports true; missing root, relative root, `env === undefined`,
+   and non-path kinds report false; a root removed between check and spawn
+   reports false (force via a deleted temp dir).
+2. **Python parity.** Hermes live tests (`integrations/hermes/tests/test_ct_wisdom_live.py`)
+   gain the same truth table for `match_wisdom`; the byte-for-byte copies are
+   diffed in CI by the existing copy check if one exists, else asserted in the
+   Hermes test run.
+3. **Delivery layers.** Each host activity test drives a `find_ct`/match
+   failure with the root mutated between the old recompute point and the call;
+   the reaction must follow the reported form, not the pre-call guess. DA gains
+   a release test: `capability_missing` skip leaves the key absent from
+   `recent_keys`, and a later step retries.
+4. **Reset narrowing.** openclaw and opencode adapter tests: positional
+   fallback call plus `timeout_or_exit` keeps capability and target flags;
+   true flag call plus `timeout_or_exit` resets both. DeepSeek: any
+   `timeout_or_exit` resets (unchanged pin).
+5. **Leak pins.** Run the extended vector suites with a Windows-style
+   double-backslash root; every field, `str()`, and `repr()` stay clean; the
+   rendered block stays clean.
+6. **Env/cwd assertions.** Each TS adapter test asserts the spawn spec carries
+   `env` and `cwd` for a safe root, and that an adapter-shaped call without
+   them fails closed.
+7. **Full suites.** Python: the repo's pytest run over `tests/` and the touched
+   integration tests. TypeScript: vitest suites for `ct-wisdom-core`, opencode,
+   openclaw, deepseek. Read real output; quote counts in the PR.
+8. **Clean-environment re-run (#107 item 2).** The deepseek and opencode
+   vitest suites each show 4 host-environment isolation failures on this dev
+   host (A/B-verified identical pre/post #103 merge; CI passes on all three
+   runners). Re-run both suites in a clean environment (fresh HOME, no dev-host
+   env) and record the counts. If the failures vanish, log the finding in the
+   spec Addendum; if they persist, they are pre-existing and out of scope.
+9. **Formatting.** If CI gates prettier, run `npx prettier --write` on every
+   touched file before pushing.
+
+## Rejected alternatives
+
+- **Keep the recompute and reorder the checks.** Rejected: two checks still
+  encode one rule; the drift risk stays, and the TOCTOU window only shrinks.
+- **Pass a pre-computed flag into `match_wisdom`.** Rejected: it moves the
+  decision out of the spawner and re-creates the same gap one level down.
+- **Unify all TS hosts on one reset rule.** Rejected: DeepSeek's
+  reset-on-any-failure is a deliberate host plan; the issue mandates keeping
+  per-host rules while unifying the mechanism.
+- **Keep the openclaw over-reset exactly as is.** Rejected for this lane: it
+  exists to cover the fallback case the recompute could not see; once the
+  report exists, the narrow rule is strictly more accurate. The fallback
+  timeout still reaches the breaker and n3 paths.
+- **Document DA fail-closed as intentional without a ruling.** Rejected for a
+  spec that carries the decision: the owner rules at this gate; the spec ships
+  the recommendation and both outcomes stay implementable.
+
+## Alignment with INTENT.md
+
+- **Rule 1 (a fact appears at most once):** a misclassified flag-form exit
+  forgets targets that were never sent, or skips a needed forget and leaves a
+  stale target answer feeding later matches. The report makes the reaction
+  match reality.
+- **Rule 4 (failing quietly beats failing the session):** the change removes a
+  spurious breaker charge and a spurious re-probe; hosts keep delivering on
+  bounded costs, and the DA release restores a retry path instead of a
+  permanent skip.
+- **Rule 6 (keep it small):** the report is one return field and three
+  consumer edits per ecosystem; no new commands, no new surfaces.
+- **Rule 7 (integrations never write to the brain; only CT's commands):** the
+  target forget still goes through CT's command; the report changes only which
+  failures trigger it.
+- **Rule 8 (relevance is CT's job):** CT stays read-only behind the same
+  single CLI call; the form contract is unchanged on CT's side.
