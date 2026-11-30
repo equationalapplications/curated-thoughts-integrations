@@ -112,7 +112,7 @@ class TestMatchWisdom(unittest.TestCase, RunPatch):
                          "provenance": " "}],
             "corrections": [_item("c1", supersedes=["e0"])],
         }))
-        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
+        result, cls, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
         self.assertIsNone(cls)
         self.assertEqual([i["id"] for i in result["entries"]], ["e1", "e2"])
         self.assertEqual(result["entries"][1],
@@ -122,7 +122,7 @@ class TestMatchWisdom(unittest.TestCase, RunPatch):
 
     def test_missing_lists_default_empty(self):
         self._patch_run(self._ok({"schema": 1}))
-        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
+        result, cls, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
         self.assertEqual(result, {"entries": [], "corrections": []})
         self.assertIsNone(cls)
 
@@ -143,7 +143,7 @@ class TestMatchWisdom(unittest.TestCase, RunPatch):
         ]
         for handler, expected in cases:
             self._patch_run(handler)
-            result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
+            result, cls, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
             self.assertIsNone(result)
             self.assertEqual(cls, expected)
 
@@ -299,7 +299,7 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
 
     def test_kind_path_runs_in_safe_root(self):
         seen = self._seen()
-        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        result, cls, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
         self.assertIsNone(cls)
         self.assertEqual(result, {"entries": [], "corrections": []})
         cmd, kwargs = seen[0]
@@ -391,7 +391,7 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
             raise OSError("cwd vanished")
 
         self._patch_run(handler)
-        result, cls = ct_wisdom_live.match_wisdom(fake_ct, "q", 2, [], kind="path", cwd=root)
+        result, cls, _sent = ct_wisdom_live.match_wisdom(fake_ct, "q", 2, [], kind="path", cwd=root)
         self.assertIsNone(result)
         self.assertEqual(cls, "cwd_gone")
 
@@ -404,15 +404,59 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
             raise OSError("gone")
 
         self._patch_run(handler)
-        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=root)
+        result, cls, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=root)
         self.assertIsNone(result)
         self.assertEqual(cls, "spawn")
 
     def test_downgraded_oserror_is_spawn(self):
         self._patch_run(lambda cmd, *a, **k: (_ for _ in ()).throw(OSError("gone")))
-        result, cls = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="command", cwd=self.root)
+        result, cls, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="command", cwd=self.root)
         self.assertIsNone(result)
         self.assertEqual(cls, "spawn")
+
+    def test_match_wisdom_reports_sent_flag_form(self):
+        # Truth table for the third tuple element: which argv form the
+        # child was actually sent (spec 104 Task 3).
+        self._patch_run(self._ok({"entries": [], "corrections": []}))
+        # safe root: --path= sent
+        _, _, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        self.assertTrue(sent)
+        # unsafe root: positional fallback sent
+        _, _, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd="relative/nope")
+        self.assertFalse(sent)
+        # no kind: positional form
+        _, _, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
+        self.assertFalse(sent)
+        # non-path kinds: flag form unconditionally
+        self.assertTrue(ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="command", cwd=self.root)[2])
+        self.assertTrue(ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="pattern")[2])
+        # failure paths carry the report too (r2 review 1+2): an exit of a
+        # flag call still reports the form it sent.
+        self._patch_run(lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 2, b"", b""))
+        _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
+        self.assertEqual(cls, "exit")
+        self.assertTrue(sent)
+        # vanishing root: honest report is True (the argv carried --path=).
+        # The root must exist when argv is built, so it is removed inside
+        # the run handler (the cwd_gone pattern of the test above), not
+        # before the call: a root already gone at argv time downgrades to
+        # the positional form (root_cwd_ok requires an existing dir) and
+        # honestly reports False.
+        parent = self._mkdtemp("ct-live-sent-parent-")
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-sent-", dir=parent))
+        ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-sent-ct-", dir=parent))
+        fake_ct = os.path.join(ct_dir, "ctbin")
+        with open(fake_ct, "w") as handle:
+            handle.write("#!/bin/sh\n")
+
+        def vanish(cmd, *a, **k):
+            shutil.rmtree(root)
+            raise OSError("cwd vanished")
+
+        self._patch_run(vanish)
+        _, cls, sent = ct_wisdom_live.match_wisdom(fake_ct, "q", 2, [], kind="path", cwd=root)
+        self.assertEqual(cls, "cwd_gone")
+        self.assertTrue(sent)
 
     def test_no_log_record_contains_the_root(self):
         seen = self._seen()
@@ -505,9 +549,13 @@ class LiveHarness(RunPatch):
         self.reply = ({"entries": [], "corrections": []}, None)
         orig_m = ct_wisdom_live.match_wisdom
 
-        def fake_match(path, text, max_n, exclude):
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
             self.calls.append({"text": text, "max_n": max_n, "exclude": list(exclude)})
-            return self.reply
+            # honest report: same decision as the real match_wisdom
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            result, failure = self.reply
+            return result, failure, sent
 
         ct_wisdom_live.match_wisdom = fake_match
         self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig_m)
@@ -720,7 +768,7 @@ class TestMatchKeepsGateAndScore(unittest.TestCase, RunPatch):
     def test_gate_and_score_kept_when_present(self):
         self._patch_run(self._ok({"schema": 1, "gate": "semantic-v1:m",
                                   "entries": [_item("e1")], "corrections": []}))
-        result, _ = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
+        result, _, _sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [])
         self.assertEqual(result["gate"], "semantic-v1:m")
         self.assertEqual(result["entries"][0]["score"], 0.9)
 

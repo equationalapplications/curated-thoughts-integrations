@@ -159,8 +159,13 @@ def _normalize_item(item):
 def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
     """Run `ct wisdom match` per the spec contract.
 
-    Returns (result | None, failure_class | None); result is
+    Returns (result | None, failure_class | None, sent_flag_form); result is
     {"entries": [item], "corrections": [item]} with invalid items dropped.
+    sent_flag_form is True when the child was sent a `--<kind>=` flag: for
+    `command`/`pattern` always (once kind is set); for `path` only when
+    `ct_wisdom.root_cwd_ok` allowed the flag form (it is computed at argv
+    construction, before any failure, so exit/cwd_gone reports still carry
+    it).
     Without a target `kind`, `text` goes after `--` and ids use `--exclude=`
     so neither can be read as a flag, and the child runs at home. With a
     kind, the query rides `--<kind>=<text>`: `--path=` runs in `cwd` only
@@ -177,12 +182,15 @@ def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
     home = os.path.expanduser("~")
     tail = ["--", text]
     spawn_cwd = home
+    sent_flag_form = False
     if kind == "path":
         if ct_wisdom.root_cwd_ok(cwd, ct_path, os.environ):
             tail = ["--path=%s" % text]
             spawn_cwd = cwd
+            sent_flag_form = True
     elif kind in ("command", "pattern"):
         tail = ["--%s=%s" % (kind, text)]
+        sent_flag_form = True
     argv = [ct_path, "wisdom", "match", "--json", "--max", str(max_n)]
     argv += ["--exclude=%s" % fact_id for fact_id in exclude]
     argv += tail
@@ -195,31 +203,31 @@ def match_wisdom(ct_path, text, max_n, exclude, kind=None, cwd=None):
             cwd=spawn_cwd,
         )
     except subprocess.TimeoutExpired:
-        return None, "timeout"
+        return None, "timeout", sent_flag_form
     except OSError:
         # Any OSError here classes as cwd_gone when the root cwd vanished
         # (ct still a file) — see match_wisdom docstring.
         if (cwd is not None and spawn_cwd == cwd
                 and not os.path.isdir(cwd) and os.path.isfile(ct_path)):
-            return None, "cwd_gone"
-        return None, "spawn"
+            return None, "cwd_gone", sent_flag_form
+        return None, "spawn", sent_flag_form
     if proc.returncode != 0:
-        return None, "exit"
+        return None, "exit", sent_flag_form
     try:
         data = json.loads(proc.stdout.decode("utf-8", errors="replace"))
     except (ValueError, UnicodeDecodeError):
-        return None, "parse_error"
+        return None, "parse_error", sent_flag_form
     if not isinstance(data, dict):
-        return None, "parse_error"
+        return None, "parse_error", sent_flag_form
     result = {}
     for key in ("entries", "corrections"):
         raw = data.get(key, [])
         if not isinstance(raw, list):
-            return None, "parse_error"
+            return None, "parse_error", sent_flag_form
         result[key] = [n for n in (_normalize_item(i) for i in raw) if n is not None]
     if isinstance(data.get("gate"), str):  # verbose mode only; never rendered
         result["gate"] = data["gate"]
-    return result, None
+    return result, None, sent_flag_form
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +458,7 @@ def _pre_llm_call(session_id, user_message, history, is_first_turn):
     if not capable:
         return _skip(session_id, "probe_timeout" if capable is None else "capability_missing")
 
-    result, rclass = match_wisdom(path, query, LIVE_MAX_PER_TURN, ledger_list[:EXCLUDE_MAX])
+    result, rclass, _sent = match_wisdom(path, query, LIVE_MAX_PER_TURN, ledger_list[:EXCLUDE_MAX])
     if rclass is not None:
         if rclass in ("timeout", "exit"):
             _BREAKER.record_failure()

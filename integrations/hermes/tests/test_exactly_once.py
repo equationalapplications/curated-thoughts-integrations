@@ -92,7 +92,9 @@ class TestExactlyOnce(unittest.TestCase):
             corrections = []
             if exclude and rng.random() < 0.3:
                 corrections.append(item(rng.choice(UNIVERSE), supersedes=[rng.choice(exclude)]))
-            return {"entries": entries, "corrections": corrections}, None
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            return {"entries": entries, "corrections": corrections}, None, sent
 
         ct_wisdom_live.match_wisdom = fake_match
 
@@ -228,7 +230,9 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
             corrections = []
             if exclude and r.random() < 0.3:
                 corrections.append(item(r.choice(UNIVERSE), supersedes=[r.choice(exclude)]))
-            return {"entries": entries, "corrections": corrections}, None
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            return {"entries": entries, "corrections": corrections}, None, sent
 
         kinds = Counter()
         ct_wisdom_live.match_wisdom = fake_match
@@ -249,7 +253,9 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
             corrections = []
             if exclude and r.random() < 0.3:
                 corrections.append(item(r.choice(UNIVERSE), supersedes=[r.choice(exclude)]))
-            return {"entries": entries, "corrections": corrections}, None
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            return {"entries": entries, "corrections": corrections}, None, sent
 
         kinds = Counter()
         ct_wisdom_live.match_wisdom = fake_match

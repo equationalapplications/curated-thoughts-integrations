@@ -122,14 +122,17 @@ class Base(unittest.TestCase):
 
     def _match(self, path, text, max_n, exclude, kind=None, cwd=None):
         self.calls.append(("match", text, max_n, list(exclude), kind, cwd))
+        # honest report: same decision as the real match_wisdom
+        sent = kind is not None and (
+            kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
         if self.ct_fail:
-            return None, self.ct_fail
+            return None, self.ct_fail, sent
         facts = self.match(text) if callable(self.match) else self.match.get(text, [])
         if self.honor_exclude:
             facts = [f for f in facts if f["id"] not in exclude]
         corrections = [dict(c) for c in self.corrections.get(text, [])]
         return {"entries": [dict(f) for f in facts][:max_n], "corrections": corrections,
-                "gate": "semantic-v1:test"}, None
+                "gate": "semantic-v1:test"}, None, sent
 
     def queries(self):
         return [c[1] for c in self.calls if c[0] == "match"]

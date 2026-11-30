@@ -327,7 +327,7 @@ def _run_prefetch(p):
         # to the positional form, and an exit from THAT call says nothing
         # about the flags (forget only on an exit of a flag call).
         flag_call = kind is not None and (kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
-        answer, rclass = ct_wisdom_live.match_wisdom(
+        answer, rclass, _sent = ct_wisdom_live.match_wisdom(
             path, p.query, builder.ACTIVITY_MAX_PER_STEP, p.exclude, kind=kind, cwd=cwd)
         if rclass is not None:
             if rclass in ("timeout", "exit"):

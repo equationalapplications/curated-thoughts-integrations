@@ -110,12 +110,16 @@ class AdapterTestCase(unittest.TestCase):
         self.brief_result = (ct_wisdom.Brief(
             scope, [("T" + f, "body " + f, f, "user_confirmed", "rule") for f in ids], index), None)
 
-    def _fake_match(self, path, text, max_n, exclude):
+    def _fake_match(self, path, text, max_n, exclude, kind=None, cwd=None):
         self.match_calls.append({"text": text, "max_n": max_n, "exclude": list(exclude)})
+        # honest report: same decision as the real match_wisdom
+        sent = kind is not None and (
+            kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
         result, failure = self.match_result
         if callable(result):
-            return result(path, text, max_n, exclude)
-        return result, failure
+            inner = result(path, text, max_n, exclude)
+            return inner[0], inner[1], sent
+        return result, failure, sent
 
     # helpers -------------------------------------------------------------
     def start(self, source="startup", sid=SID, boot=None):
@@ -711,7 +715,9 @@ class UserTurnPathTests(unittest.TestCase):
             lambda path, text, max_n, exclude, kind=None, cwd=None: \
             (calls.append((kind, cwd)),
              ({"entries": [item("a")], "corrections": [],
-               "gate": "semantic-v1:test"}, None))[1]
+               "gate": "semantic-v1:test"}, None,
+               kind is not None and (kind != "path" or
+                                     ct_wisdom.root_cwd_ok(cwd, path, os.environ))))[1]
         cc.session_start({"session_id": SID, "hook_event_name": "SessionStart",
                           "source": "startup", "cwd": "/tmp/project"}, env=self.env)
         out = cc.user_prompt_submit(prompt_payload(), env=self.env)

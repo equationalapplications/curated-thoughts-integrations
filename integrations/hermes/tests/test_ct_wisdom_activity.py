@@ -1089,7 +1089,11 @@ class Harness(unittest.TestCase):
         def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
             self.calls.append({"text": text, "max_n": max_n, "exclude": list(exclude),
                                "kind": kind, "cwd": cwd})
-            return self.match_result
+            # honest report: same decision as the real match_wisdom
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            result, failure = self.match_result
+            return result, failure, sent
 
         for mod, name, value in [
             (ct_wisdom, "discover_ct", lambda env=None: (FAKE_CT, None)),
@@ -1759,8 +1763,10 @@ class TestMarkerHygiene(Harness):
         out, _ = self.delivered_block()
         seen = []
         orig = ct_wisdom_live.match_wisdom
-        ct_wisdom_live.match_wisdom = lambda p, text, n, ex: (
-            seen.append(text) or ({"entries": [], "corrections": []}, None))
+        ct_wisdom_live.match_wisdom = lambda p, text, n, ex, kind=None, cwd=None: (
+            seen.append(text) or ({"entries": [], "corrections": []}, None,
+                                  kind is not None and (kind != "path" or
+                                  ct_wisdom.root_cwd_ok(cwd, p, os.environ))))
         self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig)
         ct_wisdom_live.reset_session_state()
         self.addCleanup(ct_wisdom_live.reset_session_state)

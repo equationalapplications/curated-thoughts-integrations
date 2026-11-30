@@ -864,7 +864,7 @@ def user_prompt_submit(payload, view):
     if deadline - _clock() < ct_wisdom_live.LIVE_TIMEOUT:
         breaker.record_failure()
         return _skip(view, sid, "budget", channel=channel, record=True, query=query)
-    result, rclass = ct_wisdom_live.match_wisdom(
+    result, rclass, _sent = ct_wisdom_live.match_wisdom(
         path, query, ct_wisdom_live.LIVE_MAX_PER_TURN, exclude)
     if rclass is not None:
         _after_ct_failure(wdir, rclass, breaker)
@@ -1064,7 +1064,7 @@ def tool_response_transform(payload, view):
                 # nothing about the flags.
                 flag_call = kind is not None and (
                     kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
-                act_result, rclass = ct_wisdom_live.match_wisdom(
+                act_result, rclass, _sent = ct_wisdom_live.match_wisdom(
                     path, query, ct_wisdom_activity.ACTIVITY_MAX_PER_STEP, exclude,
                     kind=kind, cwd=cwd)
                 if rclass is not None:

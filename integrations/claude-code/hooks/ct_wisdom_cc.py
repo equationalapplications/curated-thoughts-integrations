@@ -512,7 +512,7 @@ def _user_prompt_submit(payload, env):
     if not capable:
         return _skip(sid, "probe_timeout" if capable is None else "capability_missing", env)
 
-    result, rclass = ct_wisdom_live.match_wisdom(
+    result, rclass, _sent = ct_wisdom_live.match_wisdom(
         path, query, ct_wisdom_live.LIVE_MAX_PER_TURN, exclude_of(store)
     )
     if rclass is not None:
@@ -1100,7 +1100,7 @@ def _post_tool_batch(payload, env):
         # about the flags.
         flag_call = kind is not None and (kind != "path"
                                           or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
-        result, rclass = ct_wisdom_live.match_wisdom(
+        result, rclass, _sent = ct_wisdom_live.match_wisdom(
             path, query, ct_wisdom_activity.ACTIVITY_MAX_PER_STEP, exclude,
             kind=kind, cwd=cwd)
         if rclass is not None:
