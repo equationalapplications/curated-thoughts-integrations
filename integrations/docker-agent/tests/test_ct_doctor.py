@@ -128,8 +128,10 @@ class EmbeddingTests(unittest.TestCase):
         # The reference fixture scrubs the embedding env and pins a dead
         # Ollama host so only the config branch decides the verdict.
         self._saved_env = {}
-        for key in ct_doctor.EMBED_ENV_KEYS + ("OLLAMA_HOST",):
+        for key in ct_doctor.EMBED_ENV_KEYS:
             self._saved_env[key] = os.environ.pop(key, None)
+        self._saved_env["OLLAMA_HOST"] = os.environ.get("OLLAMA_HOST")
+        os.environ["OLLAMA_HOST"] = "http://127.0.0.1:1"  # nothing listens
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
