@@ -268,3 +268,23 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
   assertion list.
 - **Fix 4:** Rule 4 gained the concurrency clause — the release re-reads state
   under the store lock and removes only the target key if still present.
+- **r1 review correction (2026-11-30, Opus plan review):** Test plan item 1's
+  "root removed between check and spawn" case is corrected — when the root
+  vanishes between the check and the spawn, the argv still carries `--path=`,
+  so the honest report is `true` with outcome `cwd_gone`. Only a root missing
+  at check time reports `false`.
+- **r1 review correction (2026-11-30):** the per-adapter env/cwd spawn
+  assertions live in the adapter unit tests (recording `spawnFn`), not the
+  real-binary `tests/host/contract.test.ts` release gates — the latter run the
+  actual host binary and cannot assert core spawn specs. The fail-closed
+  negative case (env unavailable → no `cwd`, positional tail) is required in
+  the unit tests; the assertion is `spec.cwd` plus the `--path=` argv tail,
+  which together prove `env` reached the core safety check (the spawn spec
+  itself carries no `env` field — core consumes it for `rootCwdOk` only).
+- **r1 review correction (2026-11-30):** the Windows-root leak-pin coverage is
+  a synthetic unit case (activity object constructed directly with a
+  `C:\tmp\ww`-style root), not a fixture vector — the shared
+  `tests/fixtures/activity_targets.json` vectors use real POSIX temp roots and
+  the TS vector runners skip on win32, so a fixture edit cannot carry the
+  escaping cases. The openclaw TS twin (`integrations/openclaw/tests/test_activity_vectors.ts`)
+  and the core vector runner get the same pins as opencode.
