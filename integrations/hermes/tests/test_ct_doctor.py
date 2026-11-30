@@ -740,6 +740,18 @@ class EmbeddingTests(DoctorTestCase):
                 self.assertEqual(r.status, ct_doctor.WARN)
                 self.assertNotIn("host-cred", r.detail + (r.hint or ""))
 
+    def test_at_sign_outside_authority_falls_through(self):
+        # PR #109 review: urlparse ends the authority at the first '/', so
+        # "user:4242/rest@host" would print "user:4242" (part of a password).
+        for base in ("https://user:4242/rest@api.example.com/v1",
+                     "https://api.example.com:4242/v1?k=x@y",
+                     "https://user:4242\\rest@api.example.com/v1"):
+            with self.subTest(base_url=base):
+                self.brain(dict(self.EXTERNAL_PROFILE, base_url=base))
+                r = ct_doctor.check_embedding(env={})
+                self.assertNotEqual(r.status, ct_doctor.PASS)
+                self.assertNotIn("4242", r.detail + (r.hint or ""))
+
     def test_absent_base_url_defaults_to_openrouter(self):
         profile = dict(self.EXTERNAL_PROFILE)
         del profile["base_url"]

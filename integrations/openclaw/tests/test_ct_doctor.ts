@@ -480,6 +480,19 @@ describe('checkEmbedding embed_profile', () => {
     expect(r.detail + (r.hint ?? '')).not.toContain('host-cred');
   });
 
+  it.each([
+    'https://user:4242/rest@api.example.com/v1',
+    'https://api.example.com:4242/v1?k=x@y',
+    'https://user:4242\\rest@api.example.com/v1',
+  ])('@ outside the authority (%j) does not pass or echo', (base) => {
+    // PR #109 review: the authority ends at the first '/', so
+    // "user:4242/rest@host" would print "user:4242" (part of a password).
+    brain({ ...EXTERNAL_PROFILE, base_url: base });
+    const r = checkEmbedding(undefined, env());
+    expect(r.status).not.toBe(PASS);
+    expect(r.detail + (r.hint ?? '')).not.toContain('4242');
+  });
+
   it('absent base_url defaults to OpenRouter', () => {
     const { base_url: _omit, ...profile } = EXTERNAL_PROFILE;
     brain(profile);

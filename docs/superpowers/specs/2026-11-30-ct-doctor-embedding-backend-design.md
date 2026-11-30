@@ -107,7 +107,10 @@ everything after it stays exactly as it is.
        reaches the output: a `base_url` can carry credentials as userinfo
        (`https://user:secret@host/v1`), and a schemeless value is as likely
        a key pasted into the wrong field as a host, which is why the gate
-       requires an absolute http(s) URL instead of guessing a scheme;
+       requires an absolute http(s) URL instead of guessing a scheme. A
+       base_url with an `@` outside the parsed authority, or a backslash
+       (which WHATWG and `urlparse` split differently), has no clear
+       userinfo boundary and does not PASS;
      - **the key's value must never appear anywhere in the result** — the
        message names the model and host only.
    - `type == "cloud"` falls through: CT rejects it ("cloud embed not
@@ -190,7 +193,10 @@ Same matrix in all six suites, following each suite's existing fixtures
    (`sk-or-v1-…`), schemeless `host:secret`, a non-numeric port,
    scheme-relative `//…`, unclosed IPv6, `https://` with no host, blank,
    `null`, a number → WARN, and the value appears nowhere. Absent
-   `base_url` → PASS naming `openrouter.ai`.
+   `base_url` → PASS naming `openrouter.ai`. An `@` outside the parsed
+   authority (`https://user:4242/rest@host`, `…?k=x@y`) or a backslash
+   makes the userinfo boundary ambiguous → no PASS, and no part of it
+   (`4242`) is printed.
 9. **Unusable `model` falls through.** Missing, empty, whitespace-only or
    non-string `model` → WARN.
 10. **TS env keys.** `EMBED_API_KEY` or `OPENROUTER_API_KEY` alone in env →

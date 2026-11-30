@@ -710,6 +710,15 @@ def _host_of(base_url):
         parsed.port  # raises ValueError on a non-numeric or out-of-range port
     except ValueError:
         return None
+    # An '@' the parser left outside the authority means the userinfo
+    # boundary is ambiguous ("https://user:12345/rest@host" parses as host
+    # "user", port 12345): what precedes it may be a credential.
+    # A backslash is '/' to CT's (WHATWG) URL parser but not to urlparse, so
+    # the two would disagree on where the authority ends.
+    if "\\" in base_url or any(
+        "@" in part for part in (parsed.path, parsed.params, parsed.query, parsed.fragment)
+    ):
+        return None
     # authority = [userinfo@]host[:port]; drop userinfo (even when the
     # credential itself contains '@') and keep host[:port].
     return parsed.netloc.rpartition("@")[2]

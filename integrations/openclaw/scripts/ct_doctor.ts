@@ -690,6 +690,10 @@ function hostOfBase(base: string): string | null {
    * pasted key as a host, so the raw text never reaches doctor output. */
   try {
     const u = new URL(base.trim());
+    // An '@' the parser left outside the authority means the userinfo
+    // boundary is ambiguous ("https://user:12345/rest@host" parses as host
+    // "user", port 12345): what precedes it may be a credential.
+    if ((u.pathname + u.search + u.hash).includes('@')) return null;
     if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname) return u.host;
   } catch { /* not an absolute URL */ }
   return null;
