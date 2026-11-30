@@ -652,7 +652,11 @@ describe('activity target flags with downgrade re-probe', () => {
       // The ct path must be a real file for the core's cwd_gone
       // classification (isFile(ct) with the root vanished).
       const a = adapterWith(spawn as SpawnFn, () => ({ path: process.execPath, failure: null }));
-      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('cwd_gone');
+      const gone = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(gone.outcome).toBe('cwd_gone');
+      // The argv carried --path= (the root passed the check): the honest
+      // report is true even though the child could not start.
+      expect(gone.sentFlagForm).toBe(true);
       // Recovery: the root is back, launch errors stop; the flag capability
       // is still cached (no re-probe).
       mkdirSync(root, { recursive: true });
@@ -670,6 +674,47 @@ describe('activity target flags with downgrade re-probe', () => {
     const a = adapterWith(fakeCt(state, log));
     await Promise.all([a.wisdomMatch('q1', 1, []), a.wisdomMatch('q2', 1, [])]);
     expect(log.filter(isHelp)).toHaveLength(2);
+  });
+
+  it('positional fallback timeout does NOT reset the probe caches (sentFlagForm false)', async () => {
+    // Target present (opts defined) but the root does not exist at check
+    // time: the core sends the positional form, whose timeout says nothing
+    // about the flag capability — no re-probe (spec 2026-11-30 §Rule 3).
+    const log: SpawnRecord[] = [];
+    let matches = 0;
+    const spawn: SpawnFn = (spec) => {
+      log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+      if (spec.args[2] === '--help') return Promise.resolve(out({ stdout: HELP_WITH_FLAGS }));
+      matches++;
+      return Promise.resolve(out({ code: 1 })); // every match call fails
+    };
+    const a = adapterWith(spawn);
+    const unsafe = join(tmpdir(), 'ct-oc-unsafe-root-nonexistent');
+    const res = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: unsafe });
+    expect(res.outcome).toBe('timeout_or_exit');
+    expect(res.sentFlagForm).toBe(false);
+    // The positional failure implicates no flags: the next call keeps the
+    // cached probe (the old `opts !== undefined` reset re-probed here).
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: unsafe })).outcome).toBe('timeout_or_exit');
+    expect(log.filter(isHelp)).toHaveLength(1); // capability still advertised: no re-probe
+    expect(matches).toBe(2);
+  });
+
+  it('true flag-form timeout still resets the probe caches (sentFlagForm true)', async () => {
+    const root = realRoot();
+    try {
+      const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: true, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
+      const log: SpawnRecord[] = [];
+      const a = adapterWith(fakeCt(state, log));
+      const res = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(res.outcome).toBe('timeout_or_exit');
+      expect(res.sentFlagForm).toBe(true);
+      // The flag form was actually sent: the next call re-probes once.
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('timeout_or_exit');
+      expect(log.filter(isHelp)).toHaveLength(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

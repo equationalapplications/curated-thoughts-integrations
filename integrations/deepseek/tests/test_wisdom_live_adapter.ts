@@ -885,6 +885,32 @@ describe('activity target flags with downgrade re-probe', () => {
     }
   });
 
+  it('any timeout_or_exit resets, flag form or not (unconditional pin, sentFlagForm in the result)', async () => {
+    const root = realRoot();
+    try {
+      const log: SpawnRecord[] = [];
+      const spawn: SpawnFn = (spec) => {
+        log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+        if (spec.args[2] === '--help') return Promise.resolve(spawnOutcome({ stdout: HELP_WITH_FLAGS }));
+        return Promise.resolve(spawnOutcome({ code: 1 })); // every match call fails
+      };
+      const { a } = adapter({ spawnFn: spawn, discover: () => ({ path: process.execPath, failure: null }) });
+      // Flag form actually sent: resets (and reports true).
+      const flagRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(flagRes.outcome).toBe('timeout_or_exit');
+      expect(flagRes.sentFlagForm).toBe(true);
+      expect(log.filter(isHelp)).toHaveLength(1); // the re-probe happens on the NEXT call
+      // Positional fallback (an unsafe root: no cwd was ever set): also
+      // resets, despite sentFlagForm false.
+      const posRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ct-dsh-unsafe-root-nonexistent') });
+      expect(posRes.outcome).toBe('timeout_or_exit');
+      expect(posRes.sentFlagForm).toBe(false);
+      expect(log.filter(isHelp)).toHaveLength(2); // re-probed before the positional call: deepseek resets on ANY timeout_or_exit
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('two concurrent first calls: the probe count is today\'s (no cross-call dedup)', async () => {
     const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
     const log: SpawnRecord[] = [];

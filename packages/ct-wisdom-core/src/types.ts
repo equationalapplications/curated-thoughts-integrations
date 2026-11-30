@@ -112,7 +112,7 @@ export interface HostAdapter {
     exclude: string[],
     signal?: AbortSignal,
     target?: ActivityTarget,
-  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }>;
+  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm?: boolean }>;
 
   /** True when a tool result is an agent-initiated CT recall (m4). */
   isCtRecallResult(result: unknown): boolean;

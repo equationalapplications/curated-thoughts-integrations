@@ -414,13 +414,13 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     exclude: string[],
     signal?: AbortSignal,
     target?: ActivityTarget,
-  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
-    if (this.capable === false) return { outcome: 'timeout_or_exit' };
+  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
+    if (this.capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
     await this.ready(); // the shared in-flight warm: one probe, never a second
     const capable = this.capable as boolean | null;
-    if (capable === false) return { outcome: 'timeout_or_exit' }; // just latched OFF
+    if (capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false }; // just latched OFF
     const path = capable === true ? await this.deps.locator.locate() : null;
-    if (path === null) return { outcome: 'spawn' }; // no ct, or the probe could not run
+    if (path === null) return { outcome: 'spawn', sentFlagForm: false }; // no ct, or the probe could not run
     // Flag form only when the probe advertised the flags; the env is read
     // per call (a missing one fails the root cwd check inside core, so a
     // `--path` target degrades to the positional form — never an unsafe cwd).
@@ -433,16 +433,16 @@ export class OpenClawWisdomAdapter implements HostAdapter {
           }
         : undefined;
     const res = await coreWisdomMatch(path, query, max, exclude, this.deps.spawnFn, signal, opts);
-    // After any timeout_or_exit on a call made while flags were advertised —
-    // including a positional fallback call (a `--path` target that failed the
-    // core root check) — we re-probe once: a ct downgraded in place must not
-    // keep sending the flag form it now rejects, so the capability and the
-    // flag answer are both dropped with the probe (the next ready()
-    // re-probes; the cost is one `--help` spawn). Not after a core cancel: a child that exited
+    // Reset only when the flag form was actually sent; a positional fallback
+    // timeout no longer implicates the flags (approved spec 2026-11-30
+    // §Rule 3, r1 Addendum). A ct downgraded in place must not keep sending
+    // the flag form it now rejects, so the capability and the flag answer
+    // are both dropped with the probe (the next ready() re-probes; the cost
+    // is one `--help` spawn). Not after a core cancel: a child that exited
     // non-zero inside the close grace as the cancel fired says nothing about
     // the capability, and the re-probe would spend the next query's budget.
     // A `cwd_gone` launch failure says nothing either and keeps both.
-    if (opts !== undefined && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+    if (opts !== undefined && res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.capable = null;
       this.targetFlags = null;
     }

@@ -323,10 +323,10 @@ export class DshWisdomAdapter implements HostAdapter {
     exclude: string[],
     signal?: AbortSignal,
     target?: ActivityTarget,
-  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
-    if (this.capabilityAbsent) return { outcome: 'timeout_or_exit' };
+  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
+    if (this.capabilityAbsent) return { outcome: 'timeout_or_exit', sentFlagForm: false };
     const { path } = this.discover();
-    if (path === null) return { outcome: 'spawn' };
+    if (path === null) return { outcome: 'spawn', sentFlagForm: false };
     if (this.probedPath !== path) {
       // Capability gate per the live-delivery spec: `ct wisdom match --help`
       // exits 0 (Hermes ct_wisdom_live.has_match_capability parity), once
@@ -338,7 +338,7 @@ export class DshWisdomAdapter implements HostAdapter {
         timeoutMs: 3000,
         ...(signal ? { signal } : {}),
       });
-      if (probe.spawnError) return { outcome: 'spawn' };
+      if (probe.spawnError) return { outcome: 'spawn', sentFlagForm: false };
       // A probe that passed is cached even if an abort lands right after it.
       const passed = probe.aborted !== true && !probe.timedOut && probe.code === 0;
       if (passed) {
@@ -349,16 +349,16 @@ export class DshWisdomAdapter implements HostAdapter {
       }
       // Aborted mid-probe (the activity budget ran out, or the plan was
       // cancelled): decide nothing about the capability.
-      if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted' };
+      if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted', sentFlagForm: false };
       // A slow probe is a CT failure the breaker counts, never `spawn`: a
       // spawn-class reset re-runs discovery's blocking walk, so a slow ct
       // would stall every step without ever pausing.
-      if (probe.timedOut) return { outcome: 'timeout_or_exit' };
+      if (probe.timedOut) return { outcome: 'timeout_or_exit', sentFlagForm: false };
       if (!passed) {
         // Deterministic absence of the subcommand: latch OFF for the process
         // (n3 retry-next-turn does not apply — the binary answered).
         this.capabilityAbsent = true;
-        return { outcome: 'timeout_or_exit' };
+        return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
     }
     const opts =
