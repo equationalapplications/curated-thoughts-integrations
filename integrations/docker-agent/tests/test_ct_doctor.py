@@ -3,6 +3,7 @@ embedded self-test suite of the shared doctor."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -111,6 +112,99 @@ class RegistrationCheckTests(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+
+class EmbeddingTests(unittest.TestCase):
+    SECRET = "test-only-not-a-secret"
+    EXTERNAL_PROFILE = {
+        "type": "external",
+        "model": "z-ai/glm-4.5-air",
+        "base_url": "https://api.example.com/v1",
+        "api_key": SECRET,
+    }
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ct-da-embed-"))
+        # The reference fixture scrubs the embedding env and pins a dead
+        # Ollama host so only the config branch decides the verdict.
+        self._saved_env = {}
+        for key in ct_doctor.EMBED_ENV_KEYS + ("OLLAMA_HOST",):
+            self._saved_env[key] = os.environ.pop(key, None)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        for key, value in self._saved_env.items():
+            if value is not None:
+                os.environ[key] = value
+            else:
+                os.environ.pop(key, None)
+
+    def brain(self, profile):
+        """Write a brain config.json (with vault_path, like the real layout)
+        carrying `profile` as embed_profile; return its path."""
+        cfg = self.tmp / "config.json"
+        data = {"vault_path": str(self.tmp / "documents")}
+        (self.tmp / "documents").mkdir(exist_ok=True)
+        data["embed_profile"] = profile
+        cfg.write_text(json.dumps(data))
+        return cfg
+
+    def test_external_profile_passes_from_config(self):
+        self.brain(self.EXTERNAL_PROFILE)
+        r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")})
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("z-ai/glm-4.5-air", r.detail)
+        self.assertIn("api.example.com", r.detail)
+        self.assertNotIn(self.SECRET, r.detail + (r.hint or ""))
+
+    def test_whitespace_api_key_falls_through(self):
+        self.brain(dict(self.EXTERNAL_PROFILE, api_key="   "))
+        r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")})
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("embed_profile", r.hint)
+        self.assertIn("config.json", r.hint)
+
+    def test_config_profile_beats_env_key(self):
+        self.brain(self.EXTERNAL_PROFILE)
+        r = ct_doctor.check_embedding(
+            env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json"), "EMBED_API_KEY": "env-key"}
+        )
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("external embedder configured", r.detail)
+        self.assertNotIn("present via", r.detail)
+
+    def test_non_string_api_key_falls_through(self):
+        self.brain(dict(self.EXTERNAL_PROFILE, api_key=12345))
+        r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")})
+        self.assertEqual(r.status, ct_doctor.WARN)
+
+    def test_curated_brain_config_override(self):
+        cfg = self.brain(self.EXTERNAL_PROFILE)
+        elsewhere = self.tmp / "elsewhere.json"
+        elsewhere.write_text(cfg.read_text())
+        r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(elsewhere)})
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("api.example.com", r.detail)
+
+    def test_local_profile_warns(self):
+        self.brain({"type": "local"})
+        r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")})
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("embed_profile", r.hint)
+
+    def test_cloud_profile_warns(self):
+        self.brain({"type": "cloud", "model": "m", "api_key": self.SECRET})
+        r = ct_doctor.check_embedding(env={"CURATED_BRAIN_CONFIG": str(self.tmp / "config.json")})
+        self.assertEqual(r.status, ct_doctor.WARN)
+
+    def test_run_checks_threads_brain_paths(self):
+        self.brain(self.EXTERNAL_PROFILE)
+        env = {
+            "CURATED_BRAIN_CONFIG": str(self.tmp / "config.json"),
+            "PATH": str(self.tmp / "bin"),
+        }
+        by_name = {r.name: r for r in ct_doctor.run_checks(timeout=3.0, env=env)}
+        self.assertEqual(by_name["embedding-backend"].status, ct_doctor.PASS)
 
 
 class SelfTestTests(unittest.TestCase):
