@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-30-activity-target-sent-form-design.md` (Approved, owner 2026-11-30; carries the #105 ruling, approval fixes 1–4, and the r1-review Addendum corrections — the plan argues from the spec as amended by that Addendum)
 
-**Revision history:** rev 1 → rev 2 (2026-11-30): folded all 18 findings from the Opus plan review r1 (dispositions: `/tmp/cti-104-review/opus-r1-dispositions.md`): honest test fakes (B1), vanishing-root semantics (B2), spawn-spec assertion shape (B3), early returns + typecheck (B4), synthetic Windows-root case (M1), broader caller sweep (M2), spec-departure recording (M3), all-host suites in Task 3 (M4), nested-leak JSON check (M5), openclaw twin + core runner pins (M6), minors m1–m8.
+**Revision history:** rev 1 → rev 2 (2026-11-30): folded all 18 findings from the Opus plan review r1 (dispositions: `/tmp/cti-104-review/opus-r1-dispositions.md`): honest test fakes (B1), vanishing-root semantics (B2), spawn-spec assertion shape (B3), early returns + typecheck (B4), synthetic Windows-root case (M1), broader caller sweep (M2), spec-departure recording (M3), all-host suites in Task 3 (M4), nested-leak JSON check (M5), openclaw twin + core runner pins (M6), minors m1–m8. rev 2 → rev 2.1: folded the five APPROVE-WITH-NITS findings from the r2 delta review (exit-case built via the run-patch helper; Python vanishing-root assertion added; retry test advances the step past the same-step guard; per-adapter env-override shapes; spec Test-plan items 1/6 marked superseded by the Addendum).
 
 ## Global Constraints
 
@@ -234,10 +234,19 @@ def test_match_wisdom_reports_sent_flag_form(self):
     # non-path kinds: flag form unconditionally
     self.assertTrue(ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="command", cwd=self.root)[2])
     self.assertTrue(ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="pattern")[2])
-    # failure paths carry the report too: exit with a safe root reports True
-    fake_ct = self._fake_ct_exiting()  # same per-test fake the exit tests at ~394 build
-    _, cls, sent = ct_wisdom_live.match_wisdom(fake_ct, "q", 2, [], kind="path", cwd=self.root)
+    # failure paths carry the report too (r2 review 1+2): exit — build it by
+    # patching the child run to a non-zero returncode with the file's existing
+    # run-patch helper (the test at ~394 is the cwd_gone case — do NOT copy
+    # it); a root that vanishes before spawn still spawned with --path=
+    with self._patch_run(returncode=2):  # match the file's existing helper name
+        _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
     self.assertEqual(cls, "exit")
+    self.assertTrue(sent)
+    # vanishing root: honest report is True (the argv carried --path=)
+    gone = self.root
+    os.rmdir(gone)
+    _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=gone)
+    self.assertEqual(cls, "cwd_gone")
     self.assertTrue(sent)
 ```
 
@@ -401,8 +410,11 @@ def test_capability_missing_releases_activity_key(self):
         hook_mod.run_hook(self.payload_with_activity())   # adapt to the file's entry point
     cur = self._load_store("s1")
     self.assertNotIn("k1", cur["recent_keys"])
-    # and the retry path exists: a second run with find_ct healthy is not
-    # short-circuited by the spent key
+    # and the retry path exists: advance the step first — the same-step guard
+    # at ct_wisdom_da.py:1031 skips with step_used otherwise (the step counter
+    # only advances in other hook events, lines ~765/~783) — then re-run with
+    # find_ct healthy
+    self._advance_step("s1")  # bump cur["step"] under the lock, or fire the step-advancing event
     with mock.patch.object(hook_mod, "find_ct", return_value=("/fake/ct", None)):
         hook_mod.run_hook(self.payload_with_activity())
     self.assertTrue(self._activity_ran_for("s1"))     # adapt to the file's observable
@@ -638,7 +650,7 @@ it('fail-closed negative: env unavailable → no cwd, positional tail', async ()
 });
 ```
 
-(`recordingSpawn` / `makeAdapter` names follow each file's existing fixtures — read them first and reuse. The negative case needs the adapter's env getter injectable; all three adapters read env through `deps`/`this.env`, so override it in the fixture.)
+(`recordingSpawn` / `makeAdapter` names follow each file's existing fixtures — read them first and reuse. The negative case needs the adapter's env source injectable, and the shape differs per adapter (r2 review 4): openclaw reads a **getter** (`this.deps.env?.()`, adapter.ts:432), so `env: () => undefined` works there; deepseek and opencode store a **plain value** (`this.env = deps.env`, adapter.ts:210 / :376), so pass `env: undefined` for those two — a function would be truthy and defined, and the negative test would fail against correct code.)
 
 - [ ] **Step 2: Run**
 

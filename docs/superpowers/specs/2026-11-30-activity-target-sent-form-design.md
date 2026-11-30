@@ -184,7 +184,8 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
    `env === undefined` report false; a missing kind reports false; non-`path`
    kinds (`command`, `pattern`) spawn `--<kind>=<text>` and report true
    unconditionally; a root removed between check and spawn reports false
-   (force via a deleted temp dir).
+   (force via a deleted temp dir). (Superseded — see Addendum: a root removed
+   between check and spawn reports true with outcome `cwd_gone`.)
 2. **Python parity.** Hermes live tests (`integrations/hermes/tests/test_ct_wisdom_live.py`)
    gain the same truth table for `match_wisdom`; the byte-for-byte copies are
    diffed in CI by the existing copy check if one exists, else asserted in the
@@ -204,7 +205,8 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
    root forms.
 6. **Env/cwd assertions.** Each TS adapter test asserts the spawn spec carries
    `env` and `cwd` for a safe root, and that an adapter-shaped call without
-   them fails closed.
+   them fails closed. (Superseded — see Addendum: the spawn spec carries no
+   `env` field; assert `cwd` plus the `--path=` argv tail instead.)
 7. **Full suites.** Python: the repo's pytest run over `tests/` and the touched
    integration tests. TypeScript: vitest suites for `ct-wisdom-core`, opencode,
    openclaw, deepseek. Read real output; quote counts in the PR.
