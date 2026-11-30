@@ -91,53 +91,83 @@ everything after it stays exactly as it is.
    - Fall through silently (fail-open) when: config unreadable or malformed
      (`_err` set) — `check_brain_dir` / `check_vault` already report config
      errors loudly; `embed_profile` missing or not a JSON object; `type` is
-     not the string `"external"`; `api_key` is not a non-empty string after
-     `.strip()` (whitespace-only counts as unset, matching `resolved_api_key`'s
-     trim at `mod.rs:56-59`); `model` is not a non-empty string (CT has no
-     default for it); `base_url` is present but not a string, or is not an
-     absolute `http`/`https` URL with a host and a valid port (CT cannot
-     deserialize or call it). An absent `base_url` means the OpenRouter
-     default.
+     not the string `"external"`.
+   - **External but unusable → WARN** (no fall-through), when CT could not
+     load or call the profile as written:
+     - `model` is not a non-empty string, or contains control characters
+       (CT has no default for it);
+     - `api_key` is present but not a string (CT's `Option<String>` fails
+       to deserialize), or is a `${NAME}` / `$NAME` placeholder (CT sends it
+       verbatim — the repo's host configs use that syntax, so the mix-up is
+       plausible);
+     - `base_url` is present but not a string, or is not an absolute
+       `http`/`https` URL with a valid host and port, or has trailing
+       whitespace (CT formats `{base_url}/v1/embeddings` before parsing, so
+       it lands inside the URL). An absent `base_url` means the OpenRouter
+       default.
+     - `base_url` has an `@` outside the parsed authority
+       (`https://user:12345/rest@host` parses as host `user`, port `12345`):
+       the userinfo boundary is ambiguous and the prefix may be a
+       credential.
+
+     Detail: `the external embed_profile in {config_path} is not usable as
+     written`; the hint lists the rules above in fixed text and suggests
+     leaving `api_key` out in favour of `EMBED_API_KEY`. No profile value is
+     echoed. Falling through instead would report on some other backend
+     (an env key or Ollama) while the backend the user chose is broken.
+   - A usable external profile whose `api_key` is absent or blank after
+     `.strip()` falls through (CT then resolves the key from the env,
+     `mod.rs:56-59`), so the env branch decides.
    - Otherwise **PASS** with:
      `external embedder configured: <model> @ <host>` where:
      - `<model>` is the profile's `model`, trimmed;
      - `<host>` is the host[:port] of the profile's `base_url`, or of the
        external default (`https://openrouter.ai/api/v1`) when it is absent
-       — userinfo credentials, if any, are dropped. The raw URL never
-       reaches the output: a `base_url` can carry credentials as userinfo
-       (`https://user:secret@host/v1`), and a schemeless value is as likely
-       a key pasted into the wrong field as a host, which is why the gate
-       requires an absolute http(s) URL instead of guessing a scheme. A
-       base_url with an `@` outside the parsed authority, or a backslash
-       (which WHATWG and `urlparse` split differently), has no clear
-       userinfo boundary and does not PASS;
+       — userinfo credentials, if any, are dropped. A schemeless value is as
+       likely a key pasted into the wrong field as a host, which is why the
+       rule requires an absolute http(s) URL instead of guessing a scheme;
      - **the key's value must never appear anywhere in the result** — the
        message names the model and host only.
+   - **Parser parity.** The TS ports parse with WHATWG `URL`, the same
+     standard as CT's `url` crate, so their host verdicts match CT's. The
+     Python ports use `urllib.parse` plus explicit checks (WHATWG forbidden
+     host code points, `ipaddress` for IPv6 literals) and are deliberately
+     stricter where the two parsers differ: a backslash (WHATWG reads it as
+     `/`) or `https:host` without `//` gets no PASS in Python although CT
+     accepts it. That costs a false WARN on an odd but working value, never
+     a false PASS. Host display is not normalised in Python (case, default
+     port, IDN), so the two languages may render the same host differently.
    - `type == "cloud"` falls through: CT rejects it ("cloud embed not
-     implemented"), so the doctor must not bless it.
+     implemented"), so the config branch must not bless it. (The env branch
+     below is unchanged and does not look at the profile type; see
+     Follow-ups.)
 3. **Env-keys branch, Ollama probe: unchanged in shape.** A profile without
    an inline key plus an env key stays covered by the existing branch — CT's
    `resolved_api_key` steps 2–3 (`EMBED_API_KEY`, then `OPENROUTER_API_KEY`
    / `OPENAI_API_KEY`) are env keys the branch scans. The Python list
    already held all three; the TypeScript `EMBED_ENV_KEYS` lacked
    `EMBED_API_KEY` and `OPENROUTER_API_KEY` and gain them here (the WARN
-   hint names `EMBED_API_KEY`, so following it must clear the WARN). Config beats env: this branch runs first, so when both are present
-   the PASS names the external embedder, not `key present via …`.
-4. **WARN hint rewritten** to offer the config option first and name the
-   resolved config path; the `fastembed` wording is kept so the existing
-   `test_no_backend_warns_never_fails` assertion survives untouched:
+   hint names `EMBED_API_KEY`, so following it must clear the WARN). Config
+   beats env: this branch runs first, so when both are present the PASS
+   names the external embedder, not `key present via …`.
+4. **WARN hint rewritten.** The old hint promised a fallback to the
+   sidecar's local fastembed; CT has none — `embed_batch` sends a local
+   profile to Ollama (`embedder/mod.rs:237-241`) and
+   `semantic_search_chunks` returns the embed error. CT's own `doctor`
+   also flags an inline `embed_profile.api_key` and says to migrate it to
+   `EMBED_API_KEY`, so the hint leads with that:
 
-   > Semantic search will fall back to the sidecar's local fastembed
-   > (slower, first-run model download). For better retrieval configure an
-   > external embedder in the brain config (`embed_profile.type` "external"
-   > with `model`, `base_url`, `api_key` in {config_path}), set an embedding
-   > API key in the environment (EMBED_API_KEY), or start Ollama
-   > (systemctl --user start ollama, or set OLLAMA_HOST).
+   > Semantic search needs an embedding backend, and CT has no built-in
+   > fallback: the default local embed_profile embeds through Ollama.
+   > Configure an external embedder (embed_profile.type "external" with
+   > model and base_url in {config_path}) with its key in EMBED_API_KEY, or
+   > start Ollama (systemctl --user start ollama, or set OLLAMA_HOST).
 
    `{config_path}` is the resolved path (`paths.config_path`), printed
    because it already is in sibling checks (paths are not secrets). The
    detail line stays `no embedding API key in env and Ollama not reachable
-   at {host}`. The check stays WARN-only and fail-open.
+   at {host}`. The check stays WARN-only and fail-open: a missing embedder
+   degrades semantic search but breaks nothing in the install.
 5. **Where the type check comes from:** Python uses
    `ct_env.embed_profile_kind(config) == "external"`; openclaw reuses its
    `embedProfileKind`; deepseek and opencode read `config["embed_profile"]`
@@ -181,25 +211,33 @@ Same matrix in all six suites, following each suite's existing fixtures
    env → PASS names the external embedder (not "key present via").
 4. **`CURATED_BRAIN_CONFIG` override respected.** Config written outside the
    default brain dir, path passed via `CURATED_BRAIN_CONFIG` → PASS.
-5. **No config / local / cloud profile → WARN** with the rewritten hint
-   (case 5 pins the hint; `fastembed` still present).
-6. **`brain_paths` threading.** `run_checks` on a fixture brain with an
-   external profile PASSes check 6 through the caller-supplied paths (the
-   #29 property: the verdict is for the env view the caller passed).
+5. **No config / local / cloud profile → WARN** with the rewritten hint,
+   which names `EMBED_API_KEY` and no longer mentions `fastembed`.
+6. **`brain_paths` threading.** Python: `run_checks` on a fixture brain
+   with an external profile PASSes check 6, and a spy on `check_embedding`
+   asserts it received `run_checks`' resolved `brain_paths` (the PASS alone
+   cannot prove it: re-resolving from the same env gives the same paths).
+   TS: `runChecks` exports no seam for a spy, so the TS test only pins that
+   `runChecks` reports the external embedder from the brain config.
 7. **No credentials in the host display.** Profile with
    `base_url: "https://user:host-cred@api.example.com/v1"` → PASS shows
    `api.example.com` only (userinfo dropped; `host-cred` appears nowhere).
-8. **Unusable `base_url` falls through, unechoed.** A bare token
-   (`sk-or-v1-…`), schemeless `host:secret`, a non-numeric port,
-   scheme-relative `//…`, unclosed IPv6, `https://` with no host, blank,
-   `null`, a number → WARN, and the value appears nowhere. Absent
-   `base_url` → PASS naming `openrouter.ai`. An `@` outside the parsed
-   authority (`https://user:4242/rest@host`, `…?k=x@y`) or a backslash
-   makes the userinfo boundary ambiguous → no PASS, and no part of it
-   (`4242`) is printed.
-9. **Unusable `model` falls through.** Missing, empty, whitespace-only or
-   non-string `model` → WARN.
-10. **TS env keys.** `EMBED_API_KEY` or `OPENROUTER_API_KEY` alone in env →
+8. **Unusable `base_url` → WARN "not usable as written", unechoed.** A
+   bare token (`sk-or-v1-…`), schemeless `host:secret`, a non-numeric
+   port, scheme-relative `//…`, unclosed or malformed IPv6, `https://` with
+   no host, a host with forbidden characters (space, `%`, `<`, `|`),
+   trailing whitespace, blank, `null`, a number, or an `@` outside the
+   parsed authority (`https://user:4242/rest@host`, `…?k=x@y`). The value
+   appears nowhere in the result. Absent `base_url` → PASS naming
+   `openrouter.ai`.
+9. **Unusable `model` / `api_key` → WARN, even with an env key.** Missing,
+   empty, whitespace-only, non-string or control-character `model`; a
+   non-string `api_key`; a `${NAME}` / `$NAME` `api_key`. The WARN names
+   the profile, not "key present via", and echoes no value.
+10. **PASS display.** `localhost:8080`, `[::1]:8080`, leading whitespace,
+    a password containing `@`, and a username-only credential: PASS shows
+    host[:port] and no credential text.
+11. **TS env keys.** `EMBED_API_KEY` or `OPENROUTER_API_KEY` alone in env →
     PASS `present via <name>` (TS suites; the Python list already had them).
 
 Run: `python3 -m unittest discover -s tests` per Python integration (hermes
@@ -236,16 +274,30 @@ before the bumps commit.
   sync doctor, and the embedder itself surfaces failures at recall time; the
   doctor verifies configuration, not connectivity.
 
+## Follow-ups (out of scope for #94)
+
+- **The env branch ignores the profile type.** It PASSes on env names CT
+  never reads for embedding (`CT_EMBED_API_KEY`, `ANTHROPIC_API_KEY`,
+  `VOYAGE_API_KEY`, `GEMINI_API_KEY`), and on `OPENAI_API_KEY` with a local
+  or cloud profile, where CT uses Ollama or errors. Pre-existing; gating
+  that branch on `embed_profile_kind` and on the three names
+  `resolved_api_key` reads is a separate change.
+
 ## Alignment with INTENT.md
 
-- **Rule 4 (failing quietly beats failing the session):** the check stays
-  WARN-only and fail-open; unreadable config falls through silently because
-  other checks own that report.
-- **Rule 6 (keep it small) in spirit:** one branch, no new dependency
-  (stdlib `urlparse` / `URL` only), no new check id — six doctors change one
-  function each.
-- Secret hygiene (rule 9's spirit — the key never leaves the machine it
-  lives on through this repo's output): the PASS message names model and
-  host, never the key; a test pins that.
-- The doctor is install-verification tooling, not delivery behavior; no
-  delivery rule changes. **No departure from INTENT.md.**
+INTENT.md's rules govern delivery — how wisdom and activity reach the
+host's session — and do not mention the doctor, which is install
+verification tooling. This change moves no delivery rule. Two rules apply
+in spirit only:
+
+- **Failing quietly beats failing the session (rule 4):** the check stays
+  WARN-only and fail-open; unreadable config falls through because other
+  checks own that report.
+- **Keep it small (rule 6):** no new dependency (stdlib `urllib.parse` /
+  `ipaddress`, WHATWG `URL`), no new check id; each doctor changes one
+  check and its two helpers.
+
+Secret hygiene is a doctor rule of its own here, not an INTENT rule: the
+PASS and WARN messages name model, host and config path only — never the
+key, a `base_url` credential, or any other profile value — and tests pin
+that. **No departure from INTENT.md.**

@@ -6,12 +6,16 @@
 > checkbox (`- [ ]`) syntax for tracking.
 
 > **Superseded detail (PR #109 code review):** the code snippets below show
-> the as-planned branch. Review follow-ups replaced `(model unset)` /
-> `(invalid host)` with fall-through: the PASS now needs a non-empty `model`
-> and a `base_url` that is absent or an absolute http(s) URL
-> (`_external_target` / `externalTarget`), and the TS `EMBED_ENV_KEYS` gained
-> `EMBED_API_KEY` and `OPENROUTER_API_KEY`. The spec's design §2–3 and test
-> cases 7–10 hold the current contract.
+> the as-planned branch and are kept as history, not as the contract.
+> Review follow-ups changed it: the helpers no longer print `(model unset)`
+> or `(invalid host)`; an external profile CT cannot use as written (bad
+> `model`, non-string or `${VAR}` `api_key`, a `base_url` that is not an
+> absolute http(s) URL with a valid host, has trailing whitespace, or has
+> an `@` outside its authority) now WARNs "not usable as written" instead
+> of passing or falling through; the no-backend hint drops the fastembed
+> claim and leads with `EMBED_API_KEY`; and the TS `EMBED_ENV_KEYS` gained
+> `EMBED_API_KEY` and `OPENROUTER_API_KEY`. The spec's design §2–4 and test
+> cases 5–11 hold the current contract.
 
 **Goal:** the `embedding-backend` doctor check PASSes on a brain config with
 a working external embedder (`embed_profile.type == "external"` with a

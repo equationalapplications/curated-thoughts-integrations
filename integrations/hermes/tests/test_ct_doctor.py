@@ -674,7 +674,8 @@ class EmbeddingTests(DoctorTestCase):
     def test_no_backend_warns_never_fails(self):
         r = ct_doctor.check_embedding()
         self.assertEqual(r.status, ct_doctor.WARN)
-        self.assertIn("fastembed", r.hint)
+        self.assertIn("EMBED_API_KEY", r.hint)
+        self.assertNotIn("fastembed", r.hint)
 
     def test_env_key_passes(self):
         os.environ["CT_EMBED_API_KEY"] = "test-only-not-a-secret"
@@ -713,11 +714,8 @@ class EmbeddingTests(DoctorTestCase):
         self.assertNotIn(self.SECRET, r.detail + (r.hint or ""))
 
     def test_credential_bearing_base_url_leaks_nothing(self):
-        # review fix: netloc includes userinfo and the old parse-failure
-        # fallback returned the raw string, so a credential-bearing (or
-        # unparseable) base_url could reach the PASS detail. Valid URLs
-        # show the bare host; unparseable ones "(invalid host)"; the
-        # secret material appears nowhere.
+        # review fix: credentials in userinfo must never reach the PASS
+        # detail; a valid URL shows the bare host only.
         self.brain(dict(self.EXTERNAL_PROFILE, base_url="https://user:host-cred@api.example.com/v1"))
         r = ct_doctor.check_embedding(env={})
         self.assertEqual(r.status, ct_doctor.PASS)
@@ -751,6 +749,52 @@ class EmbeddingTests(DoctorTestCase):
                 r = ct_doctor.check_embedding(env={})
                 self.assertNotEqual(r.status, ct_doctor.PASS)
                 self.assertNotIn("4242", r.detail + (r.hint or ""))
+
+    def test_malformed_host_or_trailing_space_is_unusable(self):
+        # PR #109 review: urlparse validates no host characters, but CT's
+        # URL parser rejects these; and CT appends "/v1/embeddings" to
+        # base_url verbatim, so trailing whitespace lands inside its URL.
+        for base in ("https://api .example.com/v1", "https://exa%20mple.com/v1",
+                     "https://ex<ample.com/", "https://exa|mple.com/",
+                     "http://[zz]/v1", "https://api.example.com ",
+                     "https://api.example.com/v1\n"):
+            with self.subTest(base_url=base):
+                self.brain(dict(self.EXTERNAL_PROFILE, base_url=base))
+                r = ct_doctor.check_embedding(env={})
+                self.assertEqual(r.status, ct_doctor.WARN)
+                self.assertIn("not usable as written", r.detail)
+
+    def test_pass_shows_host_and_port_without_credentials(self):
+        for base, shown, hidden in (
+            ("http://localhost:8080/v1", "localhost:8080", None),
+            ("http://[::1]:8080/v1", "[::1]:8080", None),
+            ("  https://api.example.com/v1", "@ api.example.com", None),
+            ("https://u:p@ss-cred@api.example.com/v1", "@ api.example.com", "ss-cred"),
+            ("https://sk-or-cred@api.example.com/v1", "@ api.example.com", "sk-or-cred"),
+        ):
+            with self.subTest(base_url=base):
+                self.brain(dict(self.EXTERNAL_PROFILE, base_url=base))
+                r = ct_doctor.check_embedding(env={})
+                self.assertEqual(r.status, ct_doctor.PASS)
+                self.assertTrue(r.detail.endswith(shown), r.detail)
+                if hidden:
+                    self.assertNotIn(hidden, r.detail)
+
+    def test_unusable_profile_warns_even_with_env_key(self):
+        # The user chose an external embedder that CT cannot use: the
+        # verdict is about that profile, not some other backend, and the
+        # WARN never echoes a profile value.
+        for change in ({"model": "m\nINJECTED"}, {"api_key": "${OPENROUTER_API_KEY}"},
+                       {"api_key": "$OPENROUTER_API_KEY"}, {"api_key": 12345}):
+            with self.subTest(change=change):
+                self.brain(dict(self.EXTERNAL_PROFILE, **change))
+                r = ct_doctor.check_embedding(env=dict({}, EMBED_API_KEY="env-key"))
+                self.assertEqual(r.status, ct_doctor.WARN)
+                self.assertIn("not usable as written", r.detail)
+                self.assertIn("EMBED_API_KEY", r.hint)
+                text = r.detail + r.hint
+                self.assertNotIn("INJECTED", text)
+                self.assertNotIn("${OPENROUTER_API_KEY}", text)
 
     def test_absent_base_url_defaults_to_openrouter(self):
         profile = dict(self.EXTERNAL_PROFILE)
@@ -814,10 +858,16 @@ class EmbeddingTests(DoctorTestCase):
 
     def test_run_checks_threads_brain_paths(self):
         self.brain(self.EXTERNAL_PROFILE)
-        by_name = {
-            r.name: r for r in ct_doctor.run_checks(timeout=3.0, env=self.with_path())
-        }
+        # The PASS alone cannot prove threading (check_embedding would
+        # resolve the same paths from the same env), so pin the argument.
+        from unittest import mock
+        with mock.patch.object(ct_doctor, "check_embedding",
+                               wraps=ct_doctor.check_embedding) as spy:
+            by_name = {r.name: r for r in ct_doctor.run_checks(timeout=3.0, env=self.with_path())}
         self.assertEqual(by_name["embedding-backend"].status, ct_doctor.PASS)
+        spy.assert_called_once()
+        passed = spy.call_args.args[0] if spy.call_args.args else spy.call_args.kwargs.get("brain_paths")
+        self.assertIsNotNone(passed, "run_checks must hand check_embedding its brain_paths")
 
 
 class NormalizerPortTests(unittest.TestCase):

@@ -8,10 +8,9 @@ format below is load-bearing: `## <version> — <date>`.
 
 ## 0.8.1 — 2026-11-30
 
-- Changed: embedding-backend check now honors the brain's external embed profile before env keys / Ollama (#94).
-- Fixed: the external-embedder PASS needs a profile CT can actually load and call — a non-empty `model` and a `base_url` that is absent or an absolute http(s) URL; anything else falls through to the env/Ollama checks instead of passing (#94).
-- Fixed: the external-embedder host display never leaks credentials from `embed_profile.base_url` — userinfo is dropped, and a value that is not an http(s) URL, or has an `@` outside its authority, is never printed (#94).
-
+- Changed: the embedding-backend check reads the brain's `embed_profile` first. An external profile CT can load and call (a non-empty `model`; `base_url` absent or an absolute http(s) URL; an inline `api_key` that is the key itself, not a `${VAR}` reference) PASSes naming its model and host, never the key or any `base_url` credential. An external profile CT cannot use WARNs saying so, in fixed text that echoes no profile value (#94).
+- Changed: the no-backend WARN hint no longer promises a fastembed fallback (CT's default local profile embeds through Ollama); it points to an external profile with its key in `EMBED_API_KEY`, or to Ollama, and names the brain's config path (#94).
+- Changed: `check_embedding(brain_paths=None, env=None)` takes the caller's brain paths as its first parameter (pass `env=` by keyword); `run_checks` hands it the paths it resolved (#94).
 
 ## 0.8.0 — 2026-11-29
 

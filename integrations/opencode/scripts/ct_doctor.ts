@@ -617,13 +617,20 @@ export function checkVault(
   return _pass('vault', `vault at ${vault} exists and is readable`);
 }
 
+const UNUSABLE_PROFILE_HINT =
+  'CT needs `model` to be a non-empty name; `base_url`, when set, to be an '
+  + 'absolute http(s) URL with no trailing whitespace; and `api_key`, when '
+  + 'set, to be the key itself, not a ${VAR} reference (CT does not expand '
+  + 'it). Prefer leaving `api_key` out and setting EMBED_API_KEY in the '
+  + 'environment.';
+
 export function checkEmbedding(
   brainPaths?: BrainPaths,
   env: NodeJS.ProcessEnv = process.env,
 ): CheckResult {
   /** (6) embedding backend hint — the brain's embed_profile config, env
-   * keys present, or Ollama reachable. WARN-only: never fails, since local
-   * fastembed works without any of them.
+   * keys present, or Ollama reachable. WARN-only: a missing embedder
+   * degrades semantic search, but nothing in the install is broken.
    *
    * Synchronous: matches the Python port (which uses urlopen sync). The
    * Ollama probe is run as a `node -e` subprocess so the whole doctor
@@ -633,13 +640,25 @@ export function checkEmbedding(
   const p = config?.embed_profile;
   if (p !== null && typeof p === 'object' && !Array.isArray(p)) {
     const profile = p as Record<string, unknown>;
-    const key = profile.api_key;
-    const target = externalTarget(profile, 'https://openrouter.ai/api/v1');
-    if (profile.type === 'external' && typeof key === 'string' && key.trim() !== '' && target) {
-      return _pass(
-        'embedding-backend',
-        `external embedder configured: ${target.model} @ ${target.host}`,
-      );
+    if (profile.type === 'external') {
+      const target = externalTarget(profile, 'https://openrouter.ai/api/v1');
+      if (target === null) {
+        // The user chose an external embedder and CT cannot use it as
+        // written; say so instead of falling through to a verdict about
+        // some other backend. Fixed text only: no profile value is echoed.
+        return _warn(
+          'embedding-backend',
+          `the external embed_profile in ${paths.configPath} is not usable as written`,
+          UNUSABLE_PROFILE_HINT,
+        );
+      }
+      const key = profile.api_key;
+      if (typeof key === 'string' && key.trim() !== '') {
+        return _pass(
+          'embedding-backend',
+          `external embedder configured: ${target.model} @ ${target.host}`,
+        );
+      }
     }
   }
   const present = EMBED_ENV_KEYS.filter((k) => env[k]);
@@ -678,15 +697,19 @@ export function checkEmbedding(
   return _warn(
     'embedding-backend',
     `no embedding API key in env and Ollama not reachable at ${host}`,
-    "Semantic search will fall back to the sidecar's local fastembed "
-      + '(slower, first-run model download). For better retrieval '
-      + 'configure an external embedder in the brain config '
-      + '(embed_profile.type "external" with model, base_url, api_key '
-      + `in ${paths.configPath}), set an embedding API key in the `
-      + 'environment (EMBED_API_KEY), or start Ollama (systemctl --user '
-      + 'start ollama, or set OLLAMA_HOST).',
+    'Semantic search needs an embedding backend, and CT has no built-in '
+      + 'fallback: the default local embed_profile embeds through Ollama. '
+      + 'Configure an external embedder (embed_profile.type "external" with '
+      + `model and base_url in ${paths.configPath}) with its key in `
+      + 'EMBED_API_KEY, or start Ollama (systemctl --user start ollama, or '
+      + 'set OLLAMA_HOST).',
   );
 }
+
+// A ${NAME} / $NAME placeholder: CT sends api_key verbatim, never expanded.
+const KEY_REF = /^\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
 function externalTarget(
   profile: Record<string, unknown>,
@@ -694,11 +717,15 @@ function externalTarget(
 ): { model: string; host: string } | null {
   /** Model and host of an external embed_profile CT can load and call, else
    * null. Mirrors CT's ExternalEmbedProfile: `model` has no serde default
-   * (and an empty one names no model); `base_url` defaults to OpenRouter
-   * only when absent — present, it must be a string CT's HTTP client
-   * accepts. */
+   * (and an empty one, or one with control characters, names no model);
+   * `api_key` is Option<String> and is sent verbatim; `base_url` defaults
+   * to OpenRouter only when absent — present, it must be a string CT's
+   * HTTP client accepts. */
   const model = profile.model;
-  if (typeof model !== 'string' || model.trim() === '') return null;
+  if (typeof model !== 'string' || model.trim() === '' || CONTROL_CHARS.test(model)) return null;
+  const key = profile.api_key;
+  if (key !== undefined && key !== null
+    && (typeof key !== 'string' || KEY_REF.test(key.trim()))) return null;
   const base = 'base_url' in profile ? profile.base_url : defaultBase;
   const host = typeof base === 'string' ? hostOfBase(base) : null;
   return host ? { model: model.trim(), host } : null;
@@ -706,11 +733,14 @@ function externalTarget(
 
 function hostOfBase(base: string): string | null {
   /** Credential-free host[:port] of an absolute http(s) base_url, or null
-   * when it is not one (no scheme, no host, bad port, unparseable) — CT's
-   * HTTP client rejects those, and a schemeless value is as likely a
-   * pasted key as a host, so the raw text never reaches doctor output. */
+   * when CT could not call it or the boundary of a credential is unclear —
+   * so the raw text never reaches doctor output. WHATWG URL is the parser
+   * CT's HTTP client uses, so host validity matches CT's. */
+  // CT formats "{base_url}/v1/embeddings" before parsing, so trailing
+  // whitespace lands inside the URL (here, URL() would trim it away).
+  if (base !== base.trimEnd()) return null;
   try {
-    const u = new URL(base.trim());
+    const u = new URL(base);
     // An '@' the parser left outside the authority means the userinfo
     // boundary is ambiguous ("https://user:12345/rest@host" parses as host
     // "user", port 12345): what precedes it may be a credential.

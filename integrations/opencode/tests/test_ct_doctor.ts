@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   FAIL,
@@ -741,8 +741,18 @@ describe('checkEmbedding embed_profile', () => {
     'GEMINI_API_KEY', 'OLLAMA_HOST',
   ];
 
+  const savedEnv: Record<string, string | undefined> = {};
   beforeEach(() => {
-    for (const k of EMBED_KEYS) delete process.env[k];
+    for (const k of EMBED_KEYS) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+  });
+  afterEach(() => {
+    for (const k of EMBED_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
   });
 
   /** Write a brain config.json with the given embed_profile, fresh full
@@ -834,6 +844,53 @@ describe('checkEmbedding embed_profile', () => {
     const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
     expect(r.status).not.toBe(PASS);
     expect(r.detail + (r.hint ?? '')).not.toContain('4242');
+  });
+
+  it.each([
+    'https://api .example.com/v1', 'https://exa%20mple.com/v1',
+    'https://ex<ample.com/', 'https://exa|mple.com/', 'http://[zz]/v1',
+    'https://api.example.com ', 'https://api.example.com/v1\n',
+  ])('malformed host or trailing whitespace %j is unusable', (base) => {
+    // CT's URL parser rejects these hosts, and CT appends "/v1/embeddings"
+    // to base_url verbatim, so trailing whitespace lands inside its URL.
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).toBe(WARN);
+    expect(r.detail).toContain('not usable as written');
+  });
+
+  it.each([
+    ['http://localhost:8080/v1', 'localhost:8080', null],
+    ['http://[::1]:8080/v1', '[::1]:8080', null],
+    ['  https://api.example.com/v1', '@ api.example.com', null],
+    ['https://u:p@ss-cred@api.example.com/v1', '@ api.example.com', 'ss-cred'],
+    ['https://sk-or-cred@api.example.com/v1', '@ api.example.com', 'sk-or-cred'],
+  ])('PASS for %j shows host[:port] without credentials', (base, shown, hidden) => {
+    const r = checkWith({ ...EXTERNAL_PROFILE, base_url: base });
+    expect(r.status).toBe(PASS);
+    expect(r.detail.endsWith(shown as string)).toBe(true);
+    if (hidden) expect(r.detail).not.toContain(hidden);
+  });
+
+  it.each([
+    { model: 'm\nINJECTED' }, { api_key: '${OPENROUTER_API_KEY}' },
+    { api_key: '$OPENROUTER_API_KEY' }, { api_key: 12345 },
+  ])('unusable profile %j warns even with an env key, echoing nothing', (change) => {
+    // The user chose an external embedder that CT cannot use: the verdict
+    // is about that profile, not some other backend.
+    const r = checkWith({ ...EXTERNAL_PROFILE, ...change }, { EMBED_API_KEY: 'env-key' });
+    expect(r.status).toBe(WARN);
+    expect(r.detail).toContain('not usable as written');
+    expect(r.hint).toContain('EMBED_API_KEY');
+    expect(r.detail + (r.hint ?? '')).not.toContain('INJECTED');
+    expect(r.detail + (r.hint ?? '')).not.toContain('${OPENROUTER_API_KEY}');
+  });
+
+  it('no-backend hint leads with EMBED_API_KEY, not a fastembed fallback', () => {
+    // CT has no fastembed fallback in the sidecar: local embeds via Ollama.
+    const r = checkWith({ type: 'local' });
+    expect(r.status).toBe(WARN);
+    expect(r.hint).toContain('EMBED_API_KEY');
+    expect(r.hint).not.toContain('fastembed');
   });
 
   it('absent base_url defaults to OpenRouter', () => {
@@ -967,7 +1024,7 @@ describe('checkEmbedding embed_profile', () => {
     }
   });
 
-  it('runChecks threads brainPaths into the embedding check', () => {
+  it('runChecks reports the external embedder from the brain config', () => {
     const home = makeHome();
     try {
       const brainDir = join(home, 'brain');
