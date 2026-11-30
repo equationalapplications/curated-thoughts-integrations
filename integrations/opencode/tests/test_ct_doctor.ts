@@ -735,7 +735,9 @@ describe('checkEmbedding embed_profile', () => {
     base_url: 'https://api.example.com/v1', api_key: SECRET,
   };
   // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:98 (OLLAMA_HOST
-  // is not in that list but checkEmbedding reads it for the Ollama probe).
+  // is not in that list but checkEmbedding reads it for the Ollama probe,
+  // where it is pinned to a dead host in every env below so the WARN paths
+  // stay WARN even on a machine running Ollama on the default port).
   const EMBED_KEYS = [
     'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
     'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
@@ -758,7 +760,10 @@ describe('checkEmbedding embed_profile', () => {
     try {
       const brainDir = join(home, 'brain');
       brain(EXTERNAL_PROFILE, join(brainDir, 'config.json'));
-      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
       const r = checkEmbedding(undefined, env);
       expect(r.status).toBe(PASS);
       expect(r.detail).toContain('z-ai/glm-4.5-air');
@@ -774,7 +779,10 @@ describe('checkEmbedding embed_profile', () => {
     try {
       const brainDir = join(home, 'brain');
       brain({ ...EXTERNAL_PROFILE, api_key: '   ' }, join(brainDir, 'config.json'));
-      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
       const r = checkEmbedding(undefined, env);
       expect(r.status).toBe(WARN);
       const text = r.detail + (r.hint ?? '');
@@ -794,6 +802,7 @@ describe('checkEmbedding embed_profile', () => {
       const env = {
         CURATED_BRAIN_DIR: brainDir,
         CT_EMBED_API_KEY: 'env-key',
+        OLLAMA_HOST: 'http://127.0.0.1:1',
       } as NodeJS.ProcessEnv;
       const r = checkEmbedding(undefined, env);
       expect(r.status).toBe(PASS);
@@ -811,7 +820,10 @@ describe('checkEmbedding embed_profile', () => {
         { ...EXTERNAL_PROFILE, api_key: 12345 as unknown as string },
         join(brainDir, 'config.json'),
       );
-      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
       expect(checkEmbedding(undefined, env).status).toBe(WARN);
     } finally {
       cleanupHome(home);
@@ -828,6 +840,7 @@ describe('checkEmbedding embed_profile', () => {
       const env = {
         CURATED_BRAIN_DIR: brainDir,
         CURATED_BRAIN_CONFIG: cfg,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
       } as NodeJS.ProcessEnv;
       const r = checkEmbedding(undefined, env);
       expect(r.status).toBe(PASS);
@@ -842,7 +855,10 @@ describe('checkEmbedding embed_profile', () => {
     try {
       const brainDir = join(home, 'brain');
       brain({ ...EXTERNAL_PROFILE, type: 'local' }, join(brainDir, 'config.json'));
-      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
       const r = checkEmbedding(undefined, env);
       expect(r.status).toBe(WARN);
       expect(r.detail + (r.hint ?? '')).toContain('embed_profile');
@@ -856,7 +872,10 @@ describe('checkEmbedding embed_profile', () => {
     try {
       const brainDir = join(home, 'brain');
       brain({ ...EXTERNAL_PROFILE, type: 'cloud' }, join(brainDir, 'config.json'));
-      const env = { CURATED_BRAIN_DIR: brainDir } as NodeJS.ProcessEnv;
+      const env = {
+        CURATED_BRAIN_DIR: brainDir,
+        OLLAMA_HOST: 'http://127.0.0.1:1',
+      } as NodeJS.ProcessEnv;
       expect(checkEmbedding(undefined, env).status).toBe(WARN);
     } finally {
       cleanupHome(home);
@@ -874,6 +893,7 @@ describe('checkEmbedding embed_profile', () => {
         USERPROFILE: home,
         CURATED_BRAIN_DIR: brainDir,
         XDG_CONFIG_HOME: join(home, '.config'),
+        OLLAMA_HOST: 'http://127.0.0.1:1',
       };
       const rs = runChecks({ env });
       const embedding = rs.find((r) => r.name === 'embedding-backend');

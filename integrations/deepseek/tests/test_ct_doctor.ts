@@ -268,6 +268,8 @@ describe('checkEmbedding embed_profile', () => {
     type: 'external', model: 'z-ai/glm-4.5-air',
     base_url: 'https://api.example.com/v1', api_key: SECRET,
   };
+  // keep in sync with EMBED_ENV_KEYS, scripts/ct_doctor.ts:91 (OLLAMA_HOST
+  // is not in that list but checkEmbedding reads it for the Ollama probe).
   const EMBED_KEYS = [
     'CT_EMBED_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
     'VOYAGE_API_KEY', 'GEMINI_API_KEY', 'OLLAMA_HOST',
@@ -280,7 +282,15 @@ describe('checkEmbedding embed_profile', () => {
   /** Empty spawn-style env, isolated to the tmp home so the check never
    * resolves the real ~/.brain. */
   function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-    return { HOME: tmpHome, USERPROFILE: tmpHome, PATH: '', ...extra };
+    return {
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      PATH: '',
+      // Dead host: connection refused immediately, so the WARN-path tests
+      // never depend on whether Ollama runs locally (cf. d4f29f2).
+      OLLAMA_HOST: 'http://127.0.0.1:1',
+      ...extra,
+    };
   }
 
   /** Write a brain config.json with the given embed_profile (default
