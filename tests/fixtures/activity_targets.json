@@ -4877,6 +4877,23 @@
   "expected_line": "run python"
  },
  {
+  "name": "P4: a leading space on the first folder under the root is sent as is",
+  "tool": "read_file",
+  "args": {
+   "path": "/Users/alice/code/proj/ lead/x.md"
+  },
+  "cwd": "/Users/alice/code/proj",
+  "env": {
+   "USER": "alice",
+   "HOME": "/Users/alice"
+  },
+  "fs": [
+   "/Users/alice/code/proj/.git/"
+  ],
+  "expected_query": " lead/x.md",
+  "expected_line": "read  lead/x.md"
+ },
+ {
   "name": "sandbox: a document in the sandbox HOME",
   "tool": "read_file",
   "args": {

@@ -368,6 +368,7 @@ v("cmd: a name in the top package sends python alone", "terminal", run("python -
   fs=PFS + [P + "/alice_tools/__init__.py"])
 # files inside any home that is inside the project root are never sent
 SBX = {"USER": "svc", "HOME": "/srv/repo/.home"}
+v("P4: a leading space on the first folder under the root is sent as is", "read_file", rd(P + "/ lead/x.md"), " lead/x.md")
 v("sandbox: a document in the sandbox HOME", "read_file", rd(".home/Documents/taxes.pdf"), None, cwd="/srv/repo",
   env=SBX, fs=["/srv/repo/.git/", "/srv/repo/.home/Documents/"])
 v("sandbox: credentials in the sandbox HOME", "read_file", rd("/srv/repo/.home/.aws/credentials"), None, cwd="/srv/repo",
