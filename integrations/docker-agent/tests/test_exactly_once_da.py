@@ -235,6 +235,7 @@ class ExactlyOnceTests(unittest.TestCase):
         total_kinds = Counter()
         for sched_seed in self.sched_seeds:
             kinds = Counter()
+            lane_maxgap = 0.0
             _t0 = time.monotonic()
             for seed in self.session_seeds:
                 sched = SeededScheduler(seed, sched_seed)
@@ -249,10 +250,16 @@ class ExactlyOnceTests(unittest.TestCase):
                 finally:
                     sched.uninstall()
                     _SCHEDULER = old
+                stamps = sorted(sched.stamps_snapshot())
+                if len(stamps) >= 2:
+                    gap = max(b - a for a, b in zip(stamps, stamps[1:]))
+                    if gap > lane_maxgap:
+                        lane_maxgap = gap
             print("[coverage] %s sched_seed=%d: sessions=%d positional=%d "
-                  "wall=%.2fs kinds=%s"
+                  "wall=%.2fs maxgap=%.3fs kinds=%s"
                   % (lane, sched_seed, len(list(self.session_seeds)),
                      kinds[(None, None)], time.monotonic() - _t0,
+                     lane_maxgap,
                      sorted(kinds.items(), key=str)))
             total_kinds.update(kinds)
         return total_kinds
