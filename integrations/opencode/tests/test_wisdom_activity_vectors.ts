@@ -267,6 +267,22 @@ describe('synthetic Windows-root leak pins', () => {
   });
 });
 
+describe('field-wise root-twin pin discriminates', () => {
+  const leakingFields = (a: Record<string, unknown>, root: string): string[] =>
+    Object.entries(a)
+      .filter(([f]) => f !== 'root')
+      .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || JSON.stringify(v).includes(form)))
+      .map(([f]) => f);
+
+  it('catches a root carried under a renamed field (Windows root)', () => {
+    const root = 'C:\\tmp\\ww';
+    const base: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root };
+    expect(leakingFields(base, root)).toEqual([]);
+    expect(leakingFields({ ...base, origin: root }, root)).toEqual(['origin']);
+    expect(leakingFields({ ...base, nested: { p: root } }, root)).toEqual(['nested']);
+  });
+});
+
 describe('golden activity blocks (Hermes renderer) for an OpenCode activity', () => {
   it('renders every shared case byte for byte', () => {
     const cases = JSON.parse(readFileSync(BLOCKS, 'utf8')) as Array<{

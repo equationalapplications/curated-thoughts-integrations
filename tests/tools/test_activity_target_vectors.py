@@ -237,6 +237,53 @@ class TestActivityTargetVectors(unittest.TestCase):
         for form in forms:
             self.assertNotIn(form, block)
 
+    @staticmethod
+    def _leaking_fields(a, forms):
+        """Names of every field except `root` whose RAW value (the exact
+        delivered string, never a repr) embeds any root form."""
+        out = []
+        for fname, fval in a._asdict().items():
+            if fname == "root":
+                continue
+            raw = fval if isinstance(fval, str) else str(fval)
+            if any(form in raw for form in forms):
+                out.append(fname)
+        return out
+
+    def test_fieldwise_raw_pin_discriminates_windows_root(self):
+        # repr() doubles backslashes: a raw Windows root is NOT a substring of
+        # repr(activity) even when it leaks, so a repr-only assertNotIn is
+        # blind. The raw-field pin must catch it.
+        win_root = "C:\\tmp\\ww"
+        forms = _root_forms(win_root)
+        leaky = act.Activity(verb="ran", target=win_root + "\\f.txt", key="k1",
+                             line="ran x (_for: x_)", query="x", root=win_root)
+        self.assertNotIn(win_root, repr(leaky), "sanity: repr hides the raw form")
+        self.assertIn(win_root, leaky.target)
+        self.assertEqual(self._leaking_fields(leaky, forms), ["target"])
+        clean = act.Activity(verb="ran", target="x", key="k1",
+                             line="ran x (_for: x_)", query="x", root=win_root)
+        self.assertEqual(self._leaking_fields(clean, forms), [])
+
+    def test_fieldwise_pin_catches_renamed_root_twin(self):
+        import collections
+        win_root = "C:\\tmp\\ww"
+        Twin = collections.namedtuple("Twin", list(act.Activity._fields) + ["origin"])
+        base = act.Activity(verb="ran", target="x", key="k1",
+                            line="ran x (_for: x_)", query="x", root=win_root)
+        twin = Twin(**base._asdict(), origin=win_root)
+        self.assertEqual(self._leaking_fields(twin, _root_forms(win_root)), ["origin"])
+
+    def test_delivered_raw_strings_free_of_root(self):
+        win_root = "C:\\tmp\\ww"
+        a = act.Activity(verb="ran", target="x", key="k1",
+                         line="ran x (_for: x_)", query="x", root=win_root)
+        self.assertEqual(self._leaking_fields(a, _root_forms(win_root)), [])
+        block = act.render_activity_block(
+            {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
+        for form in _root_forms(win_root):
+            self.assertNotIn(form, block)
+
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}
         checked = 0
