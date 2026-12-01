@@ -121,7 +121,21 @@ that target today, with one edge:
     edge of the target. Example: `read_file` of `/proj/ lead/x.md` with
     root `/proj` gives the target ` lead/x.md` (`rel.join('/')`,
     `activity.ts:780` [V]). `activityQuery`'s `trim()` (`:1038` [V]) then
-    sends `lead/x.md`, so `--path=` names a different path.
+    sends `lead/x.md`, so `--path=` names a different path: a file the
+    agent never touched. CT can return facts about that file. That breaks
+    INTENT rule 9: "A query names only the target of an action the agent
+    really took" (`INTENT.md:220-221` [V]).
+  - The trim is not load-bearing for path queries. `stripForged` and the
+    cap are identities on a path target (above). Every caller tests the
+    processed value only for emptiness before it sends: TS adapters
+    `activityQuery(activity) === ''`
+    (`integrations/opencode/src/wisdom-live/activity.ts:236`,
+    `integrations/openclaw/src/wisdom/activity.ts:203`,
+    `integrations/deepseek/src/wisdom-live/activity.ts:318` [V]); Python
+    `not query_for(activity)` (`ct_wisdom_activity_delivery.py:516`,
+    `ct_wisdom_cc.py:1022`, `ct_wisdom_da.py:1031` [V]). The only work the
+    trim does for a path is to turn a whitespace-only target (a folder
+    named ` ` under the root) into `''`, so nothing is sent.
 
 None of the 290 shared vectors has an `expected_query` with edge whitespace
 (`tests/fixtures/activity_targets.json`, grep [V]).
@@ -189,7 +203,9 @@ Hermes runs threads in its exactly-once test too
 sets no `testTimeout` (grep [V]), so each `it` has vitest's 5 s default.
 `beforeAll` has 120 s (`integrations/opencode/tests/test_archive.ts:134` [V]). Several `it` cases
 spawn child processes with their own 60 s limit (`:249`, `:266`, `:284` [V])
-but run under the 5 s test limit. Under full-suite parallel load, a child
+but run under the 5 s test limit. One more (`:198-210` [V]) spawns `tar`
+through `run()`, which sets no child timeout at all (`:48-55` [V]). Under
+full-suite parallel load, a child
 that takes longer than 5 s fails the test. In isolation it passes.
 
 ## Alignment with INTENT.md
@@ -212,9 +228,14 @@ that takes longer than 5 s fails the test. In isolation it passes.
   exactly-once test reproducible per seed, as CONTRIBUTING step 4 requires
   ("exactly-once delivery across randomized sessions"). It also adds a way to
   search for a real window instead of re-running until green.
-- **Rule 9 (send CT only what the agent did).** Item 4 changes nothing that is
-  sent. It pins that the `--path=` value is exactly the target the builder
-  computed.
+- **Rule 9 (send CT only what the agent actually did).** Rule 9 says "A query
+  names only the target of an action the agent really took"
+  (`INTENT.md:220-221` [V]). Item 4 stops trimming the `--path=` value, so
+  it is exactly the target the builder computed, and pins that with an
+  equality check on every path vector, with no exceptions. On the 290
+  existing vectors the sent value does not change. It changes only for a
+  target with whitespace at its edge, which today is sent as a path the
+  agent never touched.
 - **Rule 8 (relevance is CT's job).** No item adds scoring or filtering. Item
   1 picks the call **form** (flag or positional), not which facts to keep.
 - **Rule 7 (only CT's commands).** `ct.json` is CTI's own cache file, not the
@@ -224,6 +245,12 @@ that takes longer than 5 s fails the test. In isolation it passes.
   "one rule on six hosts". The TypeScript hosts keep today's rule in this
   lane. Why, and the follow-up, are under Open questions (Q1). This needs
   the owner's approval before implementation starts.
+- **Departure (from a spec, not from INTENT.md).** Item 4 changes the sent
+  `--path=` value for a target with edge whitespace. Spec 2026-11-28 froze
+  the target strings as "exactly today's (`activityQuery` / `query_for`)"
+  (section 2, goal 1, and section 3 [V]). The change serves rule 9 and
+  alters no existing vector. It is listed here so the owner approves it
+  with Q1 (Q3).
 
 ## Approach
 
@@ -232,7 +259,7 @@ that takes longer than 5 s fails the test. In isolation it passes.
 | 1 | Flag-call loop | A time-limited **"flags failed" marker**: after a flag-form `exit`, record a timestamp (`targets_failed_at`) that reads as "no flags". Honour it for `TARGETS_FAIL_TTL = 3600` s, then re-probe. Python hosts. | (a) Drop and re-probe (today): the loop. (b) Stay positional for the record's whole life (up to 24 h): a single transient exit costs a day of unscoped matching. (c) Rate-limit the probe only: the probe is cheap; the failed call and its breaker charge are the cost. (d) Stop charging the breaker for a flag-form exit: a real CT failure must still count (rule 4's pause). |
 | 2 | `forget_targets` name | **Remove it from the public interface.** Item 1 leaves no production caller. Its body becomes the private `_forget_probe_locked`, whose name and docstring say it drops the whole probe answer. | Rename to `forget_probe` and keep it public: a public function with no caller. Split into `forget_targets` (targets only) + `forget_capability`: a targets-only forget is a trap, because `has_match_capability` never re-probes while `_capability` holds, so the host would stay positional for the process's life. |
 | 3 | `match.ts` readability | **No code change.** PR #110's `sentFlagForm` is the named boolean the issue asks for. Close the bullet as done. | A second local `useFlagForm`: two names for one value. Renaming `sentFlagForm`: it is returned to three adapters; churn for no gain. |
-| 4 | `--path=` value | **Keep the processed query. Pin it with a test:** for every path vector, the query equals the raw target. Pin the whitespace edge as a known limit with one new vector. | Send the raw target: a second code path for one verb, and it changes the target-string contract that spec 2026-11-28 section 3 froze. A runtime assertion: a hook must never throw (CONTRIBUTING rule 5), and a trimmed path harms nothing worse than scope. |
+| 4 | `--path=` value | **Stop trimming path queries** (reviewer option b). For read/write/edit, `activityQuery` / `query_for` send the target the builder computed, unchanged; a whitespace-only target still yields `''`, so nothing is sent. Pin it: for **every** path vector, the sent value equals the raw target, no exceptions. One new vector covers the edge. | (a) Reject a relative target with edge whitespace in the builder, so nothing is sent: rule-9-safe, but it drops an action the agent really took, and it changes the target contract (`a.query`, `a.line`, the dedup key) in the builder, which the vectors and three hosts share. (b) is narrower: one function per language, the target unchanged. Keep the trim and pin it as a known limit (the earlier draft): it sends a path the agent never touched (rule 9). A runtime assertion: a hook must never throw (CONTRIBUTING rule 5). |
 | 5 | Harness nits | Minimal, local fixes, specified line by line below. | Rewriting `scoping.sh`. |
 | 6 | #106 flake | **Make each seed replay exactly**: draw fact answers without the shared `rng`, and run each batch's threads under a seeded cooperative scheduler. Keep one free-running stress test. Use the scheduler to search for a real window. | Shrink the concurrency window (fewer threads): hides the race, still not reproducible. Retry-on-fail: masks a possible rule 1 bug. Run batches sequentially: loses the concurrency the test exists to check. |
 | 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
@@ -525,9 +552,62 @@ edit: the three `ct_wisdom_live.py` copies stay byte-identical.
 No change to `match.ts`. The PR body states that PR #110 resolved this
 bullet, and quotes `match.ts:167-173`.
 
-### D4. `--path=` value pin (item 4)
+### D4. `--path=` value is the computed target (item 4)
 
-Test-only, plus one new vector.
+**Decision: stop trimming path queries** (reviewer option b, Approach row
+4). One function per language changes, plus one new vector and one new
+assertion. Run and search queries keep today's processing exactly.
+
+TS, `packages/ct-wisdom-core/src/activity.ts:1037-1039` [V]:
+
+```ts
+/** The text sent to CT: the bare target (A6), never the verb. A path target
+ * is sent exactly as the builder computed it, with no trim (INTENT rule 9;
+ * spec 2026-12-01 D4). A whitespace-only target still sends nothing. */
+export function activityQuery(activity: Activity): string {
+  if (activityTarget(activity).kind === 'path') {
+    const q = cpSlice(stripForged(activity.query), 0, ACTIVITY_QUERY_CHARS);
+    return q.trim() === '' ? '' : q;
+  }
+  return cpSlice(stripForged(activity.query).trim(), 0, ACTIVITY_QUERY_CHARS);
+}
+```
+
+Python, `ct_wisdom_activity.py:967-969` [V], Hermes copy first, then
+byte-for-byte to the Claude Code and Docker Agent copies (the file is on
+the parity gate's `IDENTICAL` list, `test_shared_script_parity.py:66` [V]):
+
+```python
+def query_for(activity):
+    """The text sent to CT: the bare target (A6), never the verb. A path
+    target is sent exactly as the builder computed it, with no strip
+    (INTENT rule 9; spec 2026-12-01 D4). A whitespace-only target still
+    sends nothing."""
+    q = ct_ledger.strip_forged(activity.query)
+    if target_kind(activity) == "path":
+        q = q[:ACTIVITY_QUERY_CHARS]
+        return q if q.strip() else ""
+    return q.strip()[:ACTIVITY_QUERY_CHARS]
+```
+
+`target_kind` maps read, write and edit to `"path"` (`:63-64`, `:960-964`
+[V]); `activityTarget` does the same in TS (`activity.ts:1046-1050` [V]).
+Notes:
+
+- **The target is untouched.** `a.query`, `a.target`, `a.line` and the
+  dedup key come from the builder, which does not change. So no vector's
+  `expected_line` changes, and on every existing path vector
+  `expected_query` already equals the target (P4), so no
+  `expected_query` changes either.
+- **The emptiness guard still holds.** Callers send nothing when the value
+  is empty (P4). A whitespace-only path target still returns `''`. The
+  test for "whitespace-only" uses each language's own `trim()` /
+  `strip()`, as the guard does today.
+- **The positional form.** An older `ct` without the flags gets the same
+  value as a positional argument, so a path with edge whitespace reaches
+  CT as the agent's path there too.
+- **Run and search** keep the trim. Their values are not filesystem paths,
+  and this lane has no evidence about them (out of scope).
 
 **Which field is which.** A vector has no raw-target field; its fields are
 `name, tool, args, cwd, env, fs, expected_query, expected_line`
@@ -543,17 +623,18 @@ edge P4 is about.
 
 In both shared vector suites:
 
-- Python `tests/tools/test_activity_target_vectors.py`: for each vector whose
-  activity verb is `read`, `write` or `edit`, and that is not marked as the
-  known limit, assert `query_for(a) == a.query`.
+- Python `tests/tools/test_activity_target_vectors.py`: for **every**
+  vector whose activity verb is `read`, `write` or `edit`, assert
+  `query_for(a) == a.query`. No vector is exempt.
 - TS `packages/ct-wisdom-core/tests/activity_vectors.test.ts`: the same, with
   `activityQuery(a) === a.query`.
 
 The assertion message says that a failure means the `--path=` value would
-differ from the computed target, and points to this section.
+differ from the computed target (INTENT rule 9), and points to this
+section.
 
-**The edge, pinned.** On the current vectors the check above passes, but it
-cannot see the trim edge, because no vector has one (P4). So one vector is
+**The edge, covered.** On the current vectors the check above passes with
+or without the D4 change, because no vector has the edge (P4). So one vector is
 added through the generator, `tests/fixtures/make_activity_targets.py`
 (the vector file is generated and checked, `:154-165` [V]).
 
@@ -564,53 +645,79 @@ checked for this draft [V]), so `a.query` would already be `notes.md`. The
 vector uses an absolute path whose first component under the root starts
 with a space:
 
-- name `"P4 known limit: a leading space on the first folder under the root
-  is trimmed"`;
+- name `"P4: a leading space on the first folder under the root is sent
+  as is"`;
 - `read_file` of `P + "/ lead/x.md"`, with the generator's defaults
   `cwd=P` and `fs=PFS` (`make_activity_targets.py:8-9`, `:15` [V]), so the
   root is `P`;
-- `expected_query: "lead/x.md"` (the sent value, trimmed);
-- `expected_line: "read  lead/x.md"`, with two spaces, passed explicitly
-  as `line=`. The line is built from the raw target (`activity.ts:1032`
-  [V]; `ct_wisdom_activity.py:946` [V]), not from the query, so the
-  generator's default `VERB[tool] + " " + q` (`:17-18` [V]) would be wrong
-  here;
-- both suites assert, for this vector only, `a.query == " lead/x.md"` and
-  `query_for(a) == "lead/x.md"`: the raw target keeps the space, the sent
-  value drops it.
+- `expected_query: " lead/x.md"`, with its leading space: the sent value
+  is the target;
+- `expected_line: "read  lead/x.md"`, with two spaces. The generator's
+  default `VERB[tool] + " " + q` (`:17-18` [V]) yields exactly that, so no
+  `line=` is passed. The line is built from the raw target
+  (`activity.ts:1032` [V]; `ct_wisdom_activity.py:946` [V]), so the two
+  agree.
+
+The every-path-vector equality check covers this vector like any other; it
+needs no assertion of its own. Before the D4 code change, this vector fails
+both suites (`expected_query` and the equality check), which is how the
+plan shows the test sees the edge.
 
 A leading space, not a trailing one, so the vector also holds on the
 Windows runner: Windows strips trailing spaces from file names, but keeps
 leading ones.
 
-If the builder changes how it treats edge whitespace, this vector fails, and
-the known limit has to be decided again on purpose.
+**Whitespace-only target.** A unit test in each suite, not a vector (a
+folder named ` ` cannot exist on Windows): an `Activity` with verb `read`
+and query `"   "` gives `''` from `activityQuery` / `query_for`, so
+nothing is sent.
 
-The behavior stays as it is. CT receives the trimmed path. CT resolves it
-under the same root, so the worst case is a different area band in the same
-checkout. The spec records it here and in the vector. It is too rare for a
-README line.
+Not a README line: it is a correctness fix for a rare path shape, not a
+behavior a user sets or sees.
 
 ### D5. Harness and test nits (item 5)
 
 `integrations/claude-code/tests/e2e/scoping.sh`:
 
-1. **Leak-grep stderr** (`:405-410`): send stderr to a file and print it on
-   an error.
+1. **Leak-grep stderr and its globs** (`:405-410`): expand the globs
+   explicitly, then send stderr to a file and print it on an error.
+
+   The globs `"$OUT"/s[0-9]*.out` and `"$OUT"/s[0-9]*.err` run without
+   `nullglob` (none is set, grep [V]). When one matches nothing, bash
+   passes the literal pattern, grep cannot open it, and returns rc 2: a
+   FAIL with no reason shown. In a normal run both match: every hook call
+   goes through `payload`, which writes `"$OUT/$tag.out"` and
+   `"$OUT/$tag.err"` (`:269-273` [V]), and scenarios 1-6 run before
+   scenario 7. So the guard is for an abnormal run, and it must say so
+   plainly instead of failing as a grep error.
 
    ```bash
-   grep -R -F "$CHECKOUT" \
-     "$DATA" "$OUT"/s[0-9]*.out "$OUT"/s[0-9]*.err \
-     2>"$OUT/leak-grep.err" >"$OUT/leak-hits.txt"
-   rc=$?
-   if [ "$rc" -ge 2 ]; then
-     echo "FAIL  7 leak grep errored (rc=$rc); cannot prove the privacy rule:"
-     sed 's/^/      /' "$OUT/leak-grep.err" | head -5
+   shopt -s nullglob
+   streams=("$OUT"/s[0-9]*.out "$OUT"/s[0-9]*.err)
+   shopt -u nullglob
+   if [ "${#streams[@]}" -eq 0 ]; then
+     echo "FAIL  7 no captured hook stdout/stderr in $OUT; cannot prove the privacy rule"
      fails=$((fails + 1))
+   else
+     echo "      7 leak grep over ${#streams[@]} hook stream files and $DATA"
+     grep -R -F "$CHECKOUT" "$DATA" "${streams[@]}" \
+       2>"$OUT/leak-grep.err" >"$OUT/leak-hits.txt"
+     rc=$?
+     if [ "$rc" -ge 2 ]; then
+       echo "FAIL  7 leak grep errored (rc=$rc); cannot prove the privacy rule:"
+       sed 's/^/      /' "$OUT/leak-grep.err" | head -5
+       fails=$((fails + 1))
+     # … today's elif (a hit) and else (pass) branches, unchanged …
+     fi
+   fi
    ```
 
-   `leak-grep.err` is not in the grep's own input list, so it cannot match
-   itself.
+   `"${streams[@]}"` is expanded only when the array is non-empty, so
+   `set -u` cannot trip on it on older bash. `$DATA` is a directory the
+   script creates (`:76`, `:78` [V]), so a missing `$DATA` is still a grep error (rc 2) whose
+   reason is now printed. The count line lets the plan's real run show that
+   both globs matched. `leak-grep.err` is not in the grep's
+   own input list, so it cannot match itself.
 
 2. **`delivered_marker`** (`:101-103`): capture, then test. No pipe.
 
@@ -713,7 +820,8 @@ so two calls with the same query in one batch can get different answers.
 After D6.1, repeated queries in one epoch always get the same facts. That
 could make a vacuity guard stop firing: the flag share, `from_recall`,
 `from_brief`, or `flag_facts & delivered` (Testing item 8). Step 0 runs the
-CI seed set before and after D6.1 and records, per guard, how many sessions
+CI seed set (defined under D6.4; before D6.2 lands, its session seeds
+`0-39` only) before and after D6.1 and records, per guard, how many sessions
 satisfy it. Each guard must still fire on the CI seed set. If one no longer
 does, the key gets one more deterministic part: the calling thread's
 position in its batch, assigned on the main thread when the batch is built.
@@ -728,33 +836,74 @@ counts go in the PR body.
   at thread start, before each outermost lock entry, after each outermost
   lock exit, and at thread end. A nested `locked` entry does not yield, so a
   thread never waits for the token while it holds the real lock.
-- Exactly one batch thread runs at a time. At each yield, the scheduler
-  picks the next runner among the waiting threads with
-  `random.Random("%d:sched:%d" % (seed, batch_no))`.
+- **Batch index.** The main thread numbers a batch's threads `0 … n-1`
+  when it builds the batch, before any starts. The scheduler knows `n`.
+  Thread names and `threading.get_ident()` are never used to identify a
+  thread, because they differ between runs.
+- **The pick rule (exact replay).** Exactly one batch thread runs at a
+  time. A thread is **parked** when it waits at a yield, and **ended**
+  when it has passed its end yield. A pick happens only when **every**
+  batch thread of the batch is parked or ended: the scheduler waits on a
+  condition variable until `parked + ended == n`. A thread that has started
+  but not reached its start yield is neither, so the first pick waits for
+  it, however long the OS takes to run it. The candidates are the parked
+  threads, **sorted by batch index**. The pick is
+  `rng.choice(candidates)`, where `rng = random.Random("%d:%d:sched:%d" %
+  (seed, sched_seed, batch_no))` is made once per batch and drawn only by
+  the scheduler, once per pick. `sched_seed` is the schedule seed (D6.4);
+  `seed` alone fixes the session's content, `sched_seed` picks one
+  interleaving of it. So each candidate list depends only on earlier
+  picks, and each pick only on `(seed, sched_seed, batch_no)` and that
+  list. OS timing
+  can delay a pick, never change it.
 - The batch still uses real threads, real file locks and real store
   writes. Only the interleaving is chosen, at the boundaries where the
   at-most-once rules live (Phase A, Phase C, recall dedup).
-- A **progress watchdog**, not a wait timer. A waiting thread's wait time
+- **The trace.** Each yield and each pick appends an event
+  `(thread, event, lock)`: `thread` is the batch index; `event` is one of
+  `start`, `enter`, `exit`, `end`, `pick`; `lock` is the base name of the
+  locked path, or `None`. Every `locked` call in the hook locks
+  `session_path(wdir, sid)` (`ct_wisdom_da.py:311`, `:960` [V]), so the
+  base name comes from the seeded `sid`, while the full path holds the
+  per-run temp folder and would never compare equal. A
+  `time.monotonic()` stamp is kept **beside** each event, in a separate
+  list. The stamps feed the watchdog and the failure dump only. Two traces
+  are compared on the `(thread, event, lock)` tuples alone.
+- **A progress watchdog, on its own thread.** A waiting thread's wait time
   says nothing on its own: the holder runs until its next lock boundary,
   and a slow stretch of real file-lock and store I/O on `windows-latest`
   (the runner where the flake was seen) is not a bug. So the watchdog
-  measures the **holder's** progress. Every yield appends a trace event
-  with a `time.monotonic()` stamp. The test fails only when the token
-  holder is runnable and has made no trace event for `SCHED_STALL = 120` s.
-  "Runnable" means the holder is not blocked on a scheduler hand-off; the
-  scheduler knows this, because it hands the token. A thread that ends,
-  normally or by an exception, yields at thread end from a `finally`, so a
-  crash passes the token on and never looks like a stall.
+  measures **progress**: the time since the last trace event. Under the
+  pick rule only one thread can make progress at a time (the holder, or a
+  thread that has not reached its start yield), so this is the holder's
+  progress. A `threading.Thread(daemon=True)` started per batch checks it
+  every second. When no event has been recorded for `SCHED_STALL = 120` s
+  while the batch is live, it sets a `stalled` event and puts the
+  scheduler in abort mode: every parked thread is released with an
+  exception, and no further pick is made. A thread that ends, normally or
+  by an exception, yields at thread end from a `finally`, so a crash
+  passes the token on and never looks like a stall.
+- **Bounded joins.** The main thread never calls a bare `join()` on a
+  batch thread. It loops `join(timeout=1.0)` until the thread has ended,
+  checking `stalled` (and that the watchdog thread is alive) each time.
+  When `stalled` is set, it stops joining and fails the test with the
+  dump. Batch threads are started with `daemon=True`, so a holder that
+  hangs inside a real lock or real I/O cannot keep the test process
+  alive. Each session builds a fresh `Env()` with its own temp data dir
+  (`test_exactly_once_da.py:172` [V]; `_support.py:162-166` [V]), so a
+  lock left held by a hung thread cannot block a later session. So a scheduler bug, or a
+  hang in the code under test, fails the test within about
+  `SCHED_STALL` plus a few seconds, and never hangs CI.
 - `SCHED_STALL` is set well above observed CI latency. Step 0 measures the
-  longest gap between two trace events of one holder, on all three
-  runners, and checks that `SCHED_STALL` is at least 10 times that gap. If
-  it is not, `SCHED_STALL` is raised; it is never lowered below 60 s.
-- On a stall, the failure dumps the full trace (thread, lock entry or
-  exit, timestamp, store state) and which thread holds the token, so a
-  scheduler bug can never hang CI and is diagnosable from the log.
+  longest gap between two trace events, on all three runners, and checks
+  that `SCHED_STALL` is at least 10 times that gap. If it is not,
+  `SCHED_STALL` is raised; it is never lowered below 60 s.
+- On a stall, the failure dumps the full trace (events with their stamps,
+  store state), which batch index holds the token, and which threads are
+  parked, ended or neither, so it is diagnosable from the log.
 
-On a failure, the assertion message prints `seed`, `batch_no` and the
-schedule trace. That is enough to replay the run.
+On a failure, the assertion message prints `seed`, the schedule seed,
+`batch_no` and the trace tuples. That is enough to replay the run.
 
 **D6.3 Free-running stress test.** One new test,
 `test_free_running_batches_exactly_once`, keeps today's free threads (with
@@ -763,20 +912,48 @@ each batch's completion order. A failure here that the scheduled tests
 cannot reproduce means a race inside an unlocked section. That is a rule 1
 candidate bug. It gets its own issue and is never re-run until green.
 
-**D6.4 The search (plan Step 0).** With D6.1 and D6.2 in place, run every
-session seed (0-39) under 200 schedule seeds each, on the developer
-machine. The test method takes the schedule-seed range from the class
-attribute, so CI runs a small fixed set and Step 0 runs the wide one.
+**The CI seed set (defined).** Both randomized tests
+(`test_randomized_sessions`, `test_no_fact_twice_with_a_target_capable_share`,
+`test_exactly_once_da.py:128`, `:142` [V]) run session seeds `0-39`
+(`SESSIONS = 40`, `:117` [V]; unchanged), each under schedule seeds
+`CI_SCHED_SEEDS = (0, 1)`, a new class attribute. That is 80 scheduled
+sessions per test, 160 in all, against 80 sessions today. The free-running
+test (D6.3) runs session seeds `0-9`. This is the set the D6.1 coverage
+check and Testing item 8 mean by "the CI seed set".
+
+**CI budget.** Step 0 measures the current wall time of
+`test_exactly_once_da.py` on each of the three runners, and the new time
+with the CI seed set. The new time must stay within 3 times the current
+one on the slowest runner (the scheduled sessions run their batches one
+thread at a time, and there are twice as many). If it does not,
+`CI_SCHED_SEEDS` drops to `(0,)`, and the D6.1 coverage check is re-run on
+that smaller set. Both times go in the PR body.
+
+**D6.4 The search (plan Step 0).** With D6.1 and D6.2 in place, run
+`test_no_fact_twice_with_a_target_capable_share` (the test that failed in
+#106) for every session seed `0-39` under schedule seeds `0-199`, on the
+developer machine: 40 × 200 = **8,000 sessions**. The test method takes the
+schedule-seed range from `CI_SCHED_SEEDS`, which Step 0 overrides, so CI
+runs the small fixed set and Step 0 the wide one.
+
+- **Budget.** Step 0 first times 40 sessions under one schedule seed and
+  computes the mean session time `t`. The full search costs about
+  `8,000 × t` (for example, 0.5 s a session gives about 67 minutes). The
+  cap is **2 hours** of wall time. The search may be sharded by session
+  seed across processes; each session already has its own temp data dir.
+  If `8,000 × t / shards` exceeds the cap, the schedule-seed range is cut
+  to fit, never below `0-49`, and the PR body states the size actually
+  run.
+- `test_randomized_sessions` gets a smaller search, schedule seeds `0-19`
+  (800 sessions), inside the same cap.
+
+Outcomes:
 
 - No violation found: #106 is recorded as a test-determinism flake. The PR
-  body gives the search size.
+  body gives the search size and the measured `t`.
 - A violation found: it now replays exactly. The plan stops. The owner
   decides whether the product fix joins this lane or gets its own issue.
   It touches delivery code under rule 1.
-
-CI runs each session seed under 4 schedule seeds. Step 0 measures the
-suite time and lowers that number if the test more than doubles its
-current runtime.
 
 **Hermes.** `integrations/hermes/tests/test_exactly_once.py` also starts
 threads. Step 0 checks whether it draws a shared `rng` off the main thread.
@@ -786,15 +963,34 @@ because the flake was seen there.
 **D6.5 `test_archive` timeouts.** In `integrations/opencode/tests/test_archive.ts`,
 each `it` that spawns a child process gets an explicit test timeout as its
 third argument, equal to the child's own limit (`60_000` for the cases at
-`:238`, `:257` and `:279` [V]; Step 0 lists every `it` that spawns). The
-child's own timeout then fires first and reports the real cause.
+`:238`, `:257` and `:279` [V]). The child's own timeout then fires first
+and reports the real cause.
+
+A fourth site: `it('pnpm pack carries the same payload …')` (`:198-210`
+[V]) runs `tar -tzf` through the file's `run()` helper (`:200` [V]).
+`run()` calls `execFileSync` with no `timeout` (`:48-55` [V]), so this
+child has no limit of its own, and the `it` has the 5 s default. The fix:
+
+- `run()` gains an optional `timeout` in its `opts`, passed to
+  `execFileSync` only when given. Its `beforeAll` callers stay as they are
+  (no timeout, under the `beforeAll` 120 s budget).
+- The call at `:200` passes `timeout: 60_000`, and the `it` gets `60_000`
+  as its third argument, like the other three.
+
+Step 0 still lists every `it` and every `run()` / `execFileSync` /
+`spawnSync` call in the file, and the PR body maps each spawning `it` to
+its timeout, so the plan does not rely on this list being complete.
 
 ### D7. Releases
 
 Claude Code, Docker Agent and Hermes get a version bump and a CHANGELOG
-entry (CONTRIBUTING step 7) for D1 and D2. D4, D5 and D6 change tests
-only. Their integrations get a bump only if the `policy` job's versions
-gate requires one for a test-only change (`docs/ci.md`). The plan checks
+entry (CONTRIBUTING step 7) for D1 and D2. D4 changes shipped code too:
+`ct_wisdom_activity.py` in the same three Python hosts, and
+`ct-wisdom-core`, which the three TS hosts (DeepSeek, OpenCode, OpenClaw)
+import (P4 [V]). Each host that ships the changed code gets a bump and a
+CHANGELOG entry for D4. D5 and D6 change tests only. Their integrations get
+a bump only if the `policy` job's versions gate requires one for a
+test-only change (`docs/ci.md`). The plan checks
 that before the PR opens.
 
 ## Testing
@@ -910,16 +1106,23 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    - `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`.
    After the change, a grep for `forget_targets` and `drop_ct_targets`
    over `integrations/` and `tests/` finds only CHANGELOG lines.
-5. **Parity (D2)** — `tests/tools/test_shared_script_parity.py` passes
+5. **Parity (D2, D4)** — `tests/tools/test_shared_script_parity.py` passes
    unchanged.
-6. **`--path=` pin (D4)** — the two vector assertions above. They pass on the
-   current 290 vectors. The new known-limit vector (291 in all) passes in
-   both suites with its own assertion, and the generated-file check
-   (`test_vector_file_is_generated`) passes after regeneration.
+6. **`--path=` value (D4)** — the equality assertion on every path vector,
+   in both suites, with no exemptions. It passes on the current 290 vectors
+   before and after the code change. The new vector (291 in all) fails both
+   suites before the change and passes after it; the plan records both runs.
+   The whitespace-only unit test returns `''` in both languages. The
+   generated-file check (`test_vector_file_is_generated`) passes after
+   regeneration. Parity (item 5) passes with the three `ct_wisdom_activity.py`
+   copies byte-identical.
 7. **Harness (D5)** — `scoping.sh` is opt-in (`CT_E2E_REAL_CT`). The PR
    records one run against a real `ct`, with the CT build. Each fix also
    gets a direct check in the PR body:
    - the leak grep pointed at a missing directory prints grep's error;
+   - with no `s*.out` / `s*.err` file in `$OUT`, scenario 7 prints the
+     "no captured hook stdout/stderr" FAIL, not a grep error;
+   - the real run's log shows how many stream files the globs matched;
    - `delivered_marker` on a large `additionalContext` (over 64 KiB, the
      marker on the first line) passes 50 times in a row under `pipefail`;
    - an injected unbound variable after `$WORK` exists prints the kept path
@@ -930,15 +1133,30 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    `TestMatchKindCwd` passes, and no `ct-live-*` folder is left in the temp
    directory after the class runs.
 8. **Exactly-once (D6)** — `test_exactly_once_da.py`:
-   - running the same session seed twice gives the same schedule trace and
-     the same `kinds` counter (a determinism self-test);
+   - **determinism self-test:** running the same `(seed, sched_seed)`
+     twice gives equal traces, compared on the `(thread, event, lock)`
+     tuples only (never the stamps), and the same `kinds` counter;
+   - **determinism under injected delay** (the D6.2 pick rule): the same
+     `(seed, sched_seed)` run three times, the second and third with a
+     random sleep of 0-50 ms injected in each batch thread before its start
+     yield. The sleeps come from an unseeded `random.Random()`, so the
+     timing differs on purpose between runs. All three traces (tuples)
+     and `kinds` counters are equal. A scheduler that picked among
+     whichever threads happened to be waiting would fail this;
    - the existing vacuity guards stay (`from_brief`, `from_recall`, the
      flag share, `flag_facts & delivered`), and each still fires on the CI
-     seed set after D6.1 (the D6.1 coverage check; counts in the PR body);
+     seed set (D6.4) after D6.1 (the D6.1 coverage check; counts in the PR
+     body);
    - the watchdog: a holder that sleeps past a stubbed `SCHED_STALL`
      between two yields fails with the trace; a holder that is slow but
      keeps yielding, with total time above `SCHED_STALL`, does not fail;
      a thread that raises passes the token on;
+   - **a holder that never returns** (it blocks on an `Event` that is never
+     set, while holding the real lock): with a stubbed `SCHED_STALL` of
+     2 s, the test fails with the dump within a bounded time (asserted
+     under 10 s) and does not hang; the watchdog ran on its own thread and
+     the main thread's joins were bounded;
+   - the CI wall-time budget (D6.4) holds; both times go in the PR body;
    - the free-running test passes;
    - the Step 0 search result goes in the PR body.
    CI must pass on all three runners, including `windows-latest`.
@@ -968,10 +1186,21 @@ are where the issue's evidence (T9, T10) comes from.
 after a transient failure, but costs up to twelve failed calls an hour on a
 persistent one. Override if you prefer the other trade.
 
+**Q3. Untrimmed `--path=` values (needs approval: a departure from spec
+2026-11-28's frozen target strings).** D4 sends a path target exactly as
+the builder computed it, so a target with edge whitespace is no longer
+trimmed into another path. No existing vector changes.
+*Recommendation:* approve. The frozen form sends a path the agent never
+touched, which INTENT rule 9 forbids. The other fix, rejecting such targets
+in the builder, drops a real action and touches the shared builder
+contract (Approach row 4).
+
 **Out of scope:**
 
-- Any change to the target strings or the 290 existing vectors (item 4
-  only pins them and adds one known-limit vector).
+- Any change to the target strings the builder computes, or to the 290
+  existing vectors (item 4 changes only the sent value for path targets
+  with edge whitespace, and adds one vector).
+- The trim on run and search queries (D4 keeps it).
 - The Hermes exactly-once test's scheduling (D6.2 is Docker Agent only),
   unless Step 0 finds the same shared-`rng` pattern (D6.1 then applies).
 - A product fix for an exactly-once window, if the D6.4 search finds one
