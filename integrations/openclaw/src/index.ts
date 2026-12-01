@@ -25,6 +25,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   Breaker,
   nodeSpawnFn,
@@ -56,7 +59,28 @@ import { openclawVerboseRecorder } from './wisdom/verbose.js';
 
 export const PLUGIN_ID = 'curated-thoughts';
 /** Mirrors package.json#version (a test keeps them equal); part of the state key. */
-export const PLUGIN_VERSION = '0.4.1';
+export const PLUGIN_VERSION = readPluginVersion();
+
+/**
+ * The package.json is the version's source of truth. Its distance from this
+ * module differs per layout (src/index.ts → 1 level; the shipped lib/src/
+ * index.js → 2; the no-node_modules payload copy → 2), so walk up from this
+ * module's directory until a package.json answers. A layout with none is a
+ * packaging bug: throw rather than fall back to a stale literal.
+ */
+function readPluginVersion(): string {
+  let dir = fileURLToPath(new URL('.', import.meta.url));
+  for (let depth = 0; depth < 5; depth++) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string };
+      if (typeof pkg.version === 'string') return pkg.version;
+    } catch {
+      // not this level; keep climbing
+    }
+    dir = join(dir, '..');
+  }
+  throw new Error('openclaw plugin: no package.json found above the module (packaging bug)');
+}
 /**
  * First-turn worst case: ~14 s on a configured brain, ~19 s on an unconfigured
  * one (locate 3 + probe 3 + brief 5 + recall 5 + match 3); the default is 15 s.
