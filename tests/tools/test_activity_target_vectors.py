@@ -24,6 +24,7 @@ edit still runs it. Nothing outside the temp directories is written.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import shutil
@@ -197,7 +198,9 @@ class TestActivityTargetVectors(unittest.TestCase):
                 # Every field except root, checked dynamically: a future
                 # field that carries the root fails here automatically.
                 leaked = self._leaking_fields(a, forms)
-                self.assertEqual([], leaked, "root leaked via %r" % (leaked,))
+                self.assertEqual(
+                    [], leaked,
+                    "root leaked via %r" % ({f: getattr(a, f) for f in leaked},))
                 masked = a._replace(root=None)
                 for form in forms:
                     self.assertNotIn(form, repr(masked))
@@ -220,7 +223,9 @@ class TestActivityTargetVectors(unittest.TestCase):
                          line="ran x (_for: x_)", query="x", root=win_root)
         forms = _root_forms(win_root)
         leaked = self._leaking_fields(a, forms)
-        self.assertEqual([], leaked, "root leaked via %r" % (leaked,))
+        self.assertEqual(
+            [], leaked,
+            "root leaked via %r" % ({f: getattr(a, f) for f in leaked},))
         masked = a._replace(root=None)
         for form in forms:
             self.assertNotIn(form, repr(masked))
@@ -261,7 +266,6 @@ class TestActivityTargetVectors(unittest.TestCase):
         self.assertEqual(self._leaking_fields(clean, forms), [])
 
     def test_fieldwise_pin_catches_renamed_root_twin(self):
-        import collections
         win_root = "C:\\tmp\\ww"
         Twin = collections.namedtuple("Twin", list(act.Activity._fields) + ["origin"])
         base = act.Activity(verb="ran", target="x", key="k1",

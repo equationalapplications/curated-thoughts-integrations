@@ -214,7 +214,11 @@ describe.skipIf(process.platform === 'win32')('shared activity-target vectors th
       // String(value) alone hides nested leaks (`[object Object]`), so each
       // field is paired with its JSON serialization; rootForms covers the
       // Windows `\\`-escaping forms the POSIX fixture cannot carry.
-      expect(leakingFields(a!, tmp), `${c.name}: root leaked via fields`).toEqual([]);
+      const leaked = leakingFields(a!, tmp);
+      expect(
+        leaked,
+        `${c.name}: root leaked via fields ${leaked.map((f) => JSON.stringify((a! as Record<string, unknown>)[f])).join(', ')}`,
+      ).toEqual([]);
       const masked = { ...a!, root: undefined };
       for (const form of rootForms(tmp)) {
         expect(JSON.stringify(masked), c.name).not.toContain(form);
@@ -256,7 +260,11 @@ describe('synthetic Windows-root leak pins', () => {
   it('a Windows root never reaches any field, the masked JSON, or the rendered block', () => {
     const a: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root: 'C:\\tmp\\ww' };
     const forms = rootForms(a.root!);
-    expect(leakingFields(a, a.root!), 'root leaked via fields').toEqual([]);
+    const leaked = leakingFields(a, a.root!);
+    expect(
+      leaked,
+      `root leaked via fields ${leaked.map((f) => JSON.stringify((a as Record<string, unknown>)[f])).join(', ')}`,
+    ).toEqual([]);
     const masked = { ...a, root: undefined };
     const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a);
     for (const form of forms) {
