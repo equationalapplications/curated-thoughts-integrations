@@ -480,7 +480,10 @@ def mark_ct_targets_failed(wdir, view, path, sig):
     (the breaker opens from this cause only if two marks in a row are lost).
     When the marker ages out, `targets` reads as unknown and the next hook
     re-probes. Flag calls already in flight when the mark lands may still
-    fail and charge the breaker once each."""
+    fail and charge the breaker once each. A mark written into an old
+    record keeps that record's `at`, so it can expire with the record at
+    CT_CACHE_MAX_AGE before its own TTL (same cost class as the lost-write
+    bound: one extra probe, flag call and charge)."""
     if sig is None:
         return
     try:
@@ -534,6 +537,8 @@ def find_ct(wdir, view, need_match):
     capable = ct_wisdom_live.has_match_capability(path)
     if capable is not None:
         write_ct_cache(wdir, view, path, capable,
+                       # Defensive only: a one-shot hook process never has the
+                       # in-process mark set before find_ct runs.
                        targets=(None if ct_wisdom_live.targets_failed(path)
                                 else ct_wisdom_live.has_target_flags(path)),
                        sig=sig)

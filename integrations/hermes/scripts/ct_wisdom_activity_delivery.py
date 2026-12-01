@@ -356,6 +356,8 @@ def _run_prefetch(p):
         _finish(p, result, failure, outcome)
         if check:
             # After the query is settled: the probe never delays the answer.
+            # It runs outside the cold-probe slot; its timeout bounds it, and
+            # later calls go positional once the mark is set, so few run.
             try:
                 ct_wisdom_live.settle_flag_exit(path, ct_wisdom_live.probe_match_help(path))
             except Exception:

@@ -968,7 +968,9 @@ def query_for(activity):
     """The text sent to CT: the bare target (A6), never the verb. A path
     target is sent exactly as the builder computed it, with no strip
     (INTENT rule 9; spec 2026-12-01 D4). A whitespace-only target still
-    sends nothing."""
+    sends nothing. Exception (pre-existing): a path longer than
+    ACTIVITY_QUERY_CHARS is still truncated, so that case is not sent
+    exactly as computed."""
     q = ct_ledger.strip_forged(activity.query)
     if target_kind(activity) == "path":
         q = q[:ACTIVITY_QUERY_CHARS]
