@@ -476,7 +476,8 @@ class SeededSchedulerTests(unittest.TestCase):
                 self.assertIn("sched_seed=0", msg)
                 self.assertIn("batch_no=1", msg)
                 self.assertIn("'enter'", msg)  # trace tuples in the dump
-                self.assertEqual(len(sched.stamps), len(sched.trace_tuples()))
+                self.assertEqual(len(sched.stamps_snapshot()),
+                                 len(sched.trace_tuples()))
             finally:
                 sched.uninstall()
             # (b) slow but yielding: gaps < stall, total > stall → no stall.

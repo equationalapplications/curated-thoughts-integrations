@@ -329,6 +329,11 @@ class SeededScheduler:
         with self._cond:
             return list(self.trace)
 
+    def stamps_snapshot(self):
+        # Pairs with the trace/stamps appends in _record, all under self._cond.
+        with self._cond:
+            return list(self.stamps)
+
     # -- the da.locked wrapper ------------------------------------------
 
     def locked(self, path):
