@@ -221,9 +221,10 @@ that takes longer than 5 s fails the test. In isolation it passes.
   minutes and silences user-turn delivery too. After item 1, it costs one
   failed call per hour, and the breaker never opens from this cause alone.
   This bound has three conditions. First, the `ct.json` marker write must
-  land. Each lost write (a concurrent hook's write in between, or a failed
-  file write) costs one more probe, flag call and charge, and the breaker
-  opens from this cause only if two marks in a row are lost (D1, "When the
+  land, and its record must last until the TTL ends. Each lost write (a
+  concurrent hook's write in between, or a failed file write), and each
+  mark cut short when its record ages out, costs one more probe, flag call
+  and charge, and the breaker opens from this cause only if two marks in a row are lost (D1, "When the
   marker write is lost"). Second, it counts calls made after the mark.
   Calls already in flight when the first flag call fails (concurrent hooks
   or subagents on the same `wdir`, or Hermes prefetch threads) have each
@@ -274,7 +275,7 @@ that takes longer than 5 s fails the test. In isolation it passes.
 | 4 | `--path=` value | **Stop trimming path queries** (reviewer option b). For read/write/edit, `activityQuery` / `query_for` send the target the builder computed, unchanged; a whitespace-only target still yields `''`, so nothing is sent. Pin it: for **every** path vector, the sent value equals the raw target, no exceptions. One new vector covers the edge. | (a) Reject a relative target with edge whitespace in the builder, so nothing is sent: rule-9-safe, but it drops an action the agent really took, and it changes the target contract (`a.query`, `a.line`, the dedup key) in the builder, which the vectors and three hosts share. (b) is narrower: one function per language, the target unchanged. Keep the trim and pin it as a known limit (the earlier draft): it sends a path the agent never touched (rule 9). A runtime assertion: a hook must never throw (CONTRIBUTING rule 5). |
 | 5 | Harness nits | Minimal, local fixes, specified line by line below. | Rewriting `scoping.sh`. |
 | 6 | #106 flake | **Make each seed replay exactly**: draw fact answers without the shared `rng`, and run each batch's threads under a seeded cooperative scheduler. Keep one free-running stress test. Use the scheduler to search for a real window. | Shrink the concurrency window (fewer threads): hides the race, still not reproducible. Retry-on-fail: masks a possible rule 1 bug. Run batches sequentially: loses the concurrency the test exists to check. |
-| 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. A child with no limit (`tsc`, `tar`) gets one: 60 s on the child and on its `it`. | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
+| 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. A child with no limit (`tsc`, `tar`) gets one, on the child and on its `it`: measured in Step 0 and set to at least 3 times the slowest observed time, never below 60 s (D6.5). | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
 
 ## Design
 
@@ -319,8 +320,11 @@ def mark_targets_failed(ct_path, clock=time.monotonic):
     """A flag-form call to `ct_path` exited non-zero: use the positional form
     for TARGETS_FAIL_TTL seconds. Keeps the capability answer (positional
     matching still works); after the TTL, has_target_flags() forgets the
-    whole probe answer so the next capability check re-probes."""
+    whole probe answer so the next capability check re-probes. Holds
+    `_capability[ct_path]` while the mark lives, so a probe that started
+    before the mark cannot overwrite it."""
     with _capability_lock:
+        _capability.setdefault(ct_path, True)
         _targets[ct_path] = False
         _targets_failed[ct_path] = clock()
 
@@ -350,26 +354,52 @@ def targets_failed(ct_path, clock=time.monotonic):
 `forget_targets` is deleted. A probe that runs after `_forget_probe_locked`
 fills `_capability` and `_targets` afresh, with no failed mark.
 
-**`has_match_capability` gets one line.** Where it stores a fresh probe
-answer (`ct_wisdom_live.py:121-125` [V], the `if ct_path not in
-_capability:` block that writes `_targets[ct_path]`), it also pops
-`_targets_failed[ct_path]`, under the same lock. This keeps one invariant:
-**a failed mark exists only while `_targets[ct_path]` is the `False` that
-`mark_targets_failed` wrote.** Without it, the memo could disagree with
-itself in the Claude Code and Docker Agent processes:
+**`mark_targets_failed` holds `_capability`; `has_match_capability` is
+unchanged.** The mark sets `_capability[ct_path] = True` when the path is
+absent, and leaves a present value alone. This keeps one invariant: **a
+failed mark exists only while `_targets[ct_path]` is the `False` that
+`mark_targets_failed` wrote.** The probe writes `_targets` only inside its
+`if ct_path not in _capability:` block (`ct_wisdom_live.py:120-126` [V]).
+While a mark lives, `_capability` holds the path, so no probe can write
+`_targets` over it. The only code that removes the path from `_capability`
+is `_forget_probe_locked` and `reset_capability_cache`, and both remove
+the mark with it. Two ways the memo could otherwise disagree with itself:
 
-- `activity_targets` can take its answer from `ct.json` without probing
-  (`ct_wisdom_cc.py:893-895`, `ct_wisdom_da.py:493-495` [V]). So
-  `_capability` can be empty when a hook calls `mark_targets_failed`.
-- A probe later in that process would then find `path not in _capability`,
-  write `_targets[path] = True`, and leave the failed mark behind
-  (`ct_wisdom_live.py:121-125` [V]). `targets_failed` would say "failed"
-  while `has_target_flags` says "flags".
+- **Claude Code and Docker Agent.** `activity_targets` can take its answer
+  from `ct.json` without probing (`ct_wisdom_cc.py:893-895`,
+  `ct_wisdom_da.py:493-495` [V]). So `_capability` can be empty when a hook
+  calls `mark_targets_failed`. A probe later in that process would then
+  find `path not in _capability`, write `_targets[path] = True`, and leave
+  the failed mark behind (`ct_wisdom_live.py:120-126` [V]).
+  `targets_failed` would say "failed" while `has_target_flags` says
+  "flags". No path reaches this today after a flag failure, because the
+  hook returns `_act_skip`. It is a latent fault in shared code, so it is
+  closed here.
+- **Hermes, a probe already running.** Thread B's probe spawns while
+  `_capability` is empty (`ct_wisdom_live.py:106-118` [V]: the memo check
+  and the spawn are outside one lock hold). Thread A then fails a flag call
+  and marks. B finishes afterwards. If the mark left `_capability` empty,
+  B would find `ct_path not in _capability`, write `_targets = True`, and
+  erase A's newer mark. With the mark holding `_capability`, B's answer is
+  discarded, and B returns the memo's `True`.
 
-No path reaches this today after a flag failure, because the hook returns
-`_act_skip`. It is a latent fault in shared code, so it is closed here.
-A fresh probe answer always wins over a mark: that is the same rule as the
-`ct.json` side, where a write with a new `targets` value drops the marker.
+*Rejected:* popping `_targets_failed` when a probe stores its answer (an
+earlier draft). It closes the first case but opens the second: B's answer
+is older than A's failure, yet it would win. *Rejected:* stamping each
+probe's start time and popping only older marks. It also closes both, but
+it adds a clock read and a comparison to the parity-gated probe, where
+one `setdefault` in the mark is enough.
+
+`setdefault(…, True)` is not an unchecked capability answer. A flag-form
+call is made only after this process found `ct` capable (Hermes:
+`has_match_capability` at `ct_wisdom_activity_delivery.py:311` [V]; Claude
+Code and Docker Agent: `find_ct`). It lives only as long as the mark: at
+the TTL, `has_target_flags` forgets the whole probe answer, and the next
+capability check re-probes.
+
+A probe that runs after the mark expires stores a fresh answer with no
+mark. That matches the `ct.json` side, where a write with a new `targets`
+value drops the marker.
 
 **`find_ct` never stores a mark as `targets: false`.** `find_ct` writes
 `targets=ct_wisdom_live.has_target_flags(path)` after its capability check
@@ -381,11 +411,11 @@ That drops the marker and turns a one-hour "no flags" into up to 24 h.
 (`ct_wisdom_cc.py:852-854`, `ct_wisdom_da.py:458-462` [V]), so this needs a
 lost marker write first (see "When the marker write is lost" below). It is
 still closed: in both hooks, `find_ct` passes `targets=None` when
-`ct_wisdom_live.targets_failed(path)` is true. `targets_failed` is read
-**after** `has_match_capability`, so a probe in the same call has already
-popped the mark, and its fresh answer is written as today. With
-`targets=None`, the `ct.json` merge carries the marker over (next bullet
-list).
+`ct_wisdom_live.targets_failed(path)` is true. While a mark lives, it holds
+`_capability` (above), so `has_match_capability` answers from the memo and
+does not probe; `targets_failed` is then true. When no mark lives, a probe
+in the same call writes its fresh answer as today. With `targets=None`,
+the `ct.json` merge carries the marker over (next bullet list).
 
 **`ct.json` marker** (Claude Code `ct_wisdom_cc.py`, Docker Agent
 `ct_wisdom_da.py`; the two hook files are not under the parity gate, so the
@@ -397,27 +427,79 @@ same edit is made in each):
   writes a fresh one.** It goes through `write_ct_cache`, with a new keyword
   `targets_failed_at`:
   `write_ct_cache(wdir, view, path, capable=True, sig=sig, targets_failed_at=time.time())`.
-  - **`sig` is captured before the match call.** The hook takes
-    `sig = _file_sig(path)` just before `match_wisdom`
-    (`ct_wisdom_cc.py:1102`, `ct_wisdom_da.py:1086` [V]) and passes it to
-    `mark_ct_targets_failed`. `write_ct_cache` already writes nothing when
-    the `sig` it is given differs from the current one
-    (`ct_wisdom_cc.py:759-766`, the check at `:763-765` [V]). So a mark is
-    only ever stored under the binary that made the failed flag call. If
-    the captured `sig` is `None` (the binary already gone),
-    `mark_ct_targets_failed` writes nothing and returns. It never passes
-    `sig=None` on, because `write_ct_cache` reads `sig=None` as "no check"
-    (`:764` [V]) and would write under whatever binary is there by then.
+  - **`sig` is the one the flag-form answer was settled under.** The hook
+    sends the flag form on two answers: `capable`, settled by `find_ct`,
+    and `targets`, settled by `activity_targets`. Either may come from
+    `ct.json` with no probe at all (`ct_wisdom_cc.py:852-854`, `:893-895`;
+    `ct_wisdom_da.py:458-462`, `:493-495` [V]). So a `sig` taken just
+    before `match_wisdom` (`ct_wisdom_cc.py:1102`, `ct_wisdom_da.py:1086`
+    [V]) is taken too late: a binary swapped after the answer and before
+    that capture passes the guard, and the "no matching record" branch
+    would store an unchecked `capable: true` for it (the case rejected
+    below, reached through the earlier window). Instead, each step reports
+    the `sig` its answer stands on, and the hook passes that one through:
+    - `read_ct_cache`'s body moves into a private
+      `_read_ct_cache_signed(wdir, view, now=None)` that returns
+      `(cached, sig)`: the same dict, plus the record's `sig`, which it has
+      just checked against the binary on disk (`ct_wisdom_cc.py:746-748`,
+      `ct_wisdom_da.py:381` [V]). `read_ct_cache` returns the first
+      element. Its return value does not change, because tests compare it
+      whole (`test_wisdom_cc.py:457-459`, `:466-468`, `:650-652` [V]).
+    - `find_ct`'s body moves into `_find_ct_signed`, which returns
+      `(path, fclass, sig)`: on a cache hit, the record's verified `sig`;
+      on a probe, the pre-probe `sig` (`ct_wisdom_cc.py:871`,
+      `ct_wisdom_da.py:469` [V]); `None` beside a failure class. `find_ct`
+      returns the first two.
+    - `activity_targets`' body moves into `_activity_targets_signed(…,
+      sig)`, which takes `find_ct`'s `sig` and returns
+      `(flags, skip_class, sig)`. `activity_targets` returns the first
+      two. The returned `sig` depends on where the answer came from:
+      - **memo hit** (`ct_wisdom_cc.py:890-892`, `ct_wisdom_da.py:490-492`
+        [V]): the `sig` it was given. Each hook is its own process, and on
+        the activity path the only probe before `activity_targets` is
+        `find_ct`'s (Claude Code `_post_tool_batch` calls `find_ct` once,
+        `:1083`; Docker Agent `tool_response_transform` once, `:1070`;
+        neither probes anywhere else first [V]). That probe sets
+        `_targets` to `True` only beside `_capability` `True`
+        (`ct_wisdom_live.py:121-125` [V]).
+      - **`ct.json` hit**: the record's verified `sig`, from
+        `_read_ct_cache_signed`. A record's `targets` is only written
+        beside `capable`, in the same call (`ct_wisdom_cc.py:874-875`,
+        `:905` [V]), and a probe reports flags only on exit 0
+        (`ct_wisdom_live.py:123-125` [V]). So `targets: true` under that
+        `sig` means `capable: true` under it too.
+      - **probe**: the pre-probe `sig` (`ct_wisdom_cc.py:898`,
+        `ct_wisdom_da.py:498` [V]).
+    - The activity hook (Claude Code `:1083`, `:1091`; Docker Agent
+      `:1070`, `:1075` [V]) calls the two signed forms and passes the
+      returned `sig` to `mark_ct_targets_failed`. The public
+      `read_ct_cache`, `find_ct` and `activity_targets` keep their return
+      shapes, so their existing tests and other callers (Docker Agent
+      `recall_bootstrap` `:583`, `user_prompt_submit` `:866` [V]) do not
+      change. Two Docker Agent tests patch `da.find_ct` on the activity
+      path (`test_activity.py:397`, `:405` [V]); they move to
+      `_find_ct_signed` with a 3-tuple (Testing item 4).
+
+    `write_ct_cache` already writes nothing when the `sig` it is given
+    differs from the current one (`ct_wisdom_cc.py:759-766`, the check at
+    `:763-765` [V]). So a mark is written only while the binary on disk is
+    still the one the flag-form answer was settled for. A swap anywhere
+    after that point (before `match_wisdom`, inside it, or after it)
+    writes nothing. If the `sig` is `None`, `mark_ct_targets_failed`
+    writes nothing and returns. It never passes `sig=None` on, because
+    `write_ct_cache` reads `sig=None` as "no check" (`:764` [V]) and would
+    write under whatever binary is there by then.
   - **A matching record** (same `path`, `sig` and `view`, unexpired) is
     merged, as for any write: `at` and `brief` are kept, and `capable`
     stays `true`. The `targets` field is **not** carried over, and
     `targets_failed_at` is set.
   - **No matching record** (no file; a record for another `path`, `sig` or
     `view`; or one past `CT_CACHE_MAX_AGE`) is replaced by a fresh one:
-    `path`, the `sig` captured before the call, `at` = now, `view`,
-    `capable: true`, `targets_failed_at`. `capable: true` is safe: a
-    flag-form call is only made after the hook found `ct` capable in this
-    process, and the `sig` guard means the record names that same binary.
+    `path`, the `sig` the answer was settled under, `at` = now, `view`,
+    `capable: true`, `targets_failed_at`. `capable: true` is safe: the
+    flag form is sent only on a `targets: true` answer, which implies
+    `capable: true` under the same `sig` (previous bullet), and the `sig`
+    guard means the binary on disk is still that one.
     No `brief`
     field, so the next SessionStart probes the brief, as it does for any
     new record. Replacing a record for another view is what any
@@ -425,9 +507,11 @@ same edit is made in each):
     `ct_wisdom_cc.py:755-784` [V]).
   - **The binary is gone** (`_file_sig` is `None`): nothing is written, as
     for any `write_ct_cache` call. Discovery runs again anyway.
-  - **The binary was replaced between the capture and the mark** (`sig`
+  - **The binary was replaced after the answer was settled** (`sig`
     differs): nothing is written. *Rejected:* writing under the current
-    `sig` (an earlier draft). For a fresh record, that stores an unchecked
+    `sig` (an earlier draft), or under a `sig` taken just before
+    `match_wisdom` (the previous draft, which misses a swap between the
+    answer and that capture). For a fresh record, that stores an unchecked
     `capable: true` for a binary that was never probed. `find_ct` trusts a
     record's `capable` answer (`ct_wisdom_cc.py:853-854` [V]) until
     `CT_CACHE_MAX_AGE` (24 h), not for `TARGETS_FAIL_TTL`. If the new build
@@ -456,7 +540,17 @@ same edit is made in each):
   - `_atomic_write` fails (`OSError`, swallowed, `ct_wisdom_cc.py:781-784`
     [V]).
 
-  A lost mark costs exactly what the loop costs today, once: the next hook
+  One more way ends a mark early without losing the write: **the record
+  ages out after the mark.** A merge keeps the old record's `at`
+  (`ct_wisdom_cc.py:770-771`, `ct_wisdom_da.py:405-406` [V]), so a mark
+  merged into a record close to `CT_CACHE_MAX_AGE` dies with the record,
+  before its TTL ends. `find_ct` then re-discovers, and its probe writes
+  `targets: true` with no marker. The cost is the same as a lost write: one
+  probe, one flag call, one charge. (A record already past the age when
+  the mark is made is the "no matching record" case above: a fresh record
+  with `at` = now.)
+
+  A lost or shortened mark costs exactly what the loop costs today, once: the next hook
   finds no answer, probes, makes one flag call, pays one charge, and marks
   again. The in-process mark still covers the rest of the hook that made
   it. So the bound "one failed flag call per hour" **holds only when the
@@ -481,7 +575,9 @@ same edit is made in each):
   `2026-11-28-activity-targets-design.md:249` [V]). It is bounded by the
   calls in flight at that moment and does not repeat: every call that
   starts after a mark has landed reads `False` and goes positional.
-  `mark_ct_targets_failed`'s docstring names this case too.
+  `mark_ct_targets_failed`'s docstring names this case too. A **probe**
+  in flight at the mark is not such a cost: its answer is discarded,
+  because the mark holds `_capability` (D1, above).
 - `read_ct_cache` (`ct_wisdom_cc.py:737-752`, `ct_wisdom_da.py:374` [V];
   `write_ct_cache` is at `ct_wisdom_cc.py:755`, `ct_wisdom_da.py:389` [V])
   reads the marker. When `targets_failed_at` is a number, it decides
@@ -531,8 +627,9 @@ host has one authoritative store; the other is never consulted or is inert.
   can only hold an answer written in the same process, by
   `mark_targets_failed` or by a probe. A probe runs only when `ct.json` has
   no usable answer, and its `write_ct_cache(targets=…)` drops any marker.
-  The same probe pops any in-process mark (`has_match_capability`, above),
-  so the memo never holds a mark beside a fresh probe answer.
+  A probe never overwrites an in-process mark, because the mark holds
+  `_capability` (above), so the memo never holds a mark beside a
+  different probe answer.
   So when the two stores disagree, the outcome is still positional or
   correct:
   - memo mark expired, `ct.json` mark in window: `has_target_flags`
@@ -546,8 +643,8 @@ host has one authoritative store; the other is never consulted or is inert.
 
 | Host | Today | After |
 |---|---|---|
-| Claude Code `ct_wisdom_cc.py:1106-1112` | `drop_ct_targets` + `forget_targets` + one charge | `mark_ct_targets_failed(…, sig)` + `mark_targets_failed` + one charge; `sig` taken before `match_wisdom` (`:1102`) |
-| Docker Agent `ct_wisdom_da.py:1090-1097` | same | same as Claude Code; `sig` taken before `match_wisdom` (`:1086`) |
+| Claude Code `ct_wisdom_cc.py:1106-1112` | `drop_ct_targets` + `forget_targets` + one charge | `mark_ct_targets_failed(…, sig)` + `mark_targets_failed` + one charge; `sig` from `_activity_targets_signed` (`:1091`), the one the answer was settled under |
+| Docker Agent `ct_wisdom_da.py:1090-1097` | same | same as Claude Code; `sig` from `_activity_targets_signed` (`:1075`) |
 | Hermes `ct_wisdom_activity_delivery.py:338-339` | `forget_targets` (charge via `outcome = "failure"`) | `mark_targets_failed` (charge unchanged) |
 
 Every other failure class keeps its path. The failing flag call is still
@@ -851,7 +948,11 @@ behavior a user sets or sees.
        return root, fake_ct
    ```
 
-   The three tests at `:376`, `:398` and `:417` use it. `self.fancy` is
+   The three tests defined at `:376`
+   (`test_removed_root_is_cwd_gone_when_ct_is_a_file`), `:398`
+   (`test_removed_root_with_missing_ct_is_spawn`) and `:417`
+   (`test_match_wisdom_reports_sent_flag_form`) use it [V]. Those are the
+   `def` lines; the hand-built blocks inside them are the ones P5 cites. `self.fancy` is
    `realpath`-ed like `self.root`. After the change, every `tempfile.mkdtemp`
    in the class is either `_mkdtemp` or a child of a `_mkdtemp` parent.
 
@@ -1076,10 +1177,20 @@ and reports the real cause.
 (`:187-196` [V]) runs `spawnSync(PNPM, ['exec', 'tsc', '--noEmit'], …)`
 with no `timeout` (`:191` [V]), under the 5 s default. The rule above does
 not cover it, because the child has no limit of its own to match. The
-decision: the `spawnSync` options gain `timeout: 60_000`, and the `it`
-gets `60_000` as its third argument, the same value as the other sites.
-60 s is far above a normal type-check of this package and still well
-under the `beforeAll` budget, so a real hang fails within a minute.
+decision: the `spawnSync` options gain `timeout: TSC_TIMEOUT`, and the
+`it` gets `TSC_TIMEOUT` as its third argument. The value is measured,
+not assumed, the same way Step 0 sets `SCHED_STALL` (D6.2):
+
+- Step 0 times the `tsc` child (`pnpm exec tsc --noEmit`, with pnpm's
+  `shell: true` start-up) under full-suite parallel load, on all three CI
+  runners (`windows-latest` included) and on the developer machine.
+- `TSC_TIMEOUT` is at least 3 times the slowest time observed, rounded up
+  to the next 10 s, and never below `60_000`.
+- The measurements and the chosen value go in the PR body. If CI later
+  shows a run within a factor of 2 of the limit, the limit is raised, not
+  the check dropped.
+
+A real hang still fails within that bound instead of hanging the suite.
 `spawnSync` reports a timeout as `status: null` with `error` set, so the
 existing `expect(tsc.status, tsc.stderr).toBe(0)` (`:192` [V]) still
 fails, and its message gains `tsc.error` so the log says "timed out"
@@ -1094,7 +1205,9 @@ child has no limit of its own, and the `it` has the 5 s default. The fix:
   `execFileSync` only when given. Its `beforeAll` callers stay as they are
   (no timeout, under the `beforeAll` 120 s budget).
 - The call at `:200` passes `timeout: 60_000`, and the `it` gets `60_000`
-  as its third argument, like the other four.
+  as its third argument, like the three cases with a 60 s child. Step 0
+  times this `tar` child too, under the same load; if 3 times its slowest
+  time exceeds 60 s, it gets a measured limit by the `tsc` rule above.
 
 Step 0 still lists every `it` and every `run()` / `execFileSync` /
 `spawnSync` call in the file, and the PR body maps each spawning `it` to
@@ -1133,11 +1246,20 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      docstring names. The existing `test_has_target_flags_is_memo_read_only`
      (`test_ct_wisdom_live.py:225` [V]) still passes, but its name is no
      longer true: it becomes `test_has_target_flags_never_spawns`;
-   - **a probe clears a mark** (D1, the `has_match_capability` line): with
-     `_capability` empty, `mark_targets_failed(CT)`, then a probe whose
-     `--help` advertises the flags. After it, `targets_failed(CT)` is
-     false, `has_target_flags(CT)` is `True`, and `CT not in
-     _targets_failed`;
+   - **the mark holds `_capability`** (D1, "`mark_targets_failed` holds
+     `_capability`"): with `_capability` empty, `mark_targets_failed(CT)`
+     leaves `_capability[CT] is True`; with `_capability[CT]` already set,
+     it leaves the value as it was. Then `has_match_capability(CT)` does
+     not probe (the patched `subprocess.run` is not called), and
+     `has_target_flags(CT)` stays `False`;
+   - **a probe already running cannot erase a newer mark** (the Hermes
+     case): with `_capability` empty, thread B calls `has_match_capability`
+     with a patched `subprocess.run` that blocks on an `Event` and then
+     returns a `--help` that advertises the flags. While B is blocked, the
+     main thread calls `mark_targets_failed(CT)`; then it sets the
+     `Event` and joins B (bounded join). After it: `_targets[CT] is
+     False`, `targets_failed(CT)` is true, `has_target_flags(CT)` is
+     `False`, and B returned `True`;
    - `targets_failed` is true inside the TTL, false at it, and never
      changes the memo;
    - `reset_capability_cache` clears the mark;
@@ -1165,8 +1287,8 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      `read_ct_cache` then returns `capable: True`, `targets: False`,
      `brief: None`. With the binary removed, nothing is written and it
      does not raise;
-   - **the `sig` guard** (D1, "`sig` is captured before the match call"):
-     `sig` captured, then
+   - **the `sig` guard** (D1, "`sig` is the one the flag-form answer was
+     settled under"): `sig` captured, then
      the fake binary rewritten with a new size before
      `mark_ct_targets_failed(…, sig)`. Nothing is written, both with no
      `ct.json` and with a matching record under the old `sig`; the file is
@@ -1175,12 +1297,37 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      same `sig`, the mark is written as in the cases above. With
      `sig=None`, nothing is written, even when a binary is present at the
      path;
-   - **the hook passes the pre-call `sig`** (one test per host, through
-     the hook): the binary is replaced inside the patched `match_wisdom`,
-     which then returns a flag-form `exit`. After the hook, `ct.json`
-     holds no `targets_failed_at` and no record with the new `sig`; the
-     breaker has one charge; the next hook (a fresh memo) re-discovers and
-     probes;
+   - **the signed steps report the answer's `sig`**:
+     `_read_ct_cache_signed` returns the record's `sig` beside the same
+     dict `read_ct_cache` returns, and `(None, None)` when the binary's
+     `sig` no longer matches; `_find_ct_signed` returns the record's `sig`
+     on a cache hit and the pre-probe `sig` on a probe (the binary
+     rewritten inside the patched probe: the returned `sig` is the old
+     one); `_activity_targets_signed` returns the `sig` it was given on a
+     memo hit, the record's `sig` on a `ct.json` hit, and the pre-probe
+     `sig` on a probe. `read_ct_cache`, `find_ct` and `activity_targets`
+     still return their old shapes (the existing tests pass unchanged);
+   - **the hook passes the settled `sig`** (one test per host, through the
+     hook). Two swap points, each ending in a flag-form `exit` from the
+     patched `match_wisdom`:
+     - (a) the binary is replaced **inside** `match_wisdom`;
+     - (b) the binary is replaced **between `activity_targets` and
+       `match_wisdom`**: the swap is done by a patched
+       `_activity_targets_signed` that calls the real one and then
+       rewrites the binary with a new size before returning. Run it with
+       the answer from each source: from `ct.json` with no probe at all (a
+       record with `capable: true`, `targets: true` under the old `sig`),
+       and from the memo (`ct.json` holds a brief-only record, so
+       `find_ct` probes and the memo answers `activity_targets`). The old
+       record no longer matches the new binary, so this is the "no
+       matching record" branch that wrote an unchecked `capable: true`
+       before this fix.
+
+     In both, after the hook: `ct.json` holds no `targets_failed_at` and
+     no record with the new `sig`, so no `capable: true` is stored for the
+     new binary; the breaker has one charge; the next hook (a fresh memo)
+     re-discovers and probes the new binary. A control run with no swap
+     writes the mark;
    - **a lost mark** (`_atomic_write` patched to raise `OSError`):
      `mark_ct_targets_failed` does not raise, and the next
      `activity_targets` call (a fresh memo) probes exactly once;
@@ -1224,6 +1371,18 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      hook makes a positional call, not a probe and not a flag call;
    - over the whole run inside the TTL: exactly one flag call, zero
      re-probes.
+
+   **What the Docker Agent hook tests cover.** They replace
+   `ct_wisdom_live` with `FakeCT` (`integrations/docker-agent/tests/_support.py:100-130`
+   [V]), whose `mark_targets_failed` only sets `flags = False`, with no
+   clock and no expiry. So on Docker Agent, items 3 and 4 check the real
+   `ct.json` marker beside a **fake** memo. The real memo code
+   (`has_target_flags` expiry, the mark holding `_capability`) is tested
+   only in item 1, on the Hermes copy. That is enough because
+   `ct_wisdom_live.py` is byte-identical across the three hosts under the
+   parity gate (item 5). "One test per host" in items 3 and 4 therefore
+   means three checks of each host's call sites and `ct.json`, not three
+   independent checks of the shared memo.
 4. **Downgrade still works, and every old reference moved (D1, D2).**
    The existing in-place downgrade tests do **not** stay green as they
    are. D1 changes what follows a flag-call exit on purpose: inside the
@@ -1320,6 +1479,16 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      `:500` (`fake.forgotten` assertions);
    - `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
    - `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`.
+
+   The signed steps (D1, "`sig` is the one the flag-form answer was
+   settled under") move one more pair: `integrations/docker-agent/tests/test_activity.py:397`
+   and `:405` patch `da.find_ct` on the activity path [V]. The activity
+   hook now calls `_find_ct_signed`, so a patch of `find_ct` there would
+   no longer take effect and the test would pass without testing
+   anything. Both patch `_find_ct_signed` instead, with
+   `(None, "capability_missing", None)` and `("/fake/ct", None, None)`.
+   The `test_review2.py:155`, `:172` patches [V] stay: they patch
+   `find_ct` on the user-turn path, which still calls it.
    After the change, a grep for `forget_targets` and `drop_ct_targets`
    over `integrations/` and `tests/` finds only CHANGELOG lines. That grep
    cannot find the behaviour tests listed first, so the plan also runs
@@ -1392,8 +1561,11 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
 9. **`test_archive` (D6.5)** — the opencode suite passes under full-suite
    parallel load three times in a row on the developer machine, and in CI.
    All five spawning `it` cases (`:187`, `:198`, `:238`, `:257`, `:279`)
-   carry a `60_000` third argument, and the `tsc` and `tar` children each
-   carry `timeout: 60_000`; the PR body's map shows each one.
+   carry an explicit third argument: `60_000` for the three 60 s children
+   and for `tar` (unless Step 0 measured otherwise), `TSC_TIMEOUT` for
+   `tsc`. The `tsc` and `tar` children carry the same value as their `it`.
+   The PR body's map shows each one, with Step 0's measured times and the
+   3× check (D6.5).
 10. **Full suites.** Python: the repo's pytest run over `tests/` and the
     touched integration suites. TS: vitest for `ct-wisdom-core` and
     opencode. Read real output, and quote the counts in the PR.
