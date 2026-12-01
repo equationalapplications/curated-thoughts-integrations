@@ -42,13 +42,15 @@ const COMPAT = JSON.parse(readFileSync(join(HERE, 'compatibility.json'), 'utf8')
 };
 const BLOCK_HEADING = '## Curated Thoughts';
 const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'];
-// Bun has no per-test timeout, so each spawn carries its own budget. Under
-// CI runner load a single opencode invocation has been observed at >120 s
-// (issue #114: runtime approached this constant and four CI/release legs
-// failed on it in one day), so the budget is 2.5x the old value. A real
-// hang still fails at the bound instead of hanging the job.
+// Each opencode invocation carries its own budget (`RUN_TIMEOUT_MS`), and
+// each test a whole-test budget (`TEST_TIMEOUT_MS`, 2.5x the spawn budget
+// so several slow spawns still fail on their own `timedOut` result). Under
+// CI runner load a single invocation was observed at >120 s (issue #114:
+// runtime approached the old constant and six CI/release legs failed on it
+// in one day), so the spawn budget is 2.5x the old value. A real hang still
+// fails at the bound instead of hanging the job.
 const RUN_TIMEOUT_MS = 300_000;
-const TEST_TIMEOUT_MS = 600_000;
+const TEST_TIMEOUT_MS = 750_000;
 
 // ---------------------------------------------------------------------------
 // Binary
