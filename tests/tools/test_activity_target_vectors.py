@@ -196,12 +196,8 @@ class TestActivityTargetVectors(unittest.TestCase):
                 forms = _root_forms(world.tmp)
                 # Every field except root, checked dynamically: a future
                 # field that carries the root fails here automatically.
-                for fname, fval in a._asdict().items():
-                    if fname == "root":
-                        continue
-                    for form in forms:
-                        self.assertNotIn(form, str(fval),
-                                         "root leaked via field %s (%r)" % (fname, fval))
+                leaked = self._leaking_fields(a, forms)
+                self.assertEqual([], leaked, "root leaked via %r" % (leaked,))
                 masked = a._replace(root=None)
                 for form in forms:
                     self.assertNotIn(form, repr(masked))
@@ -223,11 +219,8 @@ class TestActivityTargetVectors(unittest.TestCase):
         a = act.Activity(verb="ran", target="x", key="k1",
                          line="ran x (_for: x_)", query="x", root=win_root)
         forms = _root_forms(win_root)
-        for fname, fval in a._asdict().items():
-            if fname == "root":
-                continue
-            for form in forms:
-                self.assertNotIn(form, str(fval), "leak via %s" % fname)
+        leaked = self._leaking_fields(a, forms)
+        self.assertEqual([], leaked, "root leaked via %r" % (leaked,))
         masked = a._replace(root=None)
         for form in forms:
             self.assertNotIn(form, repr(masked))
@@ -278,11 +271,9 @@ class TestActivityTargetVectors(unittest.TestCase):
         win_root = "C:\\tmp\\ww"
         a = act.Activity(verb="ran", target="x", key="k1",
                          line="ran x (_for: x_)", query="x", root=win_root)
+        # The raw-value field sweep only — the rendered-block pin is the
+        # vector loop's job (the loop above asserts it on every case).
         self.assertEqual(self._leaking_fields(a, _root_forms(win_root)), [])
-        block = act.render_activity_block(
-            {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
-        for form in _root_forms(win_root):
-            self.assertNotIn(form, block)
 
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}

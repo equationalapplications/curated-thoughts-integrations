@@ -203,13 +203,7 @@ describe.skipIf(process.platform === 'win32')('shared activity-target vectors th
       // String(value) alone hides nested leaks (`[object Object]`), so each
       // field is paired with its JSON serialization; rootForms covers the
       // Windows `\\`-escaping forms the POSIX fixture cannot carry.
-      for (const [field, value] of Object.entries(a!)) {
-        if (field === 'root') continue;
-        for (const form of rootForms(tmp)) {
-          expect(String(value), `${c.name}: leaked via field ${field}`).not.toContain(form);
-          expect(JSON.stringify(value), `${c.name}: leaked (JSON) via field ${field}`).not.toContain(form);
-        }
-      }
+      expect(leakingFields(a!, tmp), `${c.name}: root leaked via fields`).toEqual([]);
       const masked = { ...a!, root: undefined };
       for (const form of rootForms(tmp)) {
         expect(JSON.stringify(masked), c.name).not.toContain(form);
@@ -251,13 +245,7 @@ describe('synthetic Windows-root leak pins', () => {
   it('a Windows root never reaches any field, the masked JSON, or the rendered block', () => {
     const a: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root: 'C:\\tmp\\ww' };
     const forms = rootForms(a.root!);
-    for (const [field, value] of Object.entries(a)) {
-      if (field === 'root') continue;
-      for (const form of forms) {
-        expect(String(value), `leaked via field ${field}`).not.toContain(form);
-        expect(JSON.stringify(value), `leaked (JSON) via field ${field}`).not.toContain(form);
-      }
-    }
+    expect(leakingFields(a, a.root!), 'root leaked via fields').toEqual([]);
     const masked = { ...a, root: undefined };
     const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a);
     for (const form of forms) {
@@ -267,13 +255,13 @@ describe('synthetic Windows-root leak pins', () => {
   });
 });
 
-describe('field-wise root-twin pin discriminates', () => {
-  const leakingFields = (a: Record<string, unknown>, root: string): string[] =>
-    Object.entries(a)
-      .filter(([f]) => f !== 'root')
-      .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || JSON.stringify(v).includes(form)))
-      .map(([f]) => f);
+const leakingFields = (a: Record<string, unknown>, root: string): string[] =>
+  Object.entries(a)
+    .filter(([f]) => f !== 'root')
+    .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || JSON.stringify(v).includes(form)))
+    .map(([f]) => f);
 
+describe('field-wise root-twin pin discriminates', () => {
   it('catches a root carried under a renamed field (Windows root)', () => {
     const root = 'C:\\tmp\\ww';
     const base: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root };
