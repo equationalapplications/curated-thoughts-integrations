@@ -758,6 +758,13 @@ class LoopBase(unittest.TestCase):
     def setUp(self):
         self.e = Env()
         self.addCleanup(self.e.cleanup)
+        # Isolate the brain-path env: a relative value inherited from the
+        # ambient environment would flip `root_cwd_ok` (and the flag form)
+        # to positional. Pop every entry, restore in cleanup.
+        saved_brain_env = {v: os.environ.pop(v)
+                           for v in ct_wisdom.BRAIN_PATH_VARS if v in os.environ}
+        self.addCleanup(lambda: [os.environ.setdefault(v, saved_brain_env[v])
+                                 for v in saved_brain_env])
         match = {p: [fact("m%d" % i)] for i, p in enumerate(LOOP_PATHS)}
         match["q"] = [fact("liveq")]
         self.fake = LoopCT(recall=[fact("boot1")], match=match, probe_sets_flags=True)
@@ -1002,10 +1009,13 @@ class NoProbeAnswerTests(LoopBase):
         self.fake.flag_fail = False
         self.fake.pos_fail = True
         self.boot()
+        probes = self.count("probe")  # the activity's probe ran once
         self.fake.capable = None  # the activity's probe says nothing
         with open(da._ct_cache_path(self.e.wdir), "rb") as handle:
             before = handle.read()
         self.hook()
+        self.assertEqual(self.count("probe"), probes + 1,
+                         "the probe ran once (and said nothing)")
         self.assertEqual(self.fake.kinds[-1], (None, None), "(False, None): positional")
         self.assertEqual(self.charges, 1, "one charge")
         self.assertEqual(self.count("check"), 0, "no check call")
