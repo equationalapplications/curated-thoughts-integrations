@@ -463,7 +463,7 @@ def drop_ct_targets(wdir, view, path):
 def mark_ct_targets_failed(wdir, view, path, sig):
     """Record that a flag call on `path` exited non-zero although the check
     probe says the flags exist: write `targets_failed_at` (no `targets`
-    field) with `capable=True`, under the pre-call signature `sig`. While
+    field) with `capable=True`, under the pre-probe signature `sig`. While
     the marker is younger than TARGETS_FAIL_TTL `read_ct_cache` reports
     `targets` False. `sig is None` writes nothing. Never raises.
 
