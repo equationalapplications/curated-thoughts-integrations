@@ -162,11 +162,8 @@ def patched(fake):
     saved = (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
              ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
              ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
-             ct_wisdom_live.has_target_flags)
-    # Names the D1 change adds: absent before it lands, so save tolerantly and
-    # leave the module as it began. Fakes for them install in a later task.
-    saved_new = {n: getattr(ct_wisdom_live, n, None)
-                 for n in ("settle_flag_exit", "probe_match_help", "targets_failed")}
+             ct_wisdom_live.has_target_flags, ct_wisdom_live.settle_flag_exit,
+             ct_wisdom_live.probe_match_help, ct_wisdom_live.targets_failed)
     ct_wisdom.has_brief_capability = fake.has_brief_capability
     ct_wisdom.run_brief = fake.run_brief
     ct_wisdom.discover_ct = fake.discover_ct
@@ -174,8 +171,6 @@ def patched(fake):
     ct_wisdom.recall_wiki = fake.recall_wiki
     ct_wisdom_live.match_wisdom = fake.match_wisdom
     ct_wisdom_live.has_target_flags = fake.has_target_flags
-    # The three names D1 adds install through the tolerant path: the restore
-    # below puts each saved value back, or deletes a name that did not exist.
     ct_wisdom_live.settle_flag_exit = fake.settle_flag_exit
     ct_wisdom_live.probe_match_help = fake.probe_match_help
     ct_wisdom_live.targets_failed = fake.targets_failed
@@ -185,12 +180,8 @@ def patched(fake):
         (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
          ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
          ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
-         ct_wisdom_live.has_target_flags) = saved
-        for n, v in saved_new.items():
-            if v is not None:
-                setattr(ct_wisdom_live, n, v)
-            elif hasattr(ct_wisdom_live, n):
-                delattr(ct_wisdom_live, n)
+         ct_wisdom_live.has_target_flags, ct_wisdom_live.settle_flag_exit,
+         ct_wisdom_live.probe_match_help, ct_wisdom_live.targets_failed) = saved
 
 
 class Env:

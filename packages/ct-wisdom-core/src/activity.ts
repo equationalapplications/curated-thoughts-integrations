@@ -1037,7 +1037,10 @@ export function buildActivity(
  * is sent exactly as the builder computed it, with no trim (INTENT rule 9;
  * spec 2026-12-01 D4). A whitespace-only target still sends nothing.
  * Exception (pre-existing): a path longer than ACTIVITY_QUERY_CHARS is still
- * truncated, so that case is not sent exactly as computed. */
+ * truncated, so that case is not sent exactly as computed. A second
+ * exception (pre-existing): the stripForged pass also alters a path containing
+ * `ct-fact:`, and its removal can leave edge whitespace; no fixture carries
+ * the token. */
 export function activityQuery(activity: Activity): string {
   if (activityTarget(activity).kind === 'path') {
     const q = cpSlice(stripForged(activity.query), 0, ACTIVITY_QUERY_CHARS);

@@ -49,9 +49,9 @@ const SHELL = process.platform === 'win32' ? { shell: true as const } : {};
 // what a cold `tsc` costs. Each `it` budget = its child limit + IT_MARGIN, so
 // the child's own timeout (with its error) fires before vitest kills the test.
 const IT_MARGIN = 10_000;
-// Provisional. Measured by Step M in Task 16: >= 3x the slowest observed run,
-// rounded up to the next 10 s, never < 60_000, capped at the beforeAll budget
-// of 120_000.
+// Measured by Step M from CI run 46724970682 (six opencode jobs): >= 3x the
+// slowest observed run, rounded up to the next 10 s, floor 60_000, cap
+// 120_000 (the beforeAll budget).
 const TSC_TIMEOUT = 60_000;
 
 function run(

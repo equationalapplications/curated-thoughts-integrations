@@ -135,7 +135,10 @@ def settle_flag_exit(ct_path, answer, clock=time.monotonic):
     probe"): not capable -> _capability False, no mark; capable without
     the flags -> _targets False, no mark; capable with the flags -> a
     failed mark for TARGETS_FAIL_TTL; None -> forget the whole probe
-    answer, so the next call re-probes (today's rule). Never spawns."""
+    answer, so the next call re-probes (today's rule). A late timed-out
+    probe's None can erase a fresher settled mark; the next query then
+    re-probes once — bounded, the same cost class as check-probe timeouts
+    under load. Never spawns."""
     with _capability_lock:
         _forget_probe_locked(ct_path)
         if answer is None:

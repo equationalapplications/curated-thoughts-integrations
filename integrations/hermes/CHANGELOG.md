@@ -8,7 +8,7 @@ format below is load-bearing: `## <version> — <date>`.
 
 ## 0.10.0 — 2026-12-01
 
-- Changed: a flag-form `exit` no longer loops drop-and-re-probe. After one, the hook spawns a single `ct wisdom match --help` check probe: no capable `ct` stores `capable: false`; a capable `ct` without the flags stores `targets: false`; a capable `ct` with the flags records a `targets_failed_at` mark that reads as "no flags" for `TARGETS_FAIL_TTL` = 3600 s, then re-probes (#108).
+- Changed: a flag-form `exit` no longer loops drop-and-re-probe. A failed flag call sets a provisional in-process mark; after the query is delivered, the worker thread spawns a single `ct wisdom match --help` check probe that settles it: no capable `ct` is remembered as not capable; a capable `ct` without the flags as having no target flags; a capable `ct` with the flags keeps the failed mark, which reads as "no flags" for `TARGETS_FAIL_TTL` = 3600 s, then re-probes. All of it is in memory, nothing is written to disk (#108).
 - Note: a downgrade that lands after the mark can keep the positional form for up to those 3600 s; the breaker is not coupled to the mark. This residual cost is accepted (Q4 of the #108 spec) (#108).
 - Removed: `ct_wisdom_live.forget_targets`; `settle_flag_exit(path, None)` replaces it (#108).
 - Fixed: path targets are sent untrimmed — the `--path=` value is the computed target, so a leading space on the first folder under the root is no longer stripped. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
