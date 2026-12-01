@@ -19,6 +19,7 @@ import json
 import random
 import re
 import threading
+import time
 import unittest
 from collections import Counter
 
@@ -128,6 +129,7 @@ class ExactlyOnceTests(unittest.TestCase):
     def test_randomized_sessions(self):
         # Requests whose bootstrap system block carried a boot fact, by source.
         self.from_brief = self.from_recall = 0
+        _t0 = time.monotonic()
         kinds = Counter()
         for seed in range(self.SESSIONS):
             with self.subTest(seed=seed):
@@ -138,6 +140,10 @@ class ExactlyOnceTests(unittest.TestCase):
         self.assertEqual(sum(count for k, count in kinds.items() if k[0] is not None), 0,
                          "this lane never seeds the flags: all matches positional")
         self.assertGreater(kinds[(None, None)], 0)
+        print("[coverage] test_randomized_sessions: sessions=%d from_brief=%d "
+              "from_recall=%d flag_share=0 positional=%d wall=%.2fs"
+              % (self.SESSIONS, self.from_brief, self.from_recall,
+                 kinds[(None, None)], time.monotonic() - _t0))
 
     def test_no_fact_twice_with_a_target_capable_share(self):
         """Task 10: a randomized share of sessions run flag-capable (the
@@ -145,6 +151,8 @@ class ExactlyOnceTests(unittest.TestCase):
         `kind`/`cwd`, and exactly-once still holds across every channel."""
         kinds = Counter()
         self.from_brief = self.from_recall = 0
+        self.flag_share = 0
+        _t0 = time.monotonic()
         # F4 guard: the flag-form match-kind counts are vacuous if the hook
         # drops every flag-form activity block. Track the facts from
         # flag-form matches and the fact ids that actually reach the model
@@ -160,6 +168,12 @@ class ExactlyOnceTests(unittest.TestCase):
         self.assertGreater(len(flag_facts & delivered), 0,
                            "at least one fact from a flag-form match reached the "
                            "model in a tool response")
+        print("[coverage] test_no_fact_twice_with_a_target_capable_share: "
+              "sessions=%d flag_share=%d positional=%d from_brief=%d "
+              "from_recall=%d flag_facts&delivered=%d wall=%.2fs"
+              % (self.SESSIONS, self.flag_share, kinds[(None, None)],
+                 self.from_brief, self.from_recall,
+                 len(flag_facts & delivered), time.monotonic() - _t0))
 
     def run_session(self, seed, kinds=None, share=0.0, flag_facts=None,
                     delivered=None):
@@ -223,6 +237,8 @@ class ExactlyOnceTests(unittest.TestCase):
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
             kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
+            if flag_facts is not None and any(k[0] is not None for k in fake.kinds):
+                self.flag_share += 1
         finally:
             e.cleanup()
 
