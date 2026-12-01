@@ -5,6 +5,12 @@ All notable changes to this integration. Versions follow SemVer; tags are
 
 ## Unreleased
 
+## 0.3.0 — 2026-11-30
+
+- Changed: `ct_wisdom_live.match_wisdom` reports the match form it actually sent as a third tuple element (`result, class, sent_flag_form`): `True` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `False` when the positional form ran; a positional-form exit says nothing about the flags (#104).
+- Changed: the activity delivery layer consumes the reported sent form instead of a pre-call recompute — a `--path=` match only ran the flags when the root passed the spawn-time safety check, and the report (not a stale memo) drives the target answer's drop-and-re-probe reaction, closing the window between the pre-call check and the spawn (#104).
+- Fixed: an activity key is released when `find_ct` fails before delivery (Claude Code parity), so the fact stays deliverable later in the session (#105).
+
 ## 0.2.1 — 2026-11-30
 
 - Fixed: an external embed profile whose `base_url` contains `?` or `#` now WARNs "not usable as written" instead of PASSing — CT appends `/v1/embeddings` to the raw `base_url`, so the appended path would land inside the query or fragment and CT would call the wrong endpoint (#94).

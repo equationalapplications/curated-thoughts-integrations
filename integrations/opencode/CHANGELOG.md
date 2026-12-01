@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.0 — 2026-11-30
+
+- Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `True` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `False` when the positional form ran; early returns carry `False` (#104).
+- Changed: the activity adapter resets its target answer from the reported sent form — the report, not a pre-call recompute, drives the drop-and-re-probe reaction on an exit-class failure (#104).
+
 ## 0.5.1 — 2026-11-30
 
 - Fixed: an external embed profile whose `base_url` contains `?` or `#` now WARNs "not usable as written" instead of PASSing — CT appends `/v1/embeddings` to the raw `base_url`, so the appended path would land inside the query or fragment and CT would call the wrong endpoint (#94).
