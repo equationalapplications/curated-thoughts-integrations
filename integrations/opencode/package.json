@@ -1,6 +1,6 @@
 {
   "name": "@equational-applications/opencode-curated-thoughts",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Curated Thoughts memory integration for OpenCode",
   "license": "MIT",
   "type": "module",
@@ -45,6 +45,7 @@
   },
   "pnpm": {
     "overrides": {
+      "cross-spawn": "7.1.2",
       "toml": "5.0.1"
     }
   }

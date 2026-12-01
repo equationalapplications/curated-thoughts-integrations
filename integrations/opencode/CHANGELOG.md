@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.1 — 2026-12-01
+
+- Security: `cross-spawn` pinned via `pnpm.overrides` to 7.1.2, clearing Dependabot alert #43 (GHSA-ghv9-86vm-4v8m / CVE-2026-137199, CRITICAL command injection when spawning batch files on Windows). The vulnerable 7.0.6 copy is dev/tooling reach only (transitive of `@opencode-ai/sdk` via rollup); no runtime exposure. Adoption uses the CRITICAL-severity cooldown exception with an observable removal trigger (drop the override + exclusion once 7.1.2 is ≥14 days old, after 2026-12-13, and confirm native resolution still picks ≥ 7.1.2). Lockfile regenerated; manifest+lockfile-only change.
+
 ## 0.6.0 — 2026-11-30
 
 - Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `true` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `false` when the positional form ran; early returns carry `false` (#104).
