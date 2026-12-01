@@ -511,12 +511,26 @@ Branch: `git fetch origin main` then `git switch -c impl/106-exactly-once-replay
 
 **Files:** `integrations/docker-agent/tests/test_exactly_once_da.py`, `integrations/docker-agent/tests/_support.py`
 
-- [ ] **Step 1: Coverage instrumentation (first commit, before D6.1).** Each randomized test (`test_randomized_sessions`, `test_no_fact_twice_with_a_target_capable_share`; at base `:128`, `:142`) prints one log line at its end with, per vacuity guard (flag share, `from_recall`, `from_brief`, `flag_facts & delivered`), how many sessions satisfied it, plus the test's wall time. Mechanism is a plan choice (CONTROLLER CHECK #10).
-- [ ] **Step 2: "Before" run on today's tree** (no D6.1): cwd `integrations/docker-agent`: `TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → record the counts and wall time (developer machine); push and open the draft PR B (`gh pr create --draft --base main --head impl/106-exactly-once-replay --title "Exactly-once: reproducible seeded sessions and a lock-boundary search (#106)"`), so CI records the per-runner "before" wall time (D6.3 budget baseline).
-- [ ] **Step 3: D6.1.** In `run_session` (`:164`): `epoch = [0]`, bumped on the main thread before each user turn and each batch; `match(query, kind=None)` uses `r = random.Random("%d:%d:%s" % (seed, epoch[0], query))` and never touches `rng` (today `:175`); the F4 guard uses the `kind` argument, not `fake.kinds[-1]` (`:176`). `FakeCT.match_wisdom` (`_support.py`) passes `kind=` to the callable only when it accepts a `kind` keyword (`inspect.signature`); one-argument callables keep working. Rewrite the comment at `:168-170` (D6.1 changed the `rng` sequence; pre-D6.1 seeds, #106's seed 3 among them, name different sessions now; with D6.2 a `(seed, sched_seed)` pair replays one run exactly). `share_rng` (`:171`) stays.
-- [ ] **Step 4: "After" counts** — same command as Step 2; each guard must still fire on the CI seed set. If one does not: add the main-thread-assigned batch position to the key (D6.1), re-run. Record both count sets.
-- [ ] **Step 5: Gate** — G-TMP; G-DA green.
-- [ ] **Step 6: Commit + push** (two commits: instrumentation, then D6.1)
+- [x] **Step 1: Coverage instrumentation (first commit, before D6.1).** Each randomized test (`test_randomized_sessions`, `test_no_fact_twice_with_a_target_capable_share`; at base `:128`, `:142`) prints one log line at its end with, per vacuity guard (flag share, `from_recall`, `from_brief`, `flag_facts & delivered`), how many sessions satisfied it, plus the test's wall time. Mechanism is a plan choice (CONTROLLER CHECK #10).
+- [x] **Step 2: "Before" run on today's tree** (no D6.1): cwd `integrations/docker-agent`: `TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → record the counts and wall time (developer machine); push and open the draft PR B (`gh pr create --draft --base main --head impl/106-exactly-once-replay --title "Exactly-once: reproducible seeded sessions and a lock-boundary search (#106)"`), so CI records the per-runner "before" wall time (D6.3 budget baseline).
+- [x] **Step 3: D6.1.** In `run_session` (`:164`): `epoch = [0]`, bumped on the main thread before each user turn and each batch; `match(query, kind=None)` uses `r = random.Random("%d:%d:%s" % (seed, epoch[0], query))` and never touches `rng` (today `:175`); the F4 guard uses the `kind` argument, not `fake.kinds[-1]` (`:176`). `FakeCT.match_wisdom` (`_support.py`) passes `kind=` to the callable only when it accepts a `kind` keyword (`inspect.signature`); one-argument callables keep working. Rewrite the comment at `:168-170` (D6.1 changed the `rng` sequence; pre-D6.1 seeds, #106's seed 3 among them, name different sessions now; with D6.2 a `(seed, sched_seed)` pair replays one run exactly). `share_rng` (`:171`) stays.
+- [x] **Step 4: "After" counts** — same command as Step 2; each guard must still fire on the CI seed set. If one does not: add the main-thread-assigned batch position to the key (D6.1), re-run. Record both count sets.
+- [x] **Step 5: Gate** — G-TMP; G-DA green.
+- [x] **Step 6: Commit + push** (two commits: instrumentation, then D6.1)
+
+> **DONE 2026-12-01 (controller-verified):** instrumentation `65a3c71`, D6.1
+> `37cf805` (2 files +20/-6), messages byte-exact, tree clean, ls-remote ==
+> HEAD. Before counts: randomized_sessions sessions=40 from_brief=80
+> from_recall=75 flag_share=0 positional=435 wall=5.57s; capable_share
+> sessions=40 flag_share=22 positional=278 from_brief=80 from_recall=75
+> flag_facts&delivered=14 wall=5.32s. After (controller re-run): 82 / 75 /
+> flag_share=22 / flag_facts&delivered=14 — every fired guard still fires; no
+> fallback (batch position in key) needed. G-DA 230 tests OK exit 0 at
+> `37cf805`. NOTE: the informational `positional` count (a `fake.kinds`
+> call-tally, not a guard) wobbles run-to-run in the free-running harness
+> (448–452 / 283–286 observed across 5 controller runs) — async-delivery call
+> timing, expected pre-D6.2; guards and decisions are run-stable. D6.2's
+> scheduled replay must be count-stable; this wobble is the contrast baseline.
 
 ```bash
 git add integrations/docker-agent/tests/test_exactly_once_da.py
