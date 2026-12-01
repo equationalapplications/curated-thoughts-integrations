@@ -5,3 +5,11 @@ packages: []
 minimumReleaseAge: 20160
 minimumReleaseAgeExclude:
   - "@equational-applications/*"
+  # SECURITY: cross-spawn override -> 7.1.2 (CRITICAL GHSA-ghv9-86vm-4v8m /
+  # CVE-2026-137199, Dependabot alert #43) uses the cooldown exception:
+  # 7.1.2 published 2026-11-29, adopted under the standing CRITICAL-severity
+  # exemption. REMOVAL TRIGGER (observable): once a release >= 14 days old
+  # satisfies the override target (i.e. 7.1.2 itself ages past 2026-12-13),
+  # delete this exclusion and the override, regen the lockfile, and confirm
+  # native resolution still picks >= 7.1.2; restore both if it regresses.
+  - "cross-spawn"
