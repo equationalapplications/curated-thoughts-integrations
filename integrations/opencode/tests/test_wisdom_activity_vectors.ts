@@ -54,6 +54,17 @@ const load = (): Vector[] => JSON.parse(readFileSync(VECTORS, 'utf8')) as Vector
 const rootForms = (root: string): string[] =>
   [root, root.replaceAll('\\', '\\\\'), root.replaceAll('\\', '/')];
 
+/**
+ * Names of every field except `root` whose value embeds any root form.
+ * Checks both the raw string form and the JSON-serialized form per field
+ * (`String()` alone hides nested leaks behind `[object Object]`).
+ */
+const leakingFields = (a: object, root: string): string[] =>
+  Object.entries(a as Record<string, unknown>)
+    .filter(([f]) => f !== 'root')
+    .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || (JSON.stringify(v) ?? '').includes(form)))
+    .map(([f]) => f);
+
 /** The OpenCode call (tool, args) that carries a Hermes vector's target. */
 function opencodeCall(tool: string, args: Record<string, unknown>): [string, Record<string, unknown>] {
   switch (tool) {
@@ -203,13 +214,11 @@ describe.skipIf(process.platform === 'win32')('shared activity-target vectors th
       // String(value) alone hides nested leaks (`[object Object]`), so each
       // field is paired with its JSON serialization; rootForms covers the
       // Windows `\\`-escaping forms the POSIX fixture cannot carry.
-      for (const [field, value] of Object.entries(a!)) {
-        if (field === 'root') continue;
-        for (const form of rootForms(tmp)) {
-          expect(String(value), `${c.name}: leaked via field ${field}`).not.toContain(form);
-          expect(JSON.stringify(value), `${c.name}: leaked (JSON) via field ${field}`).not.toContain(form);
-        }
-      }
+      const leaked = leakingFields(a!, tmp);
+      expect(
+        leaked,
+        `${c.name}: root leaked via fields ${leaked.map((f) => JSON.stringify((a! as Record<string, unknown>)[f])).join(', ')}`,
+      ).toEqual([]);
       const masked = { ...a!, root: undefined };
       for (const form of rootForms(tmp)) {
         expect(JSON.stringify(masked), c.name).not.toContain(form);
@@ -251,19 +260,27 @@ describe('synthetic Windows-root leak pins', () => {
   it('a Windows root never reaches any field, the masked JSON, or the rendered block', () => {
     const a: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root: 'C:\\tmp\\ww' };
     const forms = rootForms(a.root!);
-    for (const [field, value] of Object.entries(a)) {
-      if (field === 'root') continue;
-      for (const form of forms) {
-        expect(String(value), `leaked via field ${field}`).not.toContain(form);
-        expect(JSON.stringify(value), `leaked (JSON) via field ${field}`).not.toContain(form);
-      }
-    }
+    const leaked = leakingFields(a, a.root!);
+    expect(
+      leaked,
+      `root leaked via fields ${leaked.map((f) => JSON.stringify((a as Record<string, unknown>)[f])).join(', ')}`,
+    ).toEqual([]);
     const masked = { ...a, root: undefined };
     const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a);
     for (const form of forms) {
       expect(JSON.stringify(masked), 'masked JSON').not.toContain(form);
       expect(block, 'rendered block').not.toContain(form);
     }
+  });
+});
+
+describe('field-wise root-twin pin discriminates', () => {
+  it('catches a root carried under a renamed field (Windows root)', () => {
+    const root = 'C:\\tmp\\ww';
+    const base: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root };
+    expect(leakingFields(base, root)).toEqual([]);
+    expect(leakingFields({ ...base, origin: root }, root)).toEqual(['origin']);
+    expect(leakingFields({ ...base, nested: { p: root } }, root)).toEqual(['nested']);
   });
 });
 

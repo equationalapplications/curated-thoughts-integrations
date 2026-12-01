@@ -24,6 +24,7 @@ edit still runs it. Nothing outside the temp directories is written.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import shutil
@@ -196,12 +197,10 @@ class TestActivityTargetVectors(unittest.TestCase):
                 forms = _root_forms(world.tmp)
                 # Every field except root, checked dynamically: a future
                 # field that carries the root fails here automatically.
-                for fname, fval in a._asdict().items():
-                    if fname == "root":
-                        continue
-                    for form in forms:
-                        self.assertNotIn(form, str(fval),
-                                         "root leaked via field %s (%r)" % (fname, fval))
+                leaked = self._leaking_fields(a, forms)
+                self.assertEqual(
+                    [], leaked,
+                    "root leaked via %r" % ({f: getattr(a, f) for f in leaked},))
                 masked = a._replace(root=None)
                 for form in forms:
                     self.assertNotIn(form, repr(masked))
@@ -223,11 +222,10 @@ class TestActivityTargetVectors(unittest.TestCase):
         a = act.Activity(verb="ran", target="x", key="k1",
                          line="ran x (_for: x_)", query="x", root=win_root)
         forms = _root_forms(win_root)
-        for fname, fval in a._asdict().items():
-            if fname == "root":
-                continue
-            for form in forms:
-                self.assertNotIn(form, str(fval), "leak via %s" % fname)
+        leaked = self._leaking_fields(a, forms)
+        self.assertEqual(
+            [], leaked,
+            "root leaked via %r" % ({f: getattr(a, f) for f in leaked},))
         masked = a._replace(root=None)
         for form in forms:
             self.assertNotIn(form, repr(masked))
@@ -236,6 +234,48 @@ class TestActivityTargetVectors(unittest.TestCase):
             {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
         for form in forms:
             self.assertNotIn(form, block)
+
+    @staticmethod
+    def _leaking_fields(a, forms):
+        """Names of every field except `root` whose str() embeds any root
+        form. For str fields that is the exact delivered value (never a
+        repr); container fields come through their elements' reprs, which
+        still matches because the doubled-backslash form is among `forms`."""
+        out = []
+        for fname, fval in a._asdict().items():
+            if fname == "root":
+                continue
+            raw = str(fval)  # str fields: the exact delivered value; containers: their elements' reprs
+            if any(form in raw for form in forms):
+                out.append(fname)
+        return out
+
+    def test_fieldwise_raw_pin_discriminates_windows_root(self):
+        # repr() doubles backslashes: a raw Windows root is NOT a substring of
+        # repr(activity) even when it leaks, so a repr-only assertNotIn is
+        # blind. The raw-field pin must catch it.
+        win_root = "C:\\tmp\\ww"
+        forms = _root_forms(win_root)
+        leaky = act.Activity(verb="ran", target=win_root + "\\f.txt", key="k1",
+                             line="ran x (_for: x_)", query="x", root=win_root)
+        self.assertNotIn(win_root, repr(leaky), "sanity: repr hides the raw form")
+        self.assertIn(win_root, leaky.target)
+        self.assertEqual(self._leaking_fields(leaky, forms), ["target"])
+        clean = act.Activity(verb="ran", target="x", key="k1",
+                             line="ran x (_for: x_)", query="x", root=win_root)
+        self.assertEqual(self._leaking_fields(clean, forms), [])
+
+    def test_fieldwise_pin_catches_renamed_root_twin(self):
+        win_root = "C:\\tmp\\ww"
+        Twin = collections.namedtuple("Twin", list(act.Activity._fields) + ["origin"])
+        base = act.Activity(verb="ran", target="x", key="k1",
+                            line="ran x (_for: x_)", query="x", root=win_root)
+        twin = Twin(**base._asdict(), origin=win_root)
+        self.assertEqual(self._leaking_fields(twin, _root_forms(win_root)), ["origin"])
+        # Container twin: the nested root is caught through the element repr
+        # (the doubled-backslash form), matching the TS nested case.
+        twin_nested = Twin(**base._asdict(), origin={"p": win_root})
+        self.assertEqual(self._leaking_fields(twin_nested, _root_forms(win_root)), ["origin"])
 
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}
