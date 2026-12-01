@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -56,7 +57,9 @@ class InstallerTests(unittest.TestCase):
     def test_drop_in_content(self):
         self.run_install()
         text = self.dropin.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith(MARKER + "\n# version: 0.2.1\n"))
+        with open(INTEGRATION / "plugin.json", encoding="utf-8") as f:
+            manifest_version = json.load(f)["version"]
+        self.assertTrue(text.startswith(MARKER + "\n# version: %s\n" % manifest_version))
         for event in ("before_llm_call", "user_prompt_submit", "user_followup_submit",
                       "tool_response_transform"):
             self.assertRegex(text, r"(?m)^%s:$" % event)
