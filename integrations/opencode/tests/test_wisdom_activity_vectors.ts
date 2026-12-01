@@ -54,6 +54,17 @@ const load = (): Vector[] => JSON.parse(readFileSync(VECTORS, 'utf8')) as Vector
 const rootForms = (root: string): string[] =>
   [root, root.replaceAll('\\', '\\\\'), root.replaceAll('\\', '/')];
 
+/**
+ * Names of every field except `root` whose value embeds any root form.
+ * Checks both the raw string form and the JSON-serialized form per field
+ * (`String()` alone hides nested leaks behind `[object Object]`).
+ */
+const leakingFields = (a: object, root: string): string[] =>
+  Object.entries(a as Record<string, unknown>)
+    .filter(([f]) => f !== 'root')
+    .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || JSON.stringify(v).includes(form)))
+    .map(([f]) => f);
+
 /** The OpenCode call (tool, args) that carries a Hermes vector's target. */
 function opencodeCall(tool: string, args: Record<string, unknown>): [string, Record<string, unknown>] {
   switch (tool) {
@@ -254,12 +265,6 @@ describe('synthetic Windows-root leak pins', () => {
     }
   });
 });
-
-const leakingFields = (a: Record<string, unknown>, root: string): string[] =>
-  Object.entries(a)
-    .filter(([f]) => f !== 'root')
-    .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || JSON.stringify(v).includes(form)))
-    .map(([f]) => f);
 
 describe('field-wise root-twin pin discriminates', () => {
   it('catches a root carried under a renamed field (Windows root)', () => {

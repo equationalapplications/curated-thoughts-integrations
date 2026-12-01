@@ -232,8 +232,10 @@ class TestActivityTargetVectors(unittest.TestCase):
 
     @staticmethod
     def _leaking_fields(a, forms):
-        """Names of every field except `root` whose RAW value (the exact
-        delivered string, never a repr) embeds any root form."""
+        """Names of every field except `root` whose str() embeds any root
+        form. For str fields that is the exact delivered value (never a
+        repr); container fields come through their elements' reprs, which
+        still matches because the doubled-backslash form is among `forms`."""
         out = []
         for fname, fval in a._asdict().items():
             if fname == "root":
@@ -266,14 +268,6 @@ class TestActivityTargetVectors(unittest.TestCase):
                             line="ran x (_for: x_)", query="x", root=win_root)
         twin = Twin(**base._asdict(), origin=win_root)
         self.assertEqual(self._leaking_fields(twin, _root_forms(win_root)), ["origin"])
-
-    def test_delivered_raw_strings_free_of_root(self):
-        win_root = "C:\\tmp\\ww"
-        a = act.Activity(verb="ran", target="x", key="k1",
-                         line="ran x (_for: x_)", query="x", root=win_root)
-        # The raw-value field sweep only — the rendered-block pin is the
-        # vector loop's job (the loop above asserts it on every case).
-        self.assertEqual(self._leaking_fields(a, _root_forms(win_root)), [])
 
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}
