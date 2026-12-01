@@ -963,6 +963,7 @@ class FlagFailureLoopTests(LoopBase):
                       "the pending_live result claimed in Phase A is rendered")
         self.assertIsNone(self.e.store(LOOP_SID)["pending_live"])
         probes = self.count("probe")
+        self.next_path = 1
         self.hook()
         self.assertEqual(self.count("probe"), probes + 1, "hook 2 re-probes once")
         self.assertEqual(self.flag_calls(), 2, "reads flags and makes one flag call")

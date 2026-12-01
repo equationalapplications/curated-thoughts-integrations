@@ -72,6 +72,7 @@ RECENT_KEYS_MAX = ct_wisdom_activity.RECENT_KEYS_MAX
 CLAIMS_MAX = 64
 BOOTSTRAP_BUDGET = 18.0  # seconds of ct time for one session-start fetch (brief + recall)
 PROMPT_BUDGET = 8.0  # seconds of ct time per user_prompt_submit (hook timeout 10 s)
+TRANSFORM_CT_BUDGET = 12.0  # seconds of ct time per tool_response_transform (hook timeout 15 s)
 _clock = time.monotonic
 # The size limiter (limit_large_tool_results) cuts results over 51 200 bytes
 # or 2 000 lines AFTER our transform. Stay well under it so it can never cut
@@ -380,13 +381,19 @@ def read_ct_cache(wdir, view, now=None):
     data = _read_ct_record(wdir, view, now)
     if data is None or data["sig"] != _file_sig(data["path"]):
         return None
+    targets = data["targets"] if isinstance(data.get("targets"), bool) else None
+    marker = data.get("targets_failed_at")
+    if isinstance(marker, (int, float)) and not isinstance(marker, bool):
+        # A numeric marker decides `targets`; any stored `targets` is ignored.
+        targets = False if 0 <= now - marker < ct_wisdom_live.TARGETS_FAIL_TTL else None
     return {"path": data["path"],
             "capable": data["capable"] if isinstance(data.get("capable"), bool) else None,
             "brief": data["brief"] if isinstance(data.get("brief"), bool) else None,
-            "targets": data["targets"] if isinstance(data.get("targets"), bool) else None}
+            "targets": targets}
 
 
-def write_ct_cache(wdir, view, path, capable=None, brief=None, targets=None, sig=None):
+def write_ct_cache(wdir, view, path, capable=None, brief=None, targets=None, sig=None,
+                   targets_failed_at=None):
     """Record what is known about `path`, merging into an unexpired record
     with the same path, sig and view (the old `at` is kept); anything else
     replaces the record.
@@ -407,12 +414,19 @@ def write_ct_cache(wdir, view, path, capable=None, brief=None, targets=None, sig
         for key in ("capable", "brief", "targets"):
             if isinstance(old.get(key), bool):
                 record[key] = old[key]
+        old_mark = old.get("targets_failed_at")
+        if (targets is None and isinstance(old_mark, (int, float))
+                and not isinstance(old_mark, bool)):
+            record["targets_failed_at"] = old_mark
     if capable is not None:
         record["capable"] = bool(capable)
     if brief is not None:
         record["brief"] = bool(brief)
     if targets is not None:
         record["targets"] = bool(targets)
+    if targets_failed_at is not None:
+        record["targets_failed_at"] = targets_failed_at
+        record.pop("targets", None)
     try:
         _atomic_write(_ct_cache_path(wdir), record)
     except OSError:
@@ -446,6 +460,48 @@ def drop_ct_targets(wdir, view, path):
         pass
 
 
+def mark_ct_targets_failed(wdir, view, path, sig):
+    """Record that a flag call on `path` exited non-zero although the check
+    probe says the flags exist: write `targets_failed_at` (no `targets`
+    field) with `capable=True`, under the pre-call signature `sig`. While
+    the marker is younger than TARGETS_FAIL_TTL `read_ct_cache` reports
+    `targets` False. `sig is None` writes nothing. Never raises.
+
+    Bounds: the write is read-modify-write and a concurrent hook's update can
+    lose it; a lost mark costs one more probe, flag call and breaker charge
+    (the breaker opens from this cause only if two marks in a row are lost).
+    When the marker ages out, `targets` reads as unknown and the next hook
+    re-probes. Flag calls already in flight when the mark lands may still
+    fail and charge the breaker once each."""
+    if sig is None:
+        return
+    try:
+        write_ct_cache(wdir, view, path, capable=True, sig=sig,
+                       targets_failed_at=time.time())
+    except Exception:
+        logger.debug("wisdom-da: mark_ct_targets_failed failed", exc_info=True)
+
+
+def settle_ct_flag_exit(wdir, view, path, answer, sig):
+    """React to a flag call that exited non-zero, given the check probe's
+    `answer` (capable, targets) or None when it did not run/finish. None →
+    drop the stored targets answer; no `sig` → nothing; (True, True) → mark
+    the flags failed; else store the probe's answer. Never raises."""
+    try:
+        if answer is None:
+            drop_ct_targets(wdir, view, path)
+            return
+        if sig is None:
+            return
+        if answer == (True, True):
+            mark_ct_targets_failed(wdir, view, path, sig)
+        else:
+            capable = answer[0]
+            write_ct_cache(wdir, view, path, capable, targets=False, sig=sig)
+    except Exception:
+        logger.debug("wisdom-da: settle_ct_flag_exit failed", exc_info=True)
+
+
 def drop_ct_cache(wdir):
     try:
         os.remove(_ct_cache_path(wdir))
@@ -470,7 +526,9 @@ def find_ct(wdir, view, need_match):
     capable = ct_wisdom_live.has_match_capability(path)
     if capable is not None:
         write_ct_cache(wdir, view, path, capable,
-                       targets=ct_wisdom_live.has_target_flags(path), sig=sig)
+                       targets=(None if ct_wisdom_live.targets_failed(path)
+                                else ct_wisdom_live.has_target_flags(path)),
+                       sig=sig)
     if not need_match:
         return path, None
     if not capable:
@@ -991,6 +1049,7 @@ def release_claim(view, wdir, sid, use_id):
 
 
 def tool_response_transform(payload, view):
+    deadline = _clock() + TRANSFORM_CT_BUDGET
     sid = payload.get("session_id")
     if not _nonempty(sid):
         return _skip(view, sid, "no_payload")
@@ -1088,12 +1147,17 @@ def tool_response_transform(payload, view):
                     kind=kind, cwd=cwd)
                 if rclass is not None:
                     if rclass == "exit" and flag_call:
-                        # The stored target answer may be stale even when the
-                        # binary signature did not change (a wrapper upgrade in
-                        # place): drop it and let the next hook re-probe.
+                        # A failed flag call: settle it with a check probe
+                        # (when the budget still fits one) so a working-but-
+                        # failing flag is marked, not re-called every hook.
                         # Breaker charged once.
-                        drop_ct_targets(wdir, view, path)
-                        ct_wisdom_live.forget_targets(path)
+                        if deadline - _clock() >= ct_wisdom.PROBE_TIMEOUT:
+                            sig = _file_sig(path)
+                            answer = ct_wisdom_live.probe_match_help(path)
+                        else:
+                            answer = sig = None
+                        settle_ct_flag_exit(wdir, view, path, answer, sig)
+                        ct_wisdom_live.settle_flag_exit(path, answer)
                         breaker.record_failure()
                     else:
                         _after_ct_failure(wdir, rclass, breaker)
