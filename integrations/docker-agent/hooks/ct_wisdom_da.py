@@ -73,6 +73,9 @@ CLAIMS_MAX = 64
 BOOTSTRAP_BUDGET = 18.0  # seconds of ct time for one session-start fetch (brief + recall)
 PROMPT_BUDGET = 8.0  # seconds of ct time per user_prompt_submit (hook timeout 10 s)
 TRANSFORM_CT_BUDGET = 12.0  # seconds of ct time per tool_response_transform (hook timeout 15 s)
+# The budget bounds ONLY the check probe spawned in this transform (PR #118
+# rung-2 note); find_ct and the target probe keep their signatures — no
+# deadline today — and the worst case ends inside the 15 s hook timeout.
 _clock = time.monotonic
 # The size limiter (limit_large_tool_results) cuts results over 51 200 bytes
 # or 2 000 lines AFTER our transform. Stay well under it so it can never cut
