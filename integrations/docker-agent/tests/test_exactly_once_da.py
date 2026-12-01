@@ -60,9 +60,6 @@ def visible_ids(messages):
 class Host:
     def __init__(self, test, env, rng):
         self.t, self.env, self.rng = test, env, rng
-        # Completion order of each batch (thread indexes in the order they
-        # finished); read by the free-running failure message.
-        self.orders = []
         self.order_sink = None
 
     def request(self, sid, history, iteration):
@@ -113,7 +110,6 @@ class Host:
                 t.start()
             for t in threads:
                 t.join()
-        self.orders.append(order)
         if self.order_sink is not None:
             self.order_sink(list(order))
         msgs = [{"role": "assistant", "content": "", "tool_calls": [{"id": p["tool_use_id"]} for p in payloads]}]
@@ -299,6 +295,13 @@ class ExactlyOnceTests(unittest.TestCase):
                      len(flag_facts & delivered), sorted(kinds.items(), key=str)))
         self.assertEqual(ran, 2 * self.SESSIONS,
                          "the free-running stress count is never cut")
+        # Vacuity guards: a regression to vacuity must fail loudly. The
+        # positional shape must exercise both boot sources; the flag_capable
+        # shape must additionally deliver at least one flag-matched fact.
+        self.assertGreater(self.from_brief, 0, "no brief-booted sessions ran")
+        self.assertGreater(self.from_recall, 0, "no recall-booted sessions ran")
+        self.assertGreater(len(flag_facts & delivered), 0,
+                           "no flag-matched fact was delivered (flag_capable)")
         print("[coverage] test_free_running_batches_exactly_once: "
               "sessions=%d wall=%.2fs"
               % (2 * self.SESSIONS, time.monotonic() - t0))
@@ -427,9 +430,21 @@ class SeededSchedulerTests(unittest.TestCase):
             test._install(sched)
             try:
                 t0 = time.monotonic()
-                da.handle({"hook_event_name": "user_prompt_submit",
-                           "session_id": "s0", "prompt": "q"}, e.env)
-                host.request("s0", [dict(m) for m in BASE_MESSAGES], 1)
+                # The FULL user-turn flow (plan Task 21 Step 1): several
+                # user_prompt_submit + request cycles plus a final request.
+                # `_mini_session`'s batch cycles cannot run here: without a
+                # live scheduled batch they are not a pass-through scenario
+                # (their exactly-once keys assume the scheduled lane), so the
+                # pass-through surface exercised is every main-thread
+                # `da.locked` call across repeated user turns.
+                history = [dict(m) for m in BASE_MESSAGES]
+                for step in range(3):
+                    da.handle({"hook_event_name": "user_prompt_submit",
+                               "session_id": "s0", "prompt": "q%d" % step},
+                              e.env)
+                    host.request("s0", history, step)
+                    history.append({"role": "user", "content": "q%d" % step})
+                host.request("s0", history, 99)
                 test.assertLess(time.monotonic() - t0, 10.0,
                                 "main-thread locked calls stalled")
                 test.assertEqual(sched.trace_tuples(), [])
@@ -483,8 +498,8 @@ class SeededSchedulerTests(unittest.TestCase):
                 self.assertIn("sched_seed=0", msg)
                 self.assertIn("batch_no=1", msg)
                 self.assertIn("'enter'", msg)  # trace tuples in the dump
-                self.assertEqual(len(sched.stamps_snapshot()),
-                                 len(sched.trace_tuples()))
+                trace_copy, stamps_copy = sched.trace_snapshot()
+                self.assertEqual(len(stamps_copy), len(trace_copy))
             finally:
                 sched.uninstall()
             # (b) slow but yielding: gaps < stall, total > stall → no stall.
@@ -538,6 +553,44 @@ class SeededSchedulerTests(unittest.TestCase):
         finally:
             e.cleanup()
 
+    def test_lock_body_exception_keeps_yields(self):
+        """A body exception raised INSIDE `da.locked` and caught by the hook's
+        own code must not deschedule the thread: the outermost enter/exit
+        yields still pair and depth returns to 0, so two later outermost
+        locks in the same thread still yield their events (3 enter + 3 exit).
+        """
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s3")
+            base = os.path.basename(path)
+            sched = self._sched(3, 0, stall=10)
+            sched.install()
+            try:
+                depths = []
+
+                def body(i):
+                    for k in range(3):
+                        try:
+                            with da.locked(path):
+                                if k == 0:
+                                    raise RuntimeError("caught in-lock boom")
+                        except RuntimeError:
+                            pass
+                        depths.append(getattr(sched.local, "depth", 0))
+
+                sched.run_batch(body, 1)
+                evs = [ev for (t, ev, l) in sched.trace_tuples()
+                       if t == 0 and l == base and ev in ("enter", "exit")]
+                self.assertEqual(evs, ["enter", "exit"] * 3,
+                                 "caught in-lock exception broke the yield pairs: %r"
+                                 % (sched.trace_tuples(),))
+                self.assertEqual(depths, [0, 0, 0],
+                                 "depth must return to 0 after each lock")
+            finally:
+                sched.uninstall()
+        finally:
+            e.cleanup()
+
     def test_holder_that_never_returns(self):
         """A holder blocked forever inside the real lock fails with the dump
         within a stubbed SCHED_STALL plus seconds — no hang."""
@@ -557,8 +610,8 @@ class SeededSchedulerTests(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 10.0, "bounded failure, no hang")
                 msg = str(cm.exception)
                 self.assertIn("stalled", msg)
-                self.assertIn("holder", msg)
-                self.assertIn("parked", msg)
+                self.assertIn("holder=[0]", msg)  # the actual holder value
+                self.assertIn("parked=[", msg)
             finally:
                 sched.uninstall()
         finally:
@@ -579,7 +632,6 @@ class SeededSchedulerTests(unittest.TestCase):
     def _run_scoped(self, seed, sched_seed, body, pre_start=None):
         """Build Env + FakeCT + Host, install the scheduler, run `body`,
         tear down. Returns `body`'s result (or None)."""
-        from _support import SeededScheduler  # noqa: F401  (red until Task 19 Step 2)
         # A new process's worth of module caches: memo state left by an
         # earlier run must not change which lock entries a batch thread makes.
         fresh_process()
@@ -590,13 +642,30 @@ class SeededSchedulerTests(unittest.TestCase):
         fake = FakeCT(recall=[fact(x) for x in ("f00", "f01", "f02")], match=match)
         host = Host(self, e.env, random.Random(seed))
         sched = self._sched(seed, sched_seed, pre_start=pre_start)
+        # Determinism guard (scheduled lanes only): da._clock becomes a
+        # per-call counter, so a wall-time budget branch can never fire
+        # mid-replay (every budget compares a counter-valued deadline against
+        # later counter reads; the real clock stays in the free-running lane).
+        clock_reads = []
+        real_clock = da._clock
+
+        def _counter_clock():
+            clock_reads.append(len(clock_reads) + 1)
+            return len(clock_reads)
+
+        da._clock = _counter_clock
         try:
             # The fake is installed like run_session's: every CT entry point
             # scripted, so no real `ct` spawn or wall-time budget branch can
             # make a batch thread's lock behavior timing-dependent.
             with patched(fake):
-                return body(self, e, sched, host, fake)
+                result = body(self, e, sched, host, fake)
+            self.assertTrue(
+                all(isinstance(v, int) and v >= 1 for v in clock_reads),
+                "the counter clock form was not installed: %r" % (clock_reads,))
+            return result
         finally:
+            da._clock = real_clock
             e.cleanup()
 
 

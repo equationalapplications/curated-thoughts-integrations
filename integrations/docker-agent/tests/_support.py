@@ -334,6 +334,13 @@ class SeededScheduler:
         with self._cond:
             return list(self.stamps)
 
+    def trace_snapshot(self):
+        # Trace and stamps under ONE hold of self._cond: two separate
+        # acquisitions can straddle a `_record` append (a `_record` landing
+        # between them makes the counts disagree spuriously).
+        with self._cond:
+            return list(self.trace), list(self.stamps)
+
     # -- the da.locked wrapper ------------------------------------------
 
     def locked(self, path):
@@ -350,13 +357,15 @@ class SeededScheduler:
 
         @contextlib.contextmanager
         def wrap():
-            if depth == 0:
-                sched._yield_token(idx, "enter", base)  # before outermost entry
-            with real:
-                yield
-            sched.local.depth -= 1
-            if depth == 0:
-                sched._yield_token(idx, "exit", base)   # after outermost exit
+            try:
+                if depth == 0:
+                    sched._yield_token(idx, "enter", base)  # before outermost entry
+                with real:
+                    yield
+            finally:
+                sched.local.depth -= 1
+                if depth == 0:
+                    sched._yield_token(idx, "exit", base)   # after outermost exit
         return wrap()
 
     # -- batch driving ---------------------------------------------------
