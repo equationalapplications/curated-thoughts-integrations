@@ -463,7 +463,7 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
 
         self.home = os.path.expanduser("~")
         self.root = os.path.realpath(self._mkdtemp("ct-live-kind-"))
-        self.fancy = os.path.join(self._mkdtemp("ct-live kind-"), "répertoire")
+        self.fancy = os.path.realpath(os.path.join(self._mkdtemp("ct-live kind-"), "répertoire"))
         os.makedirs(self.fancy)
 
     def _mkdtemp(self, prefix, **kwargs):
@@ -471,6 +471,19 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
         d = tempfile.mkdtemp(prefix=prefix, **kwargs)
         self.addCleanup(shutil.rmtree, d, True)
         return d
+
+    def _vanishing_root(self, tag, with_ct=False):
+        """(root, fake_ct | None) inside a managed parent: cleanup removes
+        them even when the test removes `root` itself or fails first."""
+        parent = self._mkdtemp("ct-live-%s-parent-" % tag)
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-%s-" % tag, dir=parent))
+        fake_ct = None
+        if with_ct:
+            ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-%s-ct-" % tag, dir=parent))
+            fake_ct = os.path.join(ct_dir, "ctbin")
+            with open(fake_ct, "w") as handle:
+                handle.write("#!/bin/sh\n")
+        return root, fake_ct
 
     def _seen(self):
         seen = []
@@ -557,12 +570,7 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
         # F6: the removed root and the ctbin dir live inside a MANAGED
         # parent, so cleanup still removes them even if the mock never
         # fires.
-        parent = self._mkdtemp("ct-live-gone-parent-")
-        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-", dir=parent))
-        ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone-ct-", dir=parent))
-        fake_ct = os.path.join(ct_dir, "ctbin")
-        with open(fake_ct, "w") as handle:
-            handle.write("#!/bin/sh\n")
+        root, fake_ct = self._vanishing_root("gone", with_ct=True)
         seen = []
 
         def handler(cmd, *a, **k):
@@ -576,8 +584,7 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
         self.assertEqual(cls, "cwd_gone")
 
     def test_removed_root_with_missing_ct_is_spawn(self):
-        parent = self._mkdtemp("ct-live-gone2-parent-")
-        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-gone2-", dir=parent))
+        root, _ = self._vanishing_root("gone2")
 
         def handler(cmd, *a, **k):
             shutil.rmtree(root)
@@ -622,12 +629,7 @@ class TestMatchKindCwd(unittest.TestCase, RunPatch):
         # before the call: a root already gone at argv time downgrades to
         # the positional form (root_cwd_ok requires an existing dir) and
         # honestly reports False.
-        parent = self._mkdtemp("ct-live-sent-parent-")
-        root = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-sent-", dir=parent))
-        ct_dir = os.path.realpath(tempfile.mkdtemp(prefix="ct-live-sent-ct-", dir=parent))
-        fake_ct = os.path.join(ct_dir, "ctbin")
-        with open(fake_ct, "w") as handle:
-            handle.write("#!/bin/sh\n")
+        root, fake_ct = self._vanishing_root("sent", with_ct=True)
 
         def vanish(cmd, *a, **k):
             shutil.rmtree(root)
