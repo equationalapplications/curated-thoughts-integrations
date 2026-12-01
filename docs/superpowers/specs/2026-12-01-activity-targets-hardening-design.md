@@ -197,15 +197,19 @@ under the session lock, which argues for a flake. But a real window is not
 ruled out, and the test as written cannot settle it.
 
 Hermes runs threads in its exactly-once test too
-(`integrations/hermes/tests/test_exactly_once.py`, `threading.Thread` [V]).
+(`integrations/hermes/tests/test_exactly_once.py`, `threading.Thread` [V]),
+but its threaded fakes draw no shared `rng` (D6, "Hermes").
 
 **The opencode `test_archive` timeout.** `integrations/opencode/vitest.config.ts`
 sets no `testTimeout` (grep [V]), so each `it` has vitest's 5 s default.
 `beforeAll` has 120 s (`integrations/opencode/tests/test_archive.ts:134` [V]). Several `it` cases
 spawn child processes with their own 60 s limit (`:249`, `:266`, `:284` [V])
-but run under the 5 s test limit. One more (`:198-210` [V]) spawns `tar`
-through `run()`, which sets no child timeout at all (`:48-55` [V]). Under
-full-suite parallel load, a child
+but run under the 5 s test limit. Two more have no child limit at all:
+`:187-196` [V] runs a full `tsc --noEmit` type-check through `spawnSync`
+with no `timeout` (`:191` [V]), and `:198-210` [V] spawns `tar` through
+`run()`, which sets no child timeout either (`:48-55` [V]). The `tsc`
+check is the slowest child in the file, so it is the most likely cause of
+the flake. Under full-suite parallel load, a child
 that takes longer than 5 s fails the test. In isolation it passes.
 
 ## Alignment with INTENT.md
@@ -216,11 +220,19 @@ that takes longer than 5 s fails the test. In isolation it passes.
   Today a flag path that keeps failing opens the shared breaker every five
   minutes and silences user-turn delivery too. After item 1, it costs one
   failed call per hour, and the breaker never opens from this cause alone.
-  This bound has two conditions. First, the `ct.json` marker write must
+  This bound has three conditions. First, the `ct.json` marker write must
   land. Each lost write (a concurrent hook's write in between, or a failed
   file write) costs one more probe, flag call and charge, and the breaker
   opens from this cause only if two marks in a row are lost (D1, "When the
-  marker write is lost"). Second, the positional form must succeed. If positional calls fail too,
+  marker write is lost"). Second, it counts calls made after the mark.
+  Calls already in flight when the first flag call fails (concurrent hooks
+  or subagents on the same `wdir`, or Hermes prefetch threads) have each
+  read "flags" already, so each may fail once and be charged once. Three
+  in flight at once can open the breaker one time. The parent spec admits
+  the same limit for the downgrade rule
+  (`2026-11-28-activity-targets-design.md:249` [V]). After those calls end,
+  the bound holds (D1, "When the marker write is lost"). Third, the
+  positional form must succeed. If positional calls fail too,
   CT itself is failing, and the breaker behaves as it does today for that
   failure: it opens after three charges in a row (D1, "Call sites"). A
   changed binary (`sig`) re-probes at once: "until something changes".
@@ -262,7 +274,7 @@ that takes longer than 5 s fails the test. In isolation it passes.
 | 4 | `--path=` value | **Stop trimming path queries** (reviewer option b). For read/write/edit, `activityQuery` / `query_for` send the target the builder computed, unchanged; a whitespace-only target still yields `''`, so nothing is sent. Pin it: for **every** path vector, the sent value equals the raw target, no exceptions. One new vector covers the edge. | (a) Reject a relative target with edge whitespace in the builder, so nothing is sent: rule-9-safe, but it drops an action the agent really took, and it changes the target contract (`a.query`, `a.line`, the dedup key) in the builder, which the vectors and three hosts share. (b) is narrower: one function per language, the target unchanged. Keep the trim and pin it as a known limit (the earlier draft): it sends a path the agent never touched (rule 9). A runtime assertion: a hook must never throw (CONTRIBUTING rule 5). |
 | 5 | Harness nits | Minimal, local fixes, specified line by line below. | Rewriting `scoping.sh`. |
 | 6 | #106 flake | **Make each seed replay exactly**: draw fact answers without the shared `rng`, and run each batch's threads under a seeded cooperative scheduler. Keep one free-running stress test. Use the scheduler to search for a real window. | Shrink the concurrency window (fewer threads): hides the race, still not reproducible. Retry-on-fail: masks a possible rule 1 bug. Run batches sequentially: loses the concurrency the test exists to check. |
-| 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
+| 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. A child with no limit (`tsc`, `tar`) gets one: 60 s on the child and on its `it`. | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
 
 ## Design
 
@@ -380,30 +392,52 @@ list).
 same edit is made in each):
 
 - `drop_ct_targets` (`ct_wisdom_cc.py:787-813`, `ct_wisdom_da.py:422` [V]) is
-  replaced by `mark_ct_targets_failed(wdir, view, path)`. It never returns
-  early for want of a record. **Decision: when no record matches, it writes
-  a fresh one.** It goes through `write_ct_cache`, with a new keyword
+  replaced by `mark_ct_targets_failed(wdir, view, path, sig)`. It never
+  returns early for want of a record. **Decision: when no record matches, it
+  writes a fresh one.** It goes through `write_ct_cache`, with a new keyword
   `targets_failed_at`:
-  `write_ct_cache(wdir, view, path, capable=True, targets_failed_at=time.time())`.
+  `write_ct_cache(wdir, view, path, capable=True, sig=sig, targets_failed_at=time.time())`.
+  - **`sig` is captured before the match call.** The hook takes
+    `sig = _file_sig(path)` just before `match_wisdom`
+    (`ct_wisdom_cc.py:1102`, `ct_wisdom_da.py:1086` [V]) and passes it to
+    `mark_ct_targets_failed`. `write_ct_cache` already writes nothing when
+    the `sig` it is given differs from the current one
+    (`ct_wisdom_cc.py:759-766`, the check at `:763-765` [V]). So a mark is
+    only ever stored under the binary that made the failed flag call. If
+    the captured `sig` is `None` (the binary already gone),
+    `mark_ct_targets_failed` writes nothing and returns. It never passes
+    `sig=None` on, because `write_ct_cache` reads `sig=None` as "no check"
+    (`:764` [V]) and would write under whatever binary is there by then.
   - **A matching record** (same `path`, `sig` and `view`, unexpired) is
     merged, as for any write: `at` and `brief` are kept, and `capable`
     stays `true`. The `targets` field is **not** carried over, and
     `targets_failed_at` is set.
   - **No matching record** (no file; a record for another `path`, `sig` or
     `view`; or one past `CT_CACHE_MAX_AGE`) is replaced by a fresh one:
-    `path`, the current `sig`, `at` = now, `view`, `capable: true`,
-    `targets_failed_at`. `capable: true` is safe: a flag-form call is only
-    made after the hook found `ct` capable in this process. No `brief`
+    `path`, the `sig` captured before the call, `at` = now, `view`,
+    `capable: true`, `targets_failed_at`. `capable: true` is safe: a
+    flag-form call is only made after the hook found `ct` capable in this
+    process, and the `sig` guard means the record names that same binary.
+    No `brief`
     field, so the next SessionStart probes the brief, as it does for any
     new record. Replacing a record for another view is what any
     `write_ct_cache` call already does (one record per workspace,
     `ct_wisdom_cc.py:755-784` [V]).
   - **The binary is gone** (`_file_sig` is `None`): nothing is written, as
     for any `write_ct_cache` call. Discovery runs again anyway.
-  - The `sig` is the current one. A binary replaced in the moment between
-    the failed call and the mark is marked under its new `sig`. The cost
-    is at most one hour of positional matching, the same as a transient
-    failure.
+  - **The binary was replaced between the capture and the mark** (`sig`
+    differs): nothing is written. *Rejected:* writing under the current
+    `sig` (an earlier draft). For a fresh record, that stores an unchecked
+    `capable: true` for a binary that was never probed. `find_ct` trusts a
+    record's `capable` answer (`ct_wisdom_cc.py:853-854` [V]) until
+    `CT_CACHE_MAX_AGE` (24 h), not for `TARGETS_FAIL_TTL`. If the new build
+    has no `wisdom match`, every positional call would exit and be charged,
+    so the breaker would open and close for up to a day. With the guard,
+    the old record no longer matches the new `sig`, so `read_ct_cache`
+    returns `None`, and the next hook's `find_ct` probes the new binary and
+    records `capability_missing` with no charge, as a fresh discovery does
+    today. The in-process `mark_targets_failed` is still called: it only
+    covers the rest of this one hook.
   - It does not write `targets: false` (see the older-CTI bullet below).
     Never raises.
 
@@ -434,6 +468,20 @@ same edit is made in each):
   `drop_ct_targets`. Testing item 3's loop test runs the hooks one after
   another, so it cannot show a lost write; Testing item 2 covers it
   directly.
+- **Calls already in flight.** The bound above counts calls that start
+  after a mark lands. A call that read "flags" before the first failure
+  (from `ct.json` or the memo) still makes its flag call. On Claude Code
+  and Docker Agent that is a concurrent hook or subagent on the same
+  `wdir`; on Hermes, another prefetch thread (`_run_prefetch` runs on its
+  own thread, `ct_wisdom_activity_delivery.py:171-172`, `:298-299` [V]).
+  Each such call may fail once, be charged once, and mark again. So `k`
+  calls in flight at the first failure cost up to `k` charges, and three
+  can open the breaker once. That is the same limit the parent spec states
+  for the downgrade rule ("calls already in flight may each fail once",
+  `2026-11-28-activity-targets-design.md:249` [V]). It is bounded by the
+  calls in flight at that moment and does not repeat: every call that
+  starts after a mark has landed reads `False` and goes positional.
+  `mark_ct_targets_failed`'s docstring names this case too.
 - `read_ct_cache` (`ct_wisdom_cc.py:737-752`, `ct_wisdom_da.py:374` [V];
   `write_ct_cache` is at `ct_wisdom_cc.py:755`, `ct_wisdom_da.py:389` [V])
   reads the marker. When `targets_failed_at` is a number, it decides
@@ -498,8 +546,8 @@ host has one authoritative store; the other is never consulted or is inert.
 
 | Host | Today | After |
 |---|---|---|
-| Claude Code `ct_wisdom_cc.py:1106-1112` | `drop_ct_targets` + `forget_targets` + one charge | `mark_ct_targets_failed` + `mark_targets_failed` + one charge |
-| Docker Agent `ct_wisdom_da.py:1090-1097` | same | same as Claude Code |
+| Claude Code `ct_wisdom_cc.py:1106-1112` | `drop_ct_targets` + `forget_targets` + one charge | `mark_ct_targets_failed(…, sig)` + `mark_targets_failed` + one charge; `sig` taken before `match_wisdom` (`:1102`) |
+| Docker Agent `ct_wisdom_da.py:1090-1097` | same | same as Claude Code; `sig` taken before `match_wisdom` (`:1086`) |
 | Hermes `ct_wisdom_activity_delivery.py:338-339` | `forget_targets` (charge via `outcome = "failure"`) | `mark_targets_failed` (charge unchanged) |
 
 Every other failure class keeps its path. The failing flag call is still
@@ -509,8 +557,13 @@ charged once.
 opens from this cause alone" holds only when the marker write lands (see
 "When the marker write is lost" above) and the positional calls that
 follow succeed. Each one calls `record_success`, which resets the
-consecutive count (`ct_wisdom_live.py:267-269` [V]), so three charges in a
-row cannot come from the flag failure. If the positional calls also exit
+consecutive count, so three charges in a row cannot come from the flag
+failure. Claude Code and Docker Agent use `PersistedBreaker`, the same
+rules over a JSON file on `clock=time.time`
+(`ct_hook_store.py:207-258`, `record_success` at `:255-258` [V], identical
+in both hosts' copies; built at `ct_wisdom_cc.py:502`, `:1026` and
+`ct_wisdom_da.py:334-335` [V]). Hermes uses the in-process `Breaker`
+(`ct_wisdom_live.py:267-269` [V]). If the positional calls also exit
 non-zero, CT itself is failing. Each such call is charged as today
 (`_after_ct_failure`, `ct_wisdom_cc.py:974-976` [V]; Hermes `outcome =
 "failure"`, `ct_wisdom_activity_delivery.py:333-334` [V]). One flag charge
@@ -543,6 +596,12 @@ too:
 - `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
 - `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`
   (`drop_ct_targets` tests).
+
+Other existing tests assert today's **behaviour** after a flag-call exit
+(a re-probe inside the TTL, `targets` read back as `None`, the memo
+popped) without naming either function. A grep for the old names cannot
+find them. D1 changes that behaviour on purpose, so they are rewritten
+with new expected values. Testing item 4 lists each one.
 
 The parity test (`tests/tools/test_shared_script_parity.py`) needs no
 edit: the three `ct_wisdom_live.py` copies stay byte-identical.
@@ -693,13 +752,17 @@ behavior a user sets or sees.
 
    ```bash
    shopt -s nullglob
-   streams=("$OUT"/s[0-9]*.out "$OUT"/s[0-9]*.err)
+   outs=("$OUT"/s[0-9]*.out)
+   errs=("$OUT"/s[0-9]*.err)
    shopt -u nullglob
+   streams=()
+   [ "${#outs[@]}" -gt 0 ] && streams+=("${outs[@]}")
+   [ "${#errs[@]}" -gt 0 ] && streams+=("${errs[@]}")
    if [ "${#streams[@]}" -eq 0 ]; then
      echo "FAIL  7 no captured hook stdout/stderr in $OUT; cannot prove the privacy rule"
      fails=$((fails + 1))
    else
-     echo "      7 leak grep over ${#streams[@]} hook stream files and $DATA"
+     echo "      7 leak grep over ${#outs[@]} .out files, ${#errs[@]} .err files and $DATA"
      grep -R -F "$CHECKOUT" "$DATA" "${streams[@]}" \
        2>"$OUT/leak-grep.err" >"$OUT/leak-hits.txt"
      rc=$?
@@ -712,11 +775,12 @@ behavior a user sets or sees.
    fi
    ```
 
-   `"${streams[@]}"` is expanded only when the array is non-empty, so
-   `set -u` cannot trip on it on older bash. `$DATA` is a directory the
+   Each array is expanded only when it is non-empty, so `set -u` cannot
+   trip on an empty one on older bash. `$DATA` is a directory the
    script creates (`:76`, `:78` [V]), so a missing `$DATA` is still a grep error (rc 2) whose
-   reason is now printed. The count line lets the plan's real run show that
-   both globs matched. `leak-grep.err` is not in the grep's
+   reason is now printed. The count line prints the `.out` and `.err`
+   counts separately, so the plan's real run shows that each glob matched;
+   one total could not tell a run with no `.err` files from a normal one. `leak-grep.err` is not in the grep's
    own input list, so it cannot match itself.
 
 2. **`delivered_marker`** (`:101-103`): capture, then test. No pipe.
@@ -840,6 +904,24 @@ counts go in the PR body.
   when it builds the batch, before any starts. The scheduler knows `n`.
   Thread names and `threading.get_ident()` are never used to identify a
   thread, because they differ between runs.
+- **How a batch thread is recognised.** The scheduler keeps a
+  `threading.local()`. The thread's target function (the `run(i)` that
+  `Host.batch` starts, `test_exactly_once_da.py:93-96` [V]) sets
+  `local.batch_index = i` as its first statement, before the start yield,
+  and clears it in the same `finally` that yields at thread end. A thread
+  is a batch thread only while `local.batch_index` is set.
+- **Every other caller passes straight through.** The main thread also
+  calls `da.locked`: user-turn handling (`Host.request` calls `da.handle`
+  for `before_llm_call` on the main thread, `test_exactly_once_da.py:62-65`
+  [V]) locks `session_path` too (`ct_wisdom_da.py:758`, `:774`, `:799`
+  [V]). When `local.batch_index` is not set, the wrapper calls the real
+  `locked` and returns its context unchanged: no run token, no yield, no
+  trace event, no stamp. Without this, the main thread would wait for a
+  pick that never comes (no batch is live, or the main thread is not a
+  candidate), and the run would end in a `SCHED_STALL` (120 s) watchdog
+  stall. The main thread never runs while a batch is live (it is in its
+  bounded join loop), so a pass-through call never races a batch thread
+  for the real lock.
 - **The pick rule (exact replay).** Exactly one batch thread runs at a
   time. A thread is **parked** when it waits at a yield, and **ended**
   when it has passed its end yield. A pick happens only when **every**
@@ -955,10 +1037,33 @@ Outcomes:
   decides whether the product fix joins this lane or gets its own issue.
   It touches delivery code under rule 1.
 
-**Hermes.** `integrations/hermes/tests/test_exactly_once.py` also starts
-threads. Step 0 checks whether it draws a shared `rng` off the main thread.
-If it does, D6.1 applies there too. D6.2 is Docker Agent only in this lane,
-because the flake was seen there.
+**Hermes (decided, no D6.1 change).** The review that prompted this
+section read `test_exactly_once.py:97-101` as the same shared-`rng`
+problem. Checked on disk, it is not:
+
+- That fake (`:91-104` [V]) draws the shared `rng` (`rng.random()`,
+  `rng.sample`, `rng.choice`), but it belongs to
+  `TestExactlyOnce.test_no_fact_twice_in_current_context` (`:79-146` [V]).
+  That test starts no threads and makes no activity call. Its only match
+  caller is `on_pre_llm_call`, which calls `match_wisdom` inline on the
+  calling (main) thread (`ct_wisdom_live.py:420`, the call at `:461` [V]).
+  `_run_prefetch` is never reached there. So every draw is on the main
+  thread, in seed order.
+- The threaded class, `TestExactlyOnceWithActivity` (`:188` [V]), is where
+  `_run_prefetch` runs on worker threads (`_spawn`,
+  `ct_wisdom_activity_delivery.py:171-172`, called at `:534` [V]). Both of
+  its fakes already use their own per-call generator,
+  `random.Random(zlib.crc32("%s|%d" % (text, len(exclude))))` (`:238`,
+  `:261` [V]), not the shared `rng`. The tool-call inputs are drawn on the
+  main thread before the threads start (`rng_local`, `:358-361`; threads
+  at `:363-369` [V]).
+
+So the Hermes test already has D6.1's property: the shared `rng` is drawn
+only on the main thread. D6.1 makes **no** change to Hermes. One limit
+remains: the per-call key includes `len(exclude)`, which is ledger state,
+and the ledger depends on which thread wins each lock. That is P6 cause 2
+(lock order), not cause 1. D6.2 handles cause 2 for Docker Agent only in
+this lane, because the flake was seen there.
 
 **D6.5 `test_archive` timeouts.** In `integrations/opencode/tests/test_archive.ts`,
 each `it` that spawns a child process gets an explicit test timeout as its
@@ -966,7 +1071,21 @@ third argument, equal to the child's own limit (`60_000` for the cases at
 `:238`, `:257` and `:279` [V]). The child's own timeout then fires first
 and reports the real cause.
 
-A fourth site: `it('pnpm pack carries the same payload …')` (`:198-210`
+**A child with no limit: the `tsc` type-check.**
+`it('package.json#files does not disagree with the manifest archive')`
+(`:187-196` [V]) runs `spawnSync(PNPM, ['exec', 'tsc', '--noEmit'], …)`
+with no `timeout` (`:191` [V]), under the 5 s default. The rule above does
+not cover it, because the child has no limit of its own to match. The
+decision: the `spawnSync` options gain `timeout: 60_000`, and the `it`
+gets `60_000` as its third argument, the same value as the other sites.
+60 s is far above a normal type-check of this package and still well
+under the `beforeAll` budget, so a real hang fails within a minute.
+`spawnSync` reports a timeout as `status: null` with `error` set, so the
+existing `expect(tsc.status, tsc.stderr).toBe(0)` (`:192` [V]) still
+fails, and its message gains `tsc.error` so the log says "timed out"
+rather than an empty stderr.
+
+A fifth site: `it('pnpm pack carries the same payload …')` (`:198-210`
 [V]) runs `tar -tzf` through the file's `run()` helper (`:200` [V]).
 `run()` calls `execFileSync` with no `timeout` (`:48-55` [V]), so this
 child has no limit of its own, and the `it` has the 5 s default. The fix:
@@ -975,7 +1094,7 @@ child has no limit of its own, and the `it` has the 5 s default. The fix:
   `execFileSync` only when given. Its `beforeAll` callers stay as they are
   (no timeout, under the `beforeAll` 120 s budget).
 - The call at `:200` passes `timeout: 60_000`, and the `it` gets `60_000`
-  as its third argument, like the other three.
+  as its third argument, like the other four.
 
 Step 0 still lists every `it` and every `run()` / `execFileSync` /
 `spawnSync` call in the file, and the PR body maps each spawning `it` to
@@ -1046,6 +1165,22 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      `read_ct_cache` then returns `capable: True`, `targets: False`,
      `brief: None`. With the binary removed, nothing is written and it
      does not raise;
+   - **the `sig` guard** (D1, "`sig` is captured before the match call"):
+     `sig` captured, then
+     the fake binary rewritten with a new size before
+     `mark_ct_targets_failed(…, sig)`. Nothing is written, both with no
+     `ct.json` and with a matching record under the old `sig`; the file is
+     byte-for-byte unchanged. Then `read_ct_cache` returns `None` (the old
+     record no longer matches), so the next `find_ct` probes. With the
+     same `sig`, the mark is written as in the cases above. With
+     `sig=None`, nothing is written, even when a binary is present at the
+     path;
+   - **the hook passes the pre-call `sig`** (one test per host, through
+     the hook): the binary is replaced inside the patched `match_wisdom`,
+     which then returns a flag-form `exit`. After the hook, `ct.json`
+     holds no `targets_failed_at` and no record with the new `sig`; the
+     breaker has one charge; the next hook (a fresh memo) re-discovers and
+     probes;
    - **a lost mark** (`_atomic_write` patched to raise `OSError`):
      `mark_ct_targets_failed` does not raise, and the next
      `activity_targets` call (a fresh memo) probes exactly once;
@@ -1089,23 +1224,111 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      hook makes a positional call, not a probe and not a flag call;
    - over the whole run inside the TTL: exactly one flag call, zero
      re-probes.
-4. **Downgrade still works, and every old reference moved (D1, D2)** — the
-   existing in-place downgrade tests stay green. They assert the new
-   reaction names. These references to `forget_targets` /
-   `drop_ct_targets` move to the new names:
+4. **Downgrade still works, and every old reference moved (D1, D2).**
+   The existing in-place downgrade tests do **not** stay green as they
+   are. D1 changes what follows a flag-call exit on purpose: inside the
+   TTL there is no re-probe, the memo holds `_targets[ct] is False`
+   instead of popping the path, and `read_ct_cache` returns
+   `targets: False` instead of `None`. Each test below is rewritten to the
+   new expected values. None is weakened or deleted: each keeps its
+   breaker-charge assertion and its "the call after the failure still
+   delivers" assertion.
+
+   **"After the TTL" in these tests.** The hosts call `has_target_flags`
+   and `read_ct_cache` with their default clocks, and a `clock=` default
+   is bound when the function is defined, so patching `time.monotonic`
+   does not move it. These tests age the marks instead: subtract
+   `TARGETS_FAIL_TTL` from `_targets_failed[ct]` under
+   `_capability_lock`, and from `targets_failed_at` in `ct.json`. On
+   Claude Code and Docker Agent each hook is its own process (D1, "Which
+   store answers"), so the after-TTL step also starts a fresh memo
+   (`reset_capability_cache`, or the fake's `flags = None`).
+
+   - `integrations/claude-code/tests/test_activity_delivery_cc.py`,
+     `TargetFlagTests` (`:603` [V]):
+     - `test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes`
+       (`:677-706` [V]), renamed `…_marks_targets_failed_and_goes_positional`.
+       After the exit: one charge (`:688`, kept); `cache()["targets"] is
+       False` (was `assertIsNone`, `:690`); `capable` still `True`
+       (`:691`, kept); `_targets[self.ct] is False` (was `assertNotIn`,
+       `:692-693`). The next batch: **no** re-probe (the probe count stays
+       `probes_before`, was `+ 1` at `:701-702`), the match is positional
+       (`calls[-1][4]` and `[5]` are `None`, was `"path"` and the root at
+       `:705-706`), and `ct-fact:b1` is still delivered (`:695-696`,
+       kept). Then, after the TTL: exactly one re-probe, the
+       `["probe", "match"]` tail (`:703`), `cache()["targets"] is True`
+       (`:704`) and `kind` `"path"` again.
+     - `test_reaction_consumes_a_reported_true_form` (`:752-765` [V]):
+       `cache()["targets"] is False` (was `assertIsNone`, `:763`) and
+       `_targets.get(self.ct) is False` (was `assertNotIn`, `:765`). The
+       charge assertion (`:762`) is kept.
+     - The class docstring (`:604-608`) and `seed()`'s docstring (`:619`)
+       stop saying "drops ct.json targets", "forgets" and
+       `forget_targets`; they name the mark.
+   - `integrations/docker-agent/tests/test_fail_closed.py`:
+     - `test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes`
+       (`:432-456` [V]), renamed as above. After the exit:
+       `cache()["targets"] is False` (was `assertIsNone`, `:445`);
+       `fake.failed == [FakeCT.PATH]` (was `fake.forgotten`, `:447`);
+       `fake.flags is False` (was `assertIsNone`, `:448`). The recovery
+       call (`:450-454`) is positional, as today, but now because the mark
+       says so: **no** new probe (was `assertGreater` on the probe count,
+       `:455-456`; now equal). Then, after the TTL with a fresh fake memo:
+       exactly one probe.
+     - `test_reaction_consumes_a_reported_true_form` (`:485-500` [V]):
+       `cache()["targets"] is False` (was `assertIsNone`, `:499`);
+       `fake.failed == [FakeCT.PATH]` (was `fake.forgotten`, `:500`).
+     - `test_reaction_consumes_a_reported_false_form` (`:458-483` [V]):
+       `fake.failed == []` (was `fake.forgotten`, `:482`); the rest kept.
+   - `integrations/hermes/tests/test_ct_wisdom_activity.py`:
+     - `test_exit_on_a_flag_call_forgets_and_reprobes` (`:2433-2472` [V]),
+       renamed `…_marks_and_stays_positional`. After the exit:
+       `_targets[FAKE_CT] is False` (was `assertNotIn`, `:2458-2459`);
+       `len(probes) == 1` (`:2460`, kept). The second prefetch: **no**
+       re-probe, `len(probes)` stays 1 (was 2, `:2463-2465`), and
+       `calls[1]["kind"]` and `["cwd"]` are `None` (was `"path"` and the
+       root, `:2466-2468`). Then, after the TTL: the third prefetch's
+       `has_target_flags` forgets and returns `None`, so it is positional;
+       the fourth re-probes exactly once (`len(probes) == 2`) and is
+       flag-form again (`kind` `"path"`).
+     - `test_exit_after_positional_fallback_keeps_the_memos`
+       (`:2474-2495` [V]): its last step, "a true flag call's exit still
+       forgets", asserts `_targets.get(FAKE_CT) is False` (was
+       `assertNotIn`, `:2493-2495`).
+     - `test_reaction_consumes_a_reported_true_form` (`:2511-2519` [V]):
+       `_targets.get(FAKE_CT) is False` (was `assertNotIn`, `:2519`).
+   - The downgrade itself (D1, "Downgrade case"): one new test per host,
+     `test_downgrade_after_the_ttl_stores_no_flags`. It runs the first
+     test's steps up to the TTL, but the after-TTL re-probe answers
+     "no flags". Expected: one flag call and one charge in all; the
+     after-TTL call is positional; on Claude Code and Docker Agent the
+     record then has `targets: false` and no `targets_failed_at`; on
+     Hermes `_targets[ct] is False` and `ct not in _targets_failed`.
+
+   These references to `forget_targets` / `drop_ct_targets` also move to
+   the new names:
    - `integrations/hermes/tests/test_ct_wisdom_live.py:246-252`
      (`test_forget_targets_pops_both` becomes a `_forget_probe_locked` /
      expiry test under item 1);
    - `integrations/docker-agent/tests/_support.py:74`, `:105-108`,
      `:144-159`: the fake, the install **and the restore from `saved`**
      all switch to `mark_targets_failed`, so a later test never sees a
-     leftover fake;
+     leftover fake. The fake's list `forgotten` becomes `failed`, and the
+     fake `mark_targets_failed(path)` sets `self.flags = False` (today's
+     fake sets `None`, `:107-108` [V]), the way the real mark does;
    - `integrations/docker-agent/tests/test_fail_closed.py:447`, `:482`,
      `:500` (`fake.forgotten` assertions);
    - `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
    - `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`.
    After the change, a grep for `forget_targets` and `drop_ct_targets`
-   over `integrations/` and `tests/` finds only CHANGELOG lines.
+   over `integrations/` and `tests/` finds only CHANGELOG lines. That grep
+   cannot find the behaviour tests listed first, so the plan also runs
+   all three hosts' suites **before** the D1 code change with the rewritten
+   tests in place and records which fail. Every test in the list above
+   must fail there (it pins the new behaviour), and no other test may
+   fail. A test outside the list that turns red after D1 is a missed
+   reference: it is added to this list with its new expected value, never
+   loosened.
 5. **Parity (D2, D4)** — `tests/tools/test_shared_script_parity.py` passes
    unchanged.
 6. **`--path=` value (D4)** — the equality assertion on every path vector,
@@ -1122,7 +1345,8 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    - the leak grep pointed at a missing directory prints grep's error;
    - with no `s*.out` / `s*.err` file in `$OUT`, scenario 7 prints the
      "no captured hook stdout/stderr" FAIL, not a grep error;
-   - the real run's log shows how many stream files the globs matched;
+   - the real run's log shows the `.out` count and the `.err` count, each
+     above zero;
    - `delivered_marker` on a large `additionalContext` (over 64 KiB, the
      marker on the first line) passes 50 times in a row under `pipefail`;
    - an injected unbound variable after `$WORK` exists prints the kept path
@@ -1133,6 +1357,11 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    `TestMatchKindCwd` passes, and no `ct-live-*` folder is left in the temp
    directory after the class runs.
 8. **Exactly-once (D6)** — `test_exactly_once_da.py`:
+   - **main-thread pass-through** (D6.2): a `da.locked` call from a thread
+     with no `batch_index` set (the main thread, with and without a batch
+     object built) enters the real lock without waiting on the scheduler,
+     adds no trace event, and takes no run token; a full session's user-turn requests run with no watchdog
+     stall;
    - **determinism self-test:** running the same `(seed, sched_seed)`
      twice gives equal traces, compared on the `(thread, event, lock)`
      tuples only (never the stamps), and the same `kinds` counter;
@@ -1162,6 +1391,9 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    CI must pass on all three runners, including `windows-latest`.
 9. **`test_archive` (D6.5)** — the opencode suite passes under full-suite
    parallel load three times in a row on the developer machine, and in CI.
+   All five spawning `it` cases (`:187`, `:198`, `:238`, `:257`, `:279`)
+   carry a `60_000` third argument, and the `tsc` and `tar` children each
+   carry `timeout: 60_000`; the PR body's map shows each one.
 10. **Full suites.** Python: the repo's pytest run over `tests/` and the
     touched integration suites. TS: vitest for `ct-wisdom-core` and
     opencode. Read real output, and quote the counts in the PR.
@@ -1201,8 +1433,11 @@ contract (Approach row 4).
   existing vectors (item 4 changes only the sent value for path targets
   with edge whitespace, and adds one vector).
 - The trim on run and search queries (D4 keeps it).
-- The Hermes exactly-once test's scheduling (D6.2 is Docker Agent only),
-  unless Step 0 finds the same shared-`rng` pattern (D6.1 then applies).
+- The Hermes exactly-once test's scheduling (D6.2 is Docker Agent only).
+  Its fakes already draw no shared `rng` off the main thread, so D6.1
+  needs no Hermes change (D6, "Hermes"). Its remaining lock-order
+  dependence (P6 cause 2) is left for a follow-up if a Hermes flake is
+  ever seen.
 - A product fix for an exactly-once window, if the D6.4 search finds one
   (owner decides the lane).
 - `TestVerbose`'s own `tempfile.mkdtemp()` (`test_ct_wisdom_live.py:798` [V]):
