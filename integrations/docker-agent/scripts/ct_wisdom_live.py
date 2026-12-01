@@ -45,6 +45,7 @@ LIVE_QUERY_CHARS = 2000
 EXCLUDE_MAX = 256
 BREAKER_FAILS = 3
 BREAKER_PAUSE = 300  # seconds
+TARGETS_FAIL_TTL = 3600  # seconds a failed flag form stays off (spec 2026-12-01 D1)
 FIRST_TURN_MAX_SESSIONS = 256  # matches LEDGER_CACHE_MAX; eviction beyond this
 # is fail-closed (a later turn degrades to restored_unknown_bootstrap), never
 # fail-open — safe on high-session gateway processes, just silently degraded.
@@ -58,15 +59,17 @@ _ELLIPSIS = "…"
 
 _capability = {}
 _targets = {}
+_targets_failed = {}  # ct_path -> monotonic time of the last flag-form exit
 _capability_lock = threading.Lock()
 
 
 def reset_capability_cache():
-    """Clear the per-path capability and target-flag memos (tests; spawn-
-    failure recovery)."""
+    """Clear the per-path capability, target-flag and failed-mark memos
+    (tests; spawn-failure recovery)."""
     with _capability_lock:
         _capability.clear()
         _targets.clear()
+        _targets_failed.clear()
 
 
 def _help_has_target_flags(text):
@@ -80,32 +83,19 @@ def _help_has_target_flags(text):
         for flag in ("path", "command", "pattern"))
 
 
-def has_target_flags(ct_path):
-    """The memoized target-flag answer for `ct_path` from its `--help` probe:
-    True/False, or None when it has not been probed. Memo read only, never
-    spawns."""
-    with _capability_lock:
-        if ct_path in _targets:
-            return _targets[ct_path]
-    return None
+def _forget_probe_locked(ct_path):
+    """Drop everything the `--help` probe said about `ct_path`: the
+    capability answer as well as the target-flag answer, so the next
+    has_match_capability() call re-probes. Caller holds _capability_lock."""
+    _capability.pop(ct_path, None)
+    _targets.pop(ct_path, None)
+    _targets_failed.pop(ct_path, None)
 
 
-def forget_targets(ct_path):
-    """Drop `ct_path` from the capability and target-flag memos (a flag call
-    that exited non-zero: re-probe before the next flag form)."""
-    with _capability_lock:
-        _capability.pop(ct_path, None)
-        _targets.pop(ct_path, None)
-
-
-def has_match_capability(ct_path):
-    """True/False (memoized per path) whether `ct wisdom match` exists;
-    None on probe timeout or spawn failure (NOT memoized — retry next turn).
-    The same probe fills the parallel `_targets` memo: whether the help text
-    advertises the three target flags (`_help_has_target_flags`)."""
-    with _capability_lock:
-        if ct_path in _capability:
-            return _capability[ct_path]
+def probe_match_help(ct_path):
+    """Spawn `ct wisdom match --help` once: (capable, flags), or None on a
+    timeout or spawn failure. Reads and writes no memo. Public because the
+    hosts call it once after a failed flag call (spec 2026-12-01 D1)."""
     try:
         proc = subprocess.run(
             [ct_path, "wisdom", "match", "--help"],
@@ -117,12 +107,90 @@ def has_match_capability(ct_path):
     except (subprocess.TimeoutExpired, OSError):
         return None
     flags = _help_has_target_flags(proc.stdout.decode("utf-8", errors="replace"))
+    # Gate on returncode too: a non-zero --help that still prints the
+    # flags must not set _targets=True while _capability is False.
+    return proc.returncode == 0, flags and proc.returncode == 0
+
+
+def _mark_expired_locked(ct_path, clock):
+    failed = _targets_failed.get(ct_path)
+    return failed is not None and clock() - failed >= TARGETS_FAIL_TTL
+
+
+def mark_targets_failed(ct_path, clock=time.monotonic):
+    """A flag-form call to `ct_path` exited non-zero and its check probe
+    has not answered yet: positional until settle_flag_exit() stores the
+    answer (Hermes; spec 2026-12-01 D1, "Call sites"). Holds
+    `_capability[ct_path]`, so a probe that started before the mark cannot
+    overwrite it."""
+    with _capability_lock:
+        _capability.setdefault(ct_path, True)
+        _targets[ct_path] = False
+        _targets_failed[ct_path] = clock()
+
+
+def settle_flag_exit(ct_path, answer, clock=time.monotonic):
+    """Store what the check probe said after a failed flag-form call
+    (`answer` from probe_match_help; spec 2026-12-01 D1, "The check
+    probe"): not capable -> _capability False, no mark; capable without
+    the flags -> _targets False, no mark; capable with the flags -> a
+    failed mark for TARGETS_FAIL_TTL; None -> forget the whole probe
+    answer, so the next call re-probes (today's rule). Never spawns."""
+    with _capability_lock:
+        _forget_probe_locked(ct_path)
+        if answer is None:
+            return
+        capable, flags = answer
+        _capability[ct_path] = capable
+        _targets[ct_path] = False
+        if flags:  # probe_match_help reports flags only beside capable
+            _targets_failed[ct_path] = clock()
+
+
+def has_target_flags(ct_path, clock=time.monotonic):
+    """The target-flag answer for `ct_path`: True/False, or None when it has
+    not been probed or its failed mark is older than TARGETS_FAIL_TTL.
+    Memo read only: never spawns and never writes; the next
+    has_match_capability() call drops the expired answer and re-probes."""
+    with _capability_lock:
+        if _mark_expired_locked(ct_path, clock):
+            return None
+        return _targets.get(ct_path)
+
+
+def targets_failed(ct_path, clock=time.monotonic):
+    """True while a failed mark for `ct_path` is younger than
+    TARGETS_FAIL_TTL. Memo read only, never spawns, never forgets."""
+    with _capability_lock:
+        failed = _targets_failed.get(ct_path)
+        return failed is not None and clock() - failed < TARGETS_FAIL_TTL
+
+
+def forget_targets(ct_path):
+    """Drop `ct_path` from the capability and target-flag memos (a flag call
+    that exited non-zero: re-probe before the next flag form)."""
+    with _capability_lock:
+        _forget_probe_locked(ct_path)
+
+
+def has_match_capability(ct_path, clock=time.monotonic):
+    """True/False (memoized per path) whether `ct wisdom match` exists;
+    None on probe timeout or spawn failure (NOT memoized — retry next turn).
+    The same probe fills the parallel `_targets` memo: whether the help text
+    advertises the three target flags (`_help_has_target_flags`). A failed
+    mark older than TARGETS_FAIL_TTL is dropped first, with the whole probe
+    answer, so this same call re-probes (spec 2026-12-01 D1)."""
+    with _capability_lock:
+        if _mark_expired_locked(ct_path, clock):
+            _forget_probe_locked(ct_path)
+        if ct_path in _capability:
+            return _capability[ct_path]
+    answer = probe_match_help(ct_path)
+    if answer is None:
+        return None
     with _capability_lock:
         if ct_path not in _capability:
-            _capability[ct_path] = proc.returncode == 0
-            # Gate on returncode too: a non-zero --help that still prints the
-            # flags must not set _targets=True while _capability is False.
-            _targets[ct_path] = flags and proc.returncode == 0
+            _capability[ct_path], _targets[ct_path] = answer
         return _capability[ct_path]
 
 
