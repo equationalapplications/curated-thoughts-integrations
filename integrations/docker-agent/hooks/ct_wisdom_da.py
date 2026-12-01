@@ -298,6 +298,22 @@ def save_store(wdir, session_id, store):
 locked = ct_hook_store.locked
 
 
+def _release_recent_key(wdir, sid, key):
+    """A started activity got no genuine answer: forget its key so a later
+    step can try again after an install/upgrade (owner ruling 2026-11-30,
+    CC `_release_key` parity). Re-reads the store under the lock and removes
+    only `key` if still present, so keys appended by concurrent steps between
+    Phase A and Phase B stay intact. Never raises."""
+    try:
+        with locked(session_path(wdir, sid)):
+            cur = load_store(wdir, sid)
+            if cur is not None and key in cur["recent_keys"]:
+                cur["recent_keys"].remove(key)
+                save_store(wdir, sid, cur)
+    except Exception:
+        logger.debug("wisdom-da: activity key release failed", exc_info=True)
+
+
 def prune(wdir, now=None, max_age=STORE_MAX_AGE):
     """Remove session stores not touched in max_age (lock files are kept:
     see ct_hook_store)."""
@@ -1050,6 +1066,7 @@ def tool_response_transform(payload, view):
     if run_activity:
         path, fclass = find_ct(wdir, view, need_match=True)
         if path is None:
+            _release_recent_key(wdir, sid, key)
             _skip(view, sid, fclass, channel="activity", record=True, **act_base)
         else:
             flags, tclass = activity_targets(wdir, view, path)

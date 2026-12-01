@@ -19,6 +19,8 @@ from _support import INTEGRATION, PROJECT, Env, FakeCT, fact, llm, patched, prom
 import ct_wisdom_activity
 import ct_wisdom_da as da
 import ct_wisdom_da_activity as act
+from ct_hook_store import locked
+from unittest import mock
 
 CWD = PROJECT
 ENV = {"USER": "alice", "HOME": "/Users/alice"}
@@ -369,6 +371,62 @@ class ActivityDeliveryTests(unittest.TestCase):
             for t in threads:
                 t.join()
         self.assertEqual(len([c for c in self.fake.calls if c[0] == "match"]), 1)
+
+
+class ActivityKeyReleaseTests(unittest.TestCase):
+    """Owner ruling 2026-11-30 (#105): a capability_missing skip on the Phase
+    B find_ct failure releases the key Phase A spent, so a later step can
+    retry (CC `_release_key` parity)."""
+
+    def setUp(self):
+        self.e = Env()
+        self.fake = FakeCT(recall=[fact("boot1")], match={"src/a.py": [fact("act1")]},
+                           flags=True)
+
+    def tearDown(self):
+        self.e.cleanup()
+
+    def h(self, payload):
+        with patched(self.fake):
+            return da.handle(payload, self.e.env)
+
+    def test_capability_missing_releases_activity_key(self):
+        # Phase A spent the key; find_ct fails in Phase B (capability_missing):
+        # the key must be gone from recent_keys so a later step can retry.
+        self.h(llm("s1"))
+        with mock.patch.object(da, "find_ct", return_value=(None, "capability_missing")):
+            self.assertIsNone(self.h(tool("s1", args={"path": "src/a.py"})))
+        cur = self.e.store("s1")
+        self.assertEqual(cur["recent_keys"], [])
+        # The retry path exists: advance the step first — the same-step guard
+        # (activity_step == step) skips with step_used otherwise — then re-run
+        # with find_ct healthy.
+        self.h(llm("s1", iteration=2))
+        with mock.patch.object(da, "find_ct", return_value=("/fake/ct", None)):
+            out = self.h(tool("s1", args={"path": "src/a.py"}))
+        self.assertIn("ct-fact:act1", updated_response(out))
+
+    def test_release_re_reads_under_lock_and_preserves_concurrent_appends(self):
+        # Prime [k1], let a concurrent step append k2 between Phase A and
+        # Phase B, then ONE release call must remove k1 and keep k2 — this
+        # exercises the re-read-under-lock path.
+        self.h(llm("s1"))
+        sp = da.session_path(self.e.wdir, "s1")
+        with locked(sp):
+            cur = da.load_store(self.e.wdir, "s1")
+            cur["recent_keys"] = ["k1"]
+            da.save_store(self.e.wdir, "s1", cur)
+        with locked(sp):
+            cur = da.load_store(self.e.wdir, "s1")
+            cur["recent_keys"].append("k2")
+            da.save_store(self.e.wdir, "s1", cur)
+        da._release_recent_key(self.e.wdir, "s1", "k1")
+        cur = self.e.store("s1")
+        self.assertNotIn("k1", cur["recent_keys"])
+        self.assertIn("k2", cur["recent_keys"])
+
+    def test_release_never_raises_on_missing_store(self):
+        da._release_recent_key(self.e.wdir, "no-such-session", "k1")  # must not raise
 
 
 if __name__ == "__main__":
