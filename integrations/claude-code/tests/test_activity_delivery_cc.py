@@ -737,7 +737,7 @@ class TargetFlagTests(Base):
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", False)):
             self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
-        self.ct_fail = None
+        self.ct_fail = None  # reset: later tests in this class read ct_fail
         # The `exit` class itself still charges the breaker exactly once (via
         # _after_ct_failure); what the report gates is the drop + forget.
         self.assertEqual(self.breaker_count(), 1,
@@ -757,7 +757,7 @@ class TargetFlagTests(Base):
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", True)):
             self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
-        self.ct_fail = None
+        self.ct_fail = None  # reset: later tests in this class read ct_fail
         self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
         self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
         with ct_wisdom_live._capability_lock:

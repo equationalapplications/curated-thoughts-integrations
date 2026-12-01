@@ -424,6 +424,11 @@ class TargetFlagTests(unittest.TestCase):
         # covers the per-run project path).
         self.assertEqual(len(store["recent_keys"]), 1, "the key stays spent")
         self.assertTrue(store["recent_keys"][0].startswith('["file", '))
+        # RULING SCOPE (#105, 2026-11-30): the release covers the find_ct
+        # failure path only. This pin (a capability_missing from the
+        # activity_targets probe) documents the paths that still keep the key
+        # spent; Claude Code releases there — extending the release is an
+        # owner call, tracked with the #105 follow-ups.
 
     def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
         # Also covers a wrapper whose binary sig does not change: the stored
@@ -467,7 +472,7 @@ class TargetFlagTests(unittest.TestCase):
             self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
         finally:
             self.fake.match_wisdom = orig_match
-        self.fake.fail = None
+        self.fake.fail = None  # reset: later tests in this class read fake.fail
         # The `exit` class itself still charges the breaker exactly once (via
         # _after_ct_failure); what the report gates is the drop + forget.
         self.assertEqual(self.breaker_count(), 1,
@@ -489,7 +494,7 @@ class TargetFlagTests(unittest.TestCase):
             self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
         finally:
             self.fake.match_wisdom = orig_match
-        self.fake.fail = None
+        self.fake.fail = None  # reset: later tests in this class read fake.fail
         self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
         self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
         self.assertEqual(self.fake.forgotten, [FakeCT.PATH], "the memo is forgotten")

@@ -2500,7 +2500,7 @@ class TestActivityTargetFlags(Harness):
         drives the reaction (the exit itself still charges once)."""
         breaker = self.count_breaker()
         self.seed_targets()
-        self.match_result = (None, "exit")
+        # match_wisdom is fully mocked below; match_result would be dead here.
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", False)):
             self.assertIsNone(self.post(READ_RESULT))
@@ -2511,7 +2511,7 @@ class TestActivityTargetFlags(Harness):
     def test_reaction_consumes_a_reported_true_form(self):
         breaker = self.count_breaker()
         self.seed_targets()
-        self.match_result = (None, "exit")
+        # match_wisdom is fully mocked below; match_result would be dead here.
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", True)):
             self.assertIsNone(self.post(READ_RESULT))

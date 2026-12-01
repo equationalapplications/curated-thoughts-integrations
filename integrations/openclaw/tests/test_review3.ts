@@ -210,20 +210,18 @@ describe('8. the process-wide state key carries the package version', () => {
 });
 
 describe('8b. resolvePluginVersion walks to the NEAREST manifest and never a decoy parent (T3 c2 M1)', () => {
-  const layout = (nearestManifest: object | null) => {
-    const dir = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-'));
+  const layout = (nearestManifest: object) => {
+    const root = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-'));
     // decoy PARENT manifest: what the walk must never return
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'decoy-host-app', version: '9.9.9' }));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'decoy-host-app', version: '9.9.9' }));
     // the plugin's own manifest, one level down (the shipped lib/src/ depth)
-    mkdirSync(join(dir, 'payload', 'lib', 'src'), { recursive: true });
-    if (nearestManifest !== null) {
-      writeFileSync(join(dir, 'payload', 'package.json'), JSON.stringify(nearestManifest));
-    }
-    return { dir, start: join(dir, 'payload', 'lib', 'src'), cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+    mkdirSync(join(root, 'payload', 'lib', 'src'), { recursive: true });
+    writeFileSync(join(root, 'payload', 'package.json'), JSON.stringify(nearestManifest));
+    return { start: join(root, 'payload', 'lib', 'src'), cleanup: () => rmSync(root, { recursive: true, force: true }) };
   };
 
   it('returns the nearest manifest version, skipping the decoy parent (depth-2 payload layout)', () => {
-    const { dir, start, cleanup } = layout({ name: 'curated-thoughts-openclaw', version: '0.5.0' });
+    const { start, cleanup } = layout({ name: 'curated-thoughts-openclaw', version: '0.5.0' });
     try {
       expect(resolvePluginVersion(start)).toBe('0.5.0');
     } finally {
@@ -253,9 +251,16 @@ describe('8b. resolvePluginVersion walks to the NEAREST manifest and never a dec
   });
 
   it('throws when no manifest exists within the depth cap', () => {
+    // Start from a leaf deep INSIDE the temp dir: walking up from tmpdir()
+    // itself could reach a stray manifest above it on some hosts (m2, T4 c1).
     const dir = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-none-'));
+    let leaf = dir;
+    for (let i = 0; i < 6; i++) {
+      leaf = join(leaf, `d${i}`);
+      mkdirSync(leaf);
+    }
     try {
-      expect(() => resolvePluginVersion(dir)).toThrow(/no package.json found/);
+      expect(() => resolvePluginVersion(leaf)).toThrow(/no package.json found/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

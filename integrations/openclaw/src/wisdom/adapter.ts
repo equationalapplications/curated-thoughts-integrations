@@ -442,7 +442,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     // non-zero inside the close grace as the cancel fired says nothing about
     // the capability, and the re-probe would spend the next query's budget.
     // A `cwd_gone` launch failure says nothing either and keeps both.
-    if (opts !== undefined && res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+    if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.capable = null;
       this.targetFlags = null;
     }

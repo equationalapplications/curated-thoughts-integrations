@@ -306,9 +306,30 @@ capture were not recorded; clean-run skips appear in the table.
 | integrations/deepseek | 4 failed / 388 passed (400 total) | 4 failed / 390 passed / 6 skipped (400) | persists clean |
 | integrations/opencode | 12 failed / 400 passed (415 total) | 11 failed / 404 passed / 3 skipped (418) | shrinks by 1 clean |
 
-The clean-run counts were measured at `2b8f7f2` — before the five later lane
-commits (CI-fix version tests, CHANGELOG wording, the docs-only follow-up)
-landed; they do not include those commits' effects (all doc/test-only).
+The clean-run counts were measured at `2b8f7f2` — before seven later lane
+commits landed. Five of them are doc/test-only; THREE touch production code
+(`4385f2a`, `887c592`, `9121ee7`: integrations/openclaw/src/index.ts, see the
+scope entry below), so effects after `2b8f7f2` are not limited to docs/tests.
+
+### Addendum — scope departure: openclaw load-time version resolution (CI fallout, T3/T4 review phases)
+
+The version-bump CI fallout required a production change outside this spec's
+original "Scope — files touched": `integrations/openclaw/src/index.ts` replaces
+the stale `PLUGIN_VERSION` literal with `resolvePluginVersion(startDir)` — a
+bounded walk (max 5 levels) from the module directory to the nearest
+`package.json`. Semantics: the FIRST manifest found wins (a decoy parent is
+never read past it); a manifest that is missing (ENOENT/ENOTDIR climbs), has no
+version string, or is corrupt (invalid JSON) is a packaging bug that THROWS at
+module load — never a silent fall-through to a parent's version, which would
+enter the process-wide state key. Roots: the value feeds the state key, so a
+wrong version silently forks session state (T3 c2 M1, T3 c3 M1, T4 c1 M1
+progressively hardened it: decoy-parent tests, corrupt-manifest test,
+ENOENT-only climb). Also in scope: the test changes that keep the manifest,
+the reported version, and the state key in step
+(`integrations/openclaw/tests/test_review3.ts` §§8/8b; docker-agent
+`test_install.py`/`test_ct_doctor.py` now assert against `plugin.json` via the
+shared `_support.manifest_version()`), and the CHANGELOG bullet documenting the
+load-time behavior in openclaw 0.5.0.
 
 Failure-set detail:
 

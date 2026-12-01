@@ -6,6 +6,7 @@
 
 - Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `true` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `false` when the positional form ran; early returns carry `false` (#104).
 - Changed: the activity adapter resets its target answer from the reported sent form on a `timeout_or_exit` — the report, not a pre-call recompute, drives the drop-and-re-probe reaction; a positional-fallback timeout no longer forces a capability re-probe (#104).
+- Changed: `PLUGIN_VERSION` is resolved at load from the nearest `package.json` above the module (previously a stale hard-coded literal that desynced the state key on release): the first manifest found wins, and a missing, versionless, or corrupt manifest throws at load instead of silently using a parent's version (#104, CI-fix fallout; spec Addendum scope entry).
 
 ## 0.4.1 — 2026-11-30
 

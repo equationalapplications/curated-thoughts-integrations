@@ -695,7 +695,7 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
     // re-probe would spend the next query's budget.
-    if (opts !== undefined && res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+    if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.probedPath = null;
       this.targetFlags = false;
     }

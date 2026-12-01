@@ -60,7 +60,9 @@ import { openclawVerboseRecorder } from './wisdom/verbose.js';
 export const PLUGIN_ID = 'curated-thoughts';
 /** Walk cap: the deepest real layout is depth 2 (shipped lib/src/); 5 leaves margin. */
 const MAX_MANIFEST_WALK_DEPTH = 5;
-/** Mirrors package.json#version (a test keeps them equal); part of the state key. */
+/** The manifest version, resolved at load (resolvePluginVersion); test_review3
+ * §§8/8b keep the manifest, the reported value, and the state key in step.
+ * Part of the process-wide state key. */
 export const PLUGIN_VERSION = readPluginVersion();
 
 /**
