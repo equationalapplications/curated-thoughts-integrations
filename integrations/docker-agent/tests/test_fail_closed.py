@@ -424,7 +424,7 @@ class TargetFlagTests(unittest.TestCase):
         # covers the per-run project path).
         self.assertEqual(len(store["recent_keys"]), 1, "the key stays spent")
         self.assertTrue(store["recent_keys"][0].startswith('["file", '))
-        # IMPLEMENTED SCOPE, PENDING OWNER CONFIRMATION (#111): the release
+        # IMPLEMENTED SCOPE, OWNER-CONFIRMED 2026-12-01 (#111): the release
         # covers the find_ct failure path only. This pin (a capability_missing
         # from the activity_targets probe) documents the paths that still keep
         # the key spent; Claude Code releases there.

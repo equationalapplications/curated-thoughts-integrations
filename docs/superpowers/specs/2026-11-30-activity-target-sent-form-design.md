@@ -353,10 +353,10 @@ probe (the tclass path) still keeps the key spent — where Claude Code releases
 on every Phase B miss. That narrowing was this agent's reading, disclosed
 in-thread on 2026-12-01 (UTC), not a recorded owner decision. It is pinned by
 `integrations/docker-agent/tests/test_fail_closed.py` (the "key stays spent"
-test now carries the scope comment). **Owner confirmation is requested
-in-thread with the merge ask**; if the owner prefers CC-style parity on the
-tclass path too, that is a small follow-up change tracked in
-equationalapplications/curated-thoughts-integrations#111.
+test now carries the scope comment). **Owner-confirmed (Discord 2026-12-01): find_ct-only is the intended scope
+for this release** — the tclass-path divergence is deliberate; parity there is
+non-blocking backlog, tracked in
+equationalapplications/curated-thoughts-integrations#111 (closed as pinned).
 
 
 ### Addendum — scope departure: openclaw load-time version resolution (CI fallout, T3/T4 review phases)
@@ -383,12 +383,12 @@ the reported version, and the state key in step
 shared `_support.manifest_version()`), and the CHANGELOG bullet documenting the
 load-time behavior in openclaw 0.5.0.
 
-**Approval: PENDING — the owner was notified in-thread (2026-12-01 UTC) and
-sign-off is requested with the merge ask.** This departure is documented
-post-hoc, which departs from the spec-first order (CONTRIBUTING "maintainer
-sign-off on scope before the implementation PR opens"); CI broke on the
-release first, and the change was required to make the shipped version
-mirrors truthful.
+**Approval: APPROVED (owner, Discord 2026-12-01).** The departure is
+documented post-hoc — it departs from the spec-first order (CONTRIBUTING
+"maintainer sign-off on scope before the implementation PR opens") because CI
+broke on the release first, and the change was required to make the shipped
+version mirrors truthful; the owner reviewed the finding and approved the
+change and this record with the merge ask.
 
 
 ### Raw vitest tails (spec Test plan item 8)
