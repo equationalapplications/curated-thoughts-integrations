@@ -906,6 +906,13 @@ describe('activity target flags with downgrade re-probe', () => {
       expect(posRes.outcome).toBe('timeout_or_exit');
       expect(posRes.sentFlagForm).toBe(false);
       expect(log.filter(isHelp)).toHaveLength(2); // re-probed before the positional call: deepseek resets on ANY timeout_or_exit
+      // The positional call's OWN reset only shows on a THIRD call: if the
+      // opencode/openclaw sentFlagForm gate were ever ported here, the probe
+      // count would stay 2 and this assertion would fail.
+      const thirdRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ct-dsh-unsafe-root-nonexistent') });
+      expect(thirdRes.outcome).toBe('timeout_or_exit');
+      expect(thirdRes.sentFlagForm).toBe(false);
+      expect(log.filter(isHelp)).toHaveLength(3); // the positional timeout itself forced this re-probe
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

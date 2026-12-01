@@ -4,8 +4,8 @@
 
 ## 0.5.0 — 2026-11-30
 
-- Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `True` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `False` when the positional form ran; early returns carry `False` (#104).
-- Changed: the activity adapter resets its target answer from the reported sent form — the report, not a pre-call recompute, drives the drop-and-re-probe reaction on an exit-class failure (#104).
+- Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `true` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `false` when the positional form ran; early returns carry `false` (#104).
+- Changed: the activity adapter resets its target answer from the reported sent form on a `timeout_or_exit` — the report, not a pre-call recompute, drives the drop-and-re-probe reaction; a positional-fallback timeout no longer forces a capability re-probe (#104).
 
 ## 0.4.1 — 2026-11-30
 

@@ -295,12 +295,16 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
 
 Both suites re-run under a clean environment (`env -i HOME=$(mktemp -d)
 PATH="$PATH" npx vitest run`, node/npx from the host nvm dir on PATH — the only
-adjustment; no other dev-host env leaked) vs the dev-host baseline (task 2):
+adjustment; no other dev-host env leaked). Trees differ by design: the baseline
+was captured during Task 2 on its pre-change state; the clean run is release
+head `2b8f7f2` — the passing-total deltas are the tests this lane added
+(opencode +3, deepseek +2), not drift. Skipped counts for the Task 2 baseline
+capture were not recorded; clean-run skips appear in the table.
 
-| Suite | Baseline (dev host) | Clean env | Verdict |
+| Suite | Baseline (dev host, Task 2 tree) | Clean env (release head `2b8f7f2`) | Verdict |
 |---|---|---|---|
-| integrations/deepseek | 4 failed / 388 passed (400) | 4 failed / 390 passed, 6 skipped (400) | persists clean |
-| integrations/opencode | 12 failed / 400 passed (415) | 11 failed / 404 passed, 3 skipped (418) | shrinks by 1 clean |
+| integrations/deepseek | 4 failed / 388 passed (400 total) | 4 failed / 390 passed / 6 skipped (400) | persists clean |
+| integrations/opencode | 12 failed / 400 passed (415 total) | 11 failed / 404 passed / 3 skipped (418) | shrinks by 1 clean |
 
 Failure-set detail:
 
@@ -313,10 +317,11 @@ Failure-set detail:
   verbose-mode toast failure passes clean (HOME-dependent); archive ×7,
   doctor ×2, env ×2 persist byte-identical.
 
-**Verdict: pre-existing, persist clean, out of scope 2026-12-01.** No
+**Verdict: pre-existing, persist clean, out of scope (run date 2026-12-01 UTC;
+the release CHANGELOGs in this lane are dated 2026-11-30).** No
 production or test code changes were made for this re-run.
 
-### Task 9 report runs (raw tails)
+### Raw vitest tails (spec Test plan item 8)
 
 - deepseek clean: `Test Files  3 failed | 15 passed (18)` —
   `Tests  4 failed | 390 passed | 6 skipped (400)` (9.27s)
