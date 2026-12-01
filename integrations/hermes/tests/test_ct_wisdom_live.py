@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -243,13 +244,17 @@ class TestTargetFlags(unittest.TestCase, RunPatch):
         self.assertEqual(ct_wisdom_live._capability, {})
         self.assertEqual(ct_wisdom_live._targets, {})
 
-    def test_forget_targets_pops_both(self):
+    def test_settle_flag_exit_none_pops_all_three_memos(self):
+        # Was test_forget_targets_pops_both: the `None` answer does what
+        # forget_targets did, and drops the mark too (spec 2026-12-01 D1/D2).
         ct_wisdom_live._capability[CT] = True
         ct_wisdom_live._targets[CT] = True
-        ct_wisdom_live.forget_targets(CT)
+        ct_wisdom_live._targets_failed[CT] = 1.0
+        ct_wisdom_live.settle_flag_exit(CT, None)
         self.assertNotIn(CT, ct_wisdom_live._capability)
         self.assertNotIn(CT, ct_wisdom_live._targets)
-        ct_wisdom_live.forget_targets(CT)  # idempotent
+        self.assertNotIn(CT, ct_wisdom_live._targets_failed)
+        ct_wisdom_live.settle_flag_exit(CT, None)  # idempotent
 
     def test_help_has_target_flags_regex(self):
         f = ct_wisdom_live._help_has_target_flags
@@ -259,6 +264,181 @@ class TestTargetFlags(unittest.TestCase, RunPatch):
         self.assertFalse(f("      --path <PATH>\n      --command <COMMAND>\n"))
         self.assertFalse(f("--path-prefix <P>\n--command-line <C>\n--pattern-file <F>\n"))
         self.assertFalse(f(""))
+
+
+class TestFlagFailureMark(unittest.TestCase, RunPatch):
+    """Spec 2026-12-01 D1/D2, Testing item 1: the flag-failure mark, its TTL
+    expiry, `probe_match_help` and `settle_flag_exit`, with an injected
+    `clock`."""
+
+    T0 = 1000.0
+
+    def setUp(self):
+        ct_wisdom_live.reset_capability_cache()
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self.spawns = []
+
+    def _fail_on_spawn(self):
+        def no_spawn(cmd, *a, **k):
+            self.fail("must not spawn: %r" % (cmd,))
+        self._patch_run(no_spawn)
+
+    def _count_spawns(self, stdout=CLAP_FLAGS, returncode=0):
+        def handler(cmd, *a, **k):
+            self.spawns.append(cmd)
+            return subprocess.CompletedProcess(cmd, returncode, stdout.encode(), b"")
+        self._patch_run(handler)
+
+    def _marked(self, t0=None):
+        t0 = self.T0 if t0 is None else t0
+        ct_wisdom_live._capability[CT] = True
+        ct_wisdom_live._targets[CT] = True
+        ct_wisdom_live.mark_targets_failed(CT, clock=lambda: t0)
+
+    def test_mark_turns_flags_off_and_keeps_capability_true(self):
+        self._marked()
+        self.assertIs(ct_wisdom_live.has_target_flags(CT, clock=lambda: self.T0), False)
+        self.assertIs(ct_wisdom_live._capability[CT], True)
+
+    def test_before_ttl_stays_off_and_does_not_reprobe(self):
+        self._marked()
+        self._fail_on_spawn()
+        before = lambda: self.T0 + ct_wisdom_live.TARGETS_FAIL_TTL - 1
+        self.assertIs(ct_wisdom_live.has_target_flags(CT, clock=before), False)
+        self.assertIs(ct_wisdom_live.has_match_capability(CT, clock=before), True)
+
+    def test_at_ttl_reader_says_none_and_writes_nothing(self):
+        self._marked()
+        self._fail_on_spawn()
+        at = lambda: self.T0 + ct_wisdom_live.TARGETS_FAIL_TTL
+        self.assertIsNone(ct_wisdom_live.has_target_flags(CT, clock=at))
+        self.assertIn(CT, ct_wisdom_live._capability)
+        self.assertIn(CT, ct_wisdom_live._targets)
+        self.assertIn(CT, ct_wisdom_live._targets_failed)
+
+    def test_at_ttl_has_match_capability_drops_and_spawns_once_in_the_same_call(self):
+        self._marked()
+        at = lambda: self.T0 + ct_wisdom_live.TARGETS_FAIL_TTL
+        self._count_spawns()
+        self.assertIs(ct_wisdom_live.has_match_capability(CT, clock=at), True)
+        self.assertEqual(self.spawns, [[CT, "wisdom", "match", "--help"]])
+        self.assertNotIn(CT, ct_wisdom_live._targets_failed, "fresh answer, no mark")
+        self.assertIs(ct_wisdom_live._targets[CT], True, "the probe's own answer")
+        self.assertIs(ct_wisdom_live.has_match_capability(CT, clock=at), True)
+        self.assertEqual(len(self.spawns), 1, "the fresh answer is memoized")
+
+    def test_mark_holds_capability_when_empty(self):
+        ct_wisdom_live.mark_targets_failed(CT, clock=lambda: self.T0)
+        self.assertIs(ct_wisdom_live._capability[CT], True)
+        self._fail_on_spawn()
+        self.assertIs(ct_wisdom_live.has_match_capability(CT, clock=lambda: self.T0), True)
+        self.assertIs(ct_wisdom_live.has_target_flags(CT, clock=lambda: self.T0), False)
+
+    def test_mark_leaves_a_preset_capability_alone(self):
+        ct_wisdom_live._capability[CT] = False
+        ct_wisdom_live.mark_targets_failed(CT, clock=lambda: self.T0)
+        self.assertIs(ct_wisdom_live._capability[CT], False)
+        self._fail_on_spawn()
+        self.assertIs(ct_wisdom_live.has_match_capability(CT, clock=lambda: self.T0), False)
+        self.assertIs(ct_wisdom_live.has_target_flags(CT, clock=lambda: self.T0), False)
+
+    def test_a_probe_already_running_cannot_erase_a_newer_mark(self):
+        started, release = threading.Event(), threading.Event()
+
+        def blocked(cmd, *a, **k):
+            started.set()
+            release.wait(10)
+            return subprocess.CompletedProcess(cmd, 0, CLAP_FLAGS.encode(), b"")
+
+        self._patch_run(blocked)
+        self.addCleanup(release.set)
+        out = []
+        b = threading.Thread(target=lambda: out.append(ct_wisdom_live.has_match_capability(CT)))
+        b.start()
+        self.assertTrue(started.wait(5), "thread B never reached the spawn")
+        ct_wisdom_live.mark_targets_failed(CT)
+        release.set()
+        b.join(5)
+        self.assertFalse(b.is_alive())
+        self.assertIs(ct_wisdom_live._targets[CT], False)
+        self.assertTrue(ct_wisdom_live.targets_failed(CT))
+        self.assertIs(ct_wisdom_live.has_target_flags(CT), False)
+        self.assertEqual(out, [True])
+
+    def test_targets_failed_window_and_read_only(self):
+        self._marked()
+        ttl = ct_wisdom_live.TARGETS_FAIL_TTL
+        self.assertTrue(ct_wisdom_live.targets_failed(CT, clock=lambda: self.T0 + ttl - 1))
+        self.assertFalse(ct_wisdom_live.targets_failed(CT, clock=lambda: self.T0 + ttl))
+        self.assertIn(CT, ct_wisdom_live._targets_failed, "a read never forgets")
+        self.assertIs(ct_wisdom_live._targets[CT], False)
+        self.assertFalse(ct_wisdom_live.targets_failed("/other/ct"))
+
+    def test_settle_true_true_marks(self):
+        ct_wisdom_live.settle_flag_exit(CT, (True, True), clock=lambda: self.T0)
+        self.assertIs(ct_wisdom_live._capability[CT], True)
+        self.assertIs(ct_wisdom_live.has_target_flags(CT, clock=lambda: self.T0), False)
+        self.assertTrue(ct_wisdom_live.targets_failed(CT, clock=lambda: self.T0))
+
+    def test_settle_true_false_is_no_flags_and_no_mark(self):
+        ct_wisdom_live.settle_flag_exit(CT, (True, False), clock=lambda: self.T0)
+        self.assertIs(ct_wisdom_live._capability[CT], True)
+        self.assertIs(ct_wisdom_live._targets[CT], False)
+        self.assertNotIn(CT, ct_wisdom_live._targets_failed)
+
+    def test_settle_false_false_is_not_capable_without_a_spawn(self):
+        ct_wisdom_live.settle_flag_exit(CT, (False, False), clock=lambda: self.T0)
+        self.assertIs(ct_wisdom_live._capability[CT], False)
+        self.assertNotIn(CT, ct_wisdom_live._targets_failed)
+        self._fail_on_spawn()
+        self.assertIs(ct_wisdom_live.has_match_capability(CT), False)
+
+    def test_settle_none_forgets_and_the_next_call_spawns_once(self):
+        self._marked()
+        ct_wisdom_live.settle_flag_exit(CT, None)
+        for memo in (ct_wisdom_live._capability, ct_wisdom_live._targets,
+                     ct_wisdom_live._targets_failed):
+            self.assertNotIn(CT, memo)
+        self._count_spawns()
+        self.assertIs(ct_wisdom_live.has_match_capability(CT), True)
+        self.assertIs(ct_wisdom_live.has_match_capability(CT), True)
+        self.assertEqual(len(self.spawns), 1)
+
+    def test_settle_replaces_the_provisional_mark(self):
+        t1 = self.T0 + 50
+        self._marked()
+        ct_wisdom_live.settle_flag_exit(CT, (True, True), clock=lambda: t1)
+        self.assertEqual(ct_wisdom_live._targets_failed[CT], t1, "settle stamps its own mark")
+        ct_wisdom_live.settle_flag_exit(CT, (True, False), clock=lambda: t1)
+        self.assertNotIn(CT, ct_wisdom_live._targets_failed, "a no-flags answer drops the mark")
+        self.assertIs(ct_wisdom_live._targets[CT], False)
+
+    def test_probe_match_help_answers_and_writes_no_memo(self):
+        self._count_spawns()
+        self.assertEqual(ct_wisdom_live.probe_match_help(CT), (True, True))
+        self._count_spawns(stdout="usage")
+        self.assertEqual(ct_wisdom_live.probe_match_help(CT), (True, False))
+        self._count_spawns(returncode=2)
+        self.assertEqual(ct_wisdom_live.probe_match_help(CT), (False, False),
+                         "a non-zero --help never reports flags")
+
+        def timeout(cmd, *a, **k):
+            raise subprocess.TimeoutExpired(cmd, 3)
+
+        self._patch_run(timeout)
+        self.assertIsNone(ct_wisdom_live.probe_match_help(CT))
+        for memo in (ct_wisdom_live._capability, ct_wisdom_live._targets,
+                     ct_wisdom_live._targets_failed):
+            self.assertEqual(memo, {})
+
+    def test_reset_capability_cache_clears_the_mark(self):
+        self._marked()
+        ct_wisdom_live.reset_capability_cache()
+        self.assertEqual(ct_wisdom_live._targets_failed, {})
+        self.assertEqual(ct_wisdom_live._capability, {})
+
+    def test_forget_targets_no_longer_exists(self):
+        self.assertFalse(hasattr(ct_wisdom_live, "forget_targets"))
 
 
 class TestMatchKindCwd(unittest.TestCase, RunPatch):

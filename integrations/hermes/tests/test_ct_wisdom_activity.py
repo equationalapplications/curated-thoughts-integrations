@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -43,6 +44,31 @@ def _restore_or_delete(mod, name, orig):
             delattr(mod, name)
     else:
         setattr(mod, name, orig)
+
+
+# The real transform wait, saved at import: some older tests leave
+# `dlv._wait` patched (their cleanup restores `act`, not `dlv`).
+_REAL_DLV_WAIT = dlv._wait
+
+
+def _use_real_capability(test, probe):
+    """Re-install the real has_match_capability (setUp replaced it) and patch
+    `probe_match_help` with `probe`, so the real TTL expiry runs. Saved and
+    restored tolerantly: the name does not exist before D1."""
+    orig_has = ct_wisdom_live.has_match_capability
+    ct_wisdom_live.has_match_capability = _REAL_HAS_MATCH_CAPABILITY
+    test.addCleanup(setattr, ct_wisdom_live, "has_match_capability", orig_has)
+    orig_probe = getattr(ct_wisdom_live, "probe_match_help", None)
+    ct_wisdom_live.probe_match_help = probe
+    test.addCleanup(_restore_or_delete, ct_wisdom_live, "probe_match_help", orig_probe)
+    test.addCleanup(ct_wisdom_live.reset_capability_cache)
+
+
+def _age_mark(path):
+    """Age the in-process flag-failure mark past TARGETS_FAIL_TTL (state is
+    aged, the clock is never patched: the clocks are default arguments)."""
+    with ct_wisdom_live._capability_lock:
+        ct_wisdom_live._targets_failed[path] -= ct_wisdom_live.TARGETS_FAIL_TTL
 
 
 ORIGINAL_SEAM = dlv._record_activity_delivery
@@ -2443,46 +2469,41 @@ class TestActivityTargetFlags(Harness):
         self.assertEqual(self.calls[1]["kind"], None)
         self.assertIsNone(self.calls[1]["cwd"])
 
-    def test_exit_on_a_flag_call_forgets_and_reprobes(self):
-        """A counting fake probe simulates the real `ct --help` probe: the
-        forget drops the memos, the next prefetch re-probes EXACTLY once and
-        the fresh memo (no second probe) serves the prefetch after that."""
+    def test_exit_on_a_flag_call_marks_and_stays_positional(self):
+        """A flag-call exit marks the flags failed; the check probe (patched
+        `probe_match_help`, answering "capable, flags") settles it. Prefetches
+        run inline, so the check has run when `post` returns. The next
+        prefetch stays positional with NO re-probe; after the TTL the real
+        has_match_capability drops the mark and re-probes in the same call."""
         breaker = self.count_breaker()
+        ct_wisdom_live.reset_capability_cache()
         self.match_result = (None, "exit")
         probes = []
 
         def fake_probe(ct_path):
-            # The real probe: memoized — a memo hit spawns nothing; a cold
-            # probe fills both memos from one `ct --help` run.
-            with ct_wisdom_live._capability_lock:
-                cached = ct_wisdom_live._capability.get(ct_path)
-                if cached is not None:
-                    return cached
-                ct_wisdom_live._capability[ct_path] = True
-                ct_wisdom_live._targets[ct_path] = True
             probes.append(ct_path)
-            return True
+            return (True, True)
 
-        orig_probe = ct_wisdom_live.has_match_capability
-        ct_wisdom_live.has_match_capability = fake_probe
-        self.addCleanup(setattr, ct_wisdom_live, "has_match_capability", orig_probe)
+        _use_real_capability(self, fake_probe)
         self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1, "exit is charged once")
-        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets,
-                         "exit forgets the target memos for a re-probe")
-        self.assertEqual(len(probes), 1, "one cold probe before the exit")
+        self.assertIs(ct_wisdom_live._targets.get(FAKE_CT), False,
+                      "the exit marks the flags failed")
+        self.assertEqual(len(probes), 2, "the cold probe and the check probe")
         self.match_result = ({"entries": [item("f1")], "corrections": []}, None)
-        self.post(READ_RESULT, call="c2", req="r2")
-        self.assertEqual(len(probes), 2,
-                         "the forget triggered exactly one re-probe; a "
-                         "nothing-re-probes regression stays at 1")
-        self.assertEqual(self.calls[1]["kind"], "path",
-                         "the re-probe refilled the memos: flags again")
-        self.assertEqual(self.calls[1]["cwd"], os.path.realpath(PROJ))
+        self.assertIsNotNone(self.post(READ_RESULT, call="c2", req="r2"),
+                             "the call after the failure still delivers")
+        self.assertEqual(len(probes), 2, "the mark is a memo hit: no re-probe")
+        self.assertIsNone(self.calls[1]["kind"], "positional while marked")
+        self.assertIsNone(self.calls[1]["cwd"])
+        _age_mark(FAKE_CT)
         self.post(READ_RESULT, call="c3", req="r3", args={"path": "src/y.py"})
-        self.assertEqual(len(probes), 2, "the memo serves the third prefetch")
-        self.assertEqual(self.calls[2]["kind"], "path")
+        self.assertEqual(len(probes), 3, "the TTL drop re-probed in the same call")
+        self.assertEqual(self.calls[2]["kind"], "path", "flag form again")
         self.assertEqual(self.calls[2]["cwd"], os.path.realpath(PROJ))
+        self.post(READ_RESULT, call="c4", req="r4", args={"path": "src/z.py"})
+        self.assertEqual(len(probes), 3, "the memo serves the fourth prefetch")
+        self.assertEqual(self.calls[3]["kind"], "path")
 
     def test_exit_after_positional_fallback_keeps_the_memos(self):
         """A path-kind activity whose root fails root_cwd_ok runs the
@@ -2501,11 +2522,13 @@ class TestActivityTargetFlags(Harness):
         with ct_wisdom_live._capability_lock:
             self.assertIsNone(ct_wisdom_live._capability.get(FAKE_CT),
                               "_capability untouched too")
-        # The sibling true-flag-call exit still forgets.
+        # The sibling true-flag-call exit still marks (the check probe says
+        # "capable, flags"; the real has_match_capability runs from here).
         ct_wisdom.root_cwd_ok = orig_ok
+        _use_real_capability(self, lambda ct_path: (True, True))
         self.post(READ_RESULT, call="c2", req="r2")
-        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets,
-                         "a true flag call's exit still forgets")
+        self.assertIs(ct_wisdom_live._targets.get(FAKE_CT), False,
+                      "a true flag call's exit marks the flags failed")
 
     def test_reaction_consumes_a_reported_false_form(self):
         """The reported form is False even though the pre-call recompute
@@ -2524,12 +2547,14 @@ class TestActivityTargetFlags(Harness):
     def test_reaction_consumes_a_reported_true_form(self):
         breaker = self.count_breaker()
         self.seed_targets()
+        _use_real_capability(self, lambda ct_path: (True, True))
         # match_wisdom is fully mocked below; match_result would be dead here.
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", True)):
             self.assertIsNone(self.post(READ_RESULT))
         self.assertEqual(breaker.failures, 1, "a true flag call charges once")
-        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets, "the memo is forgotten")
+        self.assertIs(ct_wisdom_live._targets.get(FAKE_CT), False,
+                      "the flags are marked failed")
 
     def test_timeout_on_a_flag_call_does_not_forget(self):
         breaker = self.count_breaker()
@@ -2570,6 +2595,208 @@ class TestActivityTargetFlags(Harness):
                          "the skip is recorded as cwd_gone")
         self.post(READ_RESULT, call="c2", req="r2")
         self.assertEqual(self.calls[1]["kind"], "path")
+
+
+class TestFlagFailureLoop(Harness):
+    """Spec 2026-12-01 Testing item 3, Hermes: one memo, one long-lived
+    process. `--help` advertises the flags and every flag call exits 1.
+    State is aged (the mark under the memo lock, the breaker via
+    `_open_until`); no clock is patched, the clocks are default arguments."""
+
+    def setUp(self):
+        super().setUp()
+        ct_wisdom_live.reset_capability_cache()
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        ct_ledger.LEDGER_CACHE.put("s1", set())
+        self.breaker = CountingBreaker()
+        ct_wisdom_live._BREAKER = self.breaker
+        self.probes = []             # every --help spawn, in order
+        self.answers = [(True, True)]   # cold probe; queue more per case
+        self.flag_calls = []
+        self.pos_calls = []
+        self.pos_failure = None         # None: positional answers; "exit": it fails
+        self.skips = []
+        self.n = 0
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+
+        def fake_probe(ct_path):
+            if not self.answers:
+                self.fail("unexpected extra --help probe")
+            self.probes.append(ct_path)
+            return self.answers.pop(0)
+
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
+            self.calls.append({"text": text, "kind": kind, "cwd": cwd})
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            if sent:
+                self.flag_calls.append(text)
+                return None, "exit", True
+            self.pos_calls.append(text)
+            if self.pos_failure:
+                return None, self.pos_failure, False
+            return ({"entries": [item("f%d" % len(self.calls))], "corrections": []},
+                    None, False)
+
+        _use_real_capability(self, fake_probe)
+        for mod, name, value in [
+            (ct_wisdom_live, "match_wisdom", fake_match),
+            (dlv, "_record_activity_skip", lambda event: self.skips.append(event["reason"])),
+        ]:
+            orig = getattr(mod, name)
+            setattr(mod, name, value)
+            self.addCleanup(setattr, mod, name, orig)
+
+    def hook(self):
+        self.n += 1
+        return self.post(READ_RESULT, call="c%d" % self.n, req="t:api:%d" % self.n,
+                         args={"path": "src/f%d.py" % self.n})
+
+    def age_breaker(self):
+        with self.breaker._lock:
+            self.breaker._open_until -= ct_wisdom_live.BREAKER_PAUSE + 1
+
+    def test_case1_the_loop_is_gone_over_ten_prefetches(self):
+        self.answers += [(True, True)]               # the check probe
+        for _ in range(10):
+            self.hook()
+        self.assertEqual(len(self.flag_calls), 1)
+        self.assertEqual(self.breaker.failures, 1)
+        # the gate on_pre_llm_call reads for a user-turn match
+        self.assertFalse(ct_wisdom_live._BREAKER.is_open())
+        self.assertEqual(len(self.pos_calls), 9)
+        self.assertEqual(len(self.probes), 2, "cold probe and check probe only")
+        self.answers += [(True, True)]               # the TTL re-probe
+        _age_mark(FAKE_CT)
+        self.hook()
+        self.assertEqual(len(self.probes), 3, "exactly one re-probe after the TTL")
+        self.assertEqual(len(self.flag_calls), 2, "and one flag call")
+
+    def test_case2_positional_calls_fail_too(self):
+        self.pos_failure = "exit"
+        self.answers += [(True, True)]
+        self.hook()
+        self.assertEqual((len(self.flag_calls), self.breaker.failures), (1, 1))
+        self.assertIs(ct_wisdom_live.targets_failed(FAKE_CT), True)
+        self.hook()
+        self.hook()
+        self.assertEqual((len(self.pos_calls), self.breaker.failures), (2, 3))
+        self.assertTrue(ct_wisdom_live._BREAKER.is_open(), "opens after hook 3")
+        before = len(self.calls)
+        self.hook()
+        self.assertEqual(len(self.calls), before, "no CT call while the breaker is open")
+        self.assertEqual(len(self.probes), 2)
+        self.age_breaker()
+        self.hook()
+        self.assertEqual(len(self.pos_calls), 3, "positional after the pause, not a flag call")
+        self.assertEqual(len(self.flag_calls), 1, "one flag call over the whole run")
+        self.assertEqual(len(self.probes), 2, "one --help after the cold probe: the check")
+
+    def test_case3_downgrade_to_no_wisdom_match_before_the_flag_call(self):
+        self.answers += [(False, False)]
+        self.hook()
+        self.assertEqual((len(self.flag_calls), self.breaker.failures), (1, 1))
+        self.assertIs(ct_wisdom_live._capability[FAKE_CT], False)
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets_failed)
+        before = len(self.calls)
+        for _ in range(9):
+            self.assertIsNone(self.hook())
+        self.assertEqual(len(self.calls), before, "no CT call")
+        self.assertEqual(len(self.probes), 2, "the cold probe and the check")
+        self.assertEqual(self.breaker.failures, 1, "no further charge")
+        self.assertFalse(ct_wisdom_live._BREAKER.is_open())
+
+    def test_case4_downgrade_to_no_flags(self):
+        self.answers += [(True, False)]
+        self.hook()
+        self.assertEqual((len(self.flag_calls), self.breaker.failures), (1, 1))
+        self.assertIs(ct_wisdom_live._targets[FAKE_CT], False)
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets_failed)
+        for _ in range(9):
+            self.assertIsNotNone(self.hook(), "positional, delivered")
+        self.assertEqual(len(self.pos_calls), 9)
+        self.assertEqual(len(self.probes), 2, "no probe after the check")
+        self.assertEqual(self.breaker.failures, 1)
+
+    def test_case5_the_check_probe_says_nothing(self):
+        self.answers += [None, (True, True), (True, True)]
+        self.hook()
+        self.assertEqual((len(self.flag_calls), self.breaker.failures), (1, 1))
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._capability, "the memo forgot")
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets_failed, "no mark")
+        self.hook()
+        # cold, check (None), hook 2's re-probe, and hook 2's own check probe
+        self.assertEqual(len(self.probes), 4, "hook 2 re-probes once")
+        self.assertEqual(len(self.flag_calls), 2, "and makes a flag call, as today")
+
+    def test_case6_residual_downgrade_after_the_mark(self):
+        self.answers += [(True, True)]      # check probe: marked
+        self.hook()
+        self.assertIs(ct_wisdom_live.targets_failed(FAKE_CT), True)
+        self.pos_failure = "exit"           # the build is swapped in place
+        self.hook()
+        self.hook()
+        self.assertEqual(self.breaker.failures, 3, "three charges in the window (Q4)")
+        self.assertTrue(ct_wisdom_live._BREAKER.is_open())
+        self.assertEqual(len(self.probes), 2, "no probe while the mark holds")
+        self.answers += [(False, False)]    # --help now exits 2
+        _age_mark(FAKE_CT)
+        self.age_breaker()
+        before = len(self.calls)
+        self.assertIsNone(self.hook())
+        self.assertEqual(len(self.probes), 3, "the TTL re-probe found the new build")
+        self.assertIs(ct_wisdom_live._capability[FAKE_CT], False)
+        self.assertEqual(len(self.calls), before, "capability_missing: no CT call")
+        self.assertEqual(self.breaker.failures, 3, "and no charge")
+
+    def test_the_check_probe_runs_after_the_query_is_settled(self):
+        """Case 3's prefetch 1 on a real thread: the check probe's --help
+        blocks, the transform still returns and records `exit` (not a budget
+        miss) while the provisional mark holds."""
+        started = threading.Event()
+        threads = []
+
+        def real_spawn(target):
+            t = threading.Thread(target=target, daemon=True)
+            threads.append(t)
+            t.start()
+
+        orig_spawn = dlv._spawn
+        dlv._spawn = real_spawn
+        # a real thread needs the real clock (the transform's wait deadline)
+        orig_clock = dlv._clock
+        dlv._clock = time.monotonic
+        self.addCleanup(setattr, dlv, "_clock", orig_clock)
+        orig_wait = dlv._wait
+        dlv._wait = _REAL_DLV_WAIT
+        self.addCleanup(setattr, dlv, "_wait", orig_wait)
+        self.addCleanup(setattr, dlv, "_spawn", orig_spawn)
+        orig_probe = getattr(ct_wisdom_live, "probe_match_help", None)
+        calls = []
+
+        def blocking_probe(ct_path):
+            calls.append(ct_path)
+            if len(calls) == 1:
+                return (True, True)         # cold probe
+            started.set()
+            self.release.wait(10)           # the check probe
+            return (False, False)
+
+        ct_wisdom_live.probe_match_help = blocking_probe
+        self.addCleanup(_restore_or_delete, ct_wisdom_live, "probe_match_help", orig_probe)
+        self.assertIsNone(self.hook())
+        self.assertEqual(self.skips[-1:], ["exit"], "the class is exit, not budget")
+        self.assertTrue(started.wait(5), "the check probe never started")
+        self.assertFalse(self.release.is_set())
+        self.assertIs(ct_wisdom_live.has_target_flags(FAKE_CT), False,
+                      "the provisional mark holds while the probe runs")
+        self.release.set()
+        for t in threads:
+            t.join(5)
+            self.assertFalse(t.is_alive())
+        self.assertIs(ct_wisdom_live._capability[FAKE_CT], False)
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets_failed)
 
 
 if __name__ == "__main__":
