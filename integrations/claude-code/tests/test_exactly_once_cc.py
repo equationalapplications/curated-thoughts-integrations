@@ -103,7 +103,9 @@ class TestExactlyOnceClaudeCode(unittest.TestCase):
         corrections = []
         if exclude and rng.random() < 0.3:
             corrections.append(item(rng.choice(UNIVERSE), supersedes=[rng.choice(exclude)]))
-        return {"entries": entries, "corrections": corrections}, None
+        sent = kind is not None and (
+            kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+        return {"entries": entries, "corrections": corrections}, None, sent
 
     def session_start(self, sid, source):
         return cc.session_start({"session_id": sid, "hook_event_name": "SessionStart",

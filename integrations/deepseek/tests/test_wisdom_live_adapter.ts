@@ -885,6 +885,42 @@ describe('activity target flags with downgrade re-probe', () => {
     }
   });
 
+  it('any timeout_or_exit resets, flag form or not (unconditional pin, sentFlagForm in the result)', async () => {
+    const root = realRoot();
+    try {
+      const log: SpawnRecord[] = [];
+      const spawn: SpawnFn = (spec) => {
+        log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+        if (spec.args[2] === '--help') return Promise.resolve(spawnOutcome({ stdout: HELP_WITH_FLAGS }));
+        return Promise.resolve(spawnOutcome({ code: 1 })); // every match call fails
+      };
+      const { a } = adapter({ spawnFn: spawn, discover: () => ({ path: process.execPath, failure: null }) });
+      // Flag form actually sent: resets (and reports true).
+      const flagRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(flagRes.outcome).toBe('timeout_or_exit');
+      expect(flagRes.sentFlagForm).toBe(true);
+      expect(log.filter(isHelp)).toHaveLength(1); // the re-probe happens on the NEXT call
+      // Positional fallback (an unsafe root: no cwd was ever set): also
+      // resets, despite sentFlagForm false.
+      const posRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ct-dsh-unsafe-root-nonexistent') });
+      expect(posRes.outcome).toBe('timeout_or_exit');
+      expect(posRes.sentFlagForm).toBe(false);
+      // The unsafe root keeps this call positional + timing out inside the
+      // fake spawn; the assertion target is the probe count, not the timeout
+      // mechanics — if root-safety handling changes, revisit this fixture.
+      expect(log.filter(isHelp)).toHaveLength(2); // re-probed before the positional call: deepseek resets on ANY timeout_or_exit
+      // The positional call's OWN reset only shows on a THIRD call: if the
+      // opencode/openclaw sentFlagForm gate were ever ported here, the probe
+      // count would stay 2 and this assertion would fail.
+      const thirdRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ct-dsh-unsafe-root-nonexistent') });
+      expect(thirdRes.outcome).toBe('timeout_or_exit');
+      expect(thirdRes.sentFlagForm).toBe(false);
+      expect(log.filter(isHelp)).toHaveLength(3); // the positional timeout itself forced this re-probe
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('two concurrent first calls: the probe count is today\'s (no cross-call dedup)', async () => {
     const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
     const log: SpawnRecord[] = [];
@@ -898,5 +934,43 @@ describe('activity target flags with downgrade re-probe', () => {
       a.wisdomMatch('q2', 1, []),
     ]);
     expect(log.filter(isHelp)).toHaveLength(2);
+  });
+
+  // Task 8 (#107 item 3): SpawnLike carries no env field — core consumes env
+  // for rootCwdOk only. cwd + the `--path=` argv tail together prove env
+  // reached the core safety check: rootCwdOk fails closed without it
+  // (root_cwd.ts:45) and a failed check downgrades the argv to the positional
+  // tail. DSH stores env as a PLAIN VALUE (`this.env = deps.env`), so the
+  // negative case injects `env: undefined` — a function would be truthy and
+  // defined and the negative would fail against correct code.
+  it('passes cwd to the spawn for a safe root (positive)', async () => {
+    const root = realRoot();
+    try {
+      const log: SpawnRecord[] = [];
+      const { a } = adapter({ spawnFn: fakeCt({ help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null }, log) });
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      expect(log.some((r) => r.args.at(-1) === '--path=q'), 'adapter never sent the flag form').toBe(true);
+      const spec = log.find((r) => r.args.at(-1) === '--path=q')!;
+      expect(spec.cwd).toBe(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fail-closed negative: env unavailable → no cwd, positional tail', async () => {
+    const root = realRoot();
+    try {
+      const log: SpawnRecord[] = [];
+      const { a } = adapter({
+        spawnFn: fakeCt({ help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null }, log),
+        env: undefined, // plain-value env: `this.env` is undefined at check time
+      } as Partial<AdapterDeps>);
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => !isHelp(r))!;
+      expect(rec.cwd).toBeUndefined();
+      expect(rec.args.includes('--path=q')).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

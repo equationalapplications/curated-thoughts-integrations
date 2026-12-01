@@ -654,20 +654,20 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     exclude: string[],
     signal?: AbortSignal,
     target?: ActivityTarget,
-  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
-    if (this.capabilityAbsent) return { outcome: 'timeout_or_exit' };
+  ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
+    if (this.capabilityAbsent) return { outcome: 'timeout_or_exit', sentFlagForm: false };
     const { path } = this.discover();
-    if (path === null) return { outcome: 'spawn' };
+    if (path === null) return { outcome: 'spawn', sentFlagForm: false };
     if (this.probedPath !== path) {
       // Capability gate (Hermes has_match_capability parity), once per
       // accepted path: a per-turn probe would add a spawn and up to 3 s of
       // pre-LLM latency on top of the 3 s match budget every turn.
       const probe = await this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000, ...(signal ? { signal } : {}) });
-      if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted' };
-      if (probe.spawnError || probe.timedOut) return { outcome: 'spawn' };
+      if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted', sentFlagForm: false };
+      if (probe.spawnError || probe.timedOut) return { outcome: 'spawn', sentFlagForm: false };
       if (probe.code !== 0) {
         this.capabilityAbsent = true; // deterministic absence: latch OFF for the process
-        return { outcome: 'timeout_or_exit' };
+        return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
       this.probedPath = path;
       // Whether the ct understands the `--<kind>=<query>` target form: read
@@ -695,7 +695,10 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
     // re-probe would spend the next query's budget.
-    if (opts !== undefined && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+    // sentFlagForm true implies a target was requested (core derives it from
+    // opts?.kind — packages/ct-wisdom-core/src/match.ts), so this gates the
+    // reset on a genuine flag-form call.
+    if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.probedPath = null;
       this.targetFlags = false;
     }

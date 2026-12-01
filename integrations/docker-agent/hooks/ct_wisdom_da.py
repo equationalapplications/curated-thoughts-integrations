@@ -298,6 +298,25 @@ def save_store(wdir, session_id, store):
 locked = ct_hook_store.locked
 
 
+def _release_recent_key(wdir, sid, key):
+    """A started activity got no genuine answer: forget its key so a later
+    step can try again after an install/upgrade (owner ruling 2026-11-30;
+    CC `_release_key` parity for the find_ct failure path — the
+    implemented scope, owner-confirmed 2026-12-01 (#111); budget,
+    activity_targets, and match failures keep the key spent). Re-reads the
+    store under the lock and removes only `key` if still present, so keys
+    appended by concurrent steps between Phase A and Phase B stay intact.
+    Never raises."""
+    try:
+        with locked(session_path(wdir, sid)):
+            cur = load_store(wdir, sid)
+            if cur is not None and key in cur["recent_keys"]:
+                cur["recent_keys"].remove(key)
+                save_store(wdir, sid, cur)
+    except Exception:
+        logger.debug("wisdom-da: activity key release failed", exc_info=True)
+
+
 def prune(wdir, now=None, max_age=STORE_MAX_AGE):
     """Remove session stores not touched in max_age (lock files are kept:
     see ct_hook_store)."""
@@ -864,7 +883,7 @@ def user_prompt_submit(payload, view):
     if deadline - _clock() < ct_wisdom_live.LIVE_TIMEOUT:
         breaker.record_failure()
         return _skip(view, sid, "budget", channel=channel, record=True, query=query)
-    result, rclass = ct_wisdom_live.match_wisdom(
+    result, rclass, _sent = ct_wisdom_live.match_wisdom(
         path, query, ct_wisdom_live.LIVE_MAX_PER_TURN, exclude)
     if rclass is not None:
         _after_ct_failure(wdir, rclass, breaker)
@@ -1050,6 +1069,7 @@ def tool_response_transform(payload, view):
     if run_activity:
         path, fclass = find_ct(wdir, view, need_match=True)
         if path is None:
+            _release_recent_key(wdir, sid, key)
             _skip(view, sid, fclass, channel="activity", record=True, **act_base)
         else:
             flags, tclass = activity_targets(wdir, view, path)
@@ -1058,13 +1078,12 @@ def tool_response_transform(payload, view):
             else:
                 kind = ct_wisdom_activity.target_kind(activity) if flags else None
                 cwd = activity.root if kind == "path" else None
-                # A true flag call: a `--path=` match only ran the flags when
-                # root_cwd_ok allowed it — otherwise match_wisdom silently fell
-                # back to the positional form, and an exit from THAT call says
-                # nothing about the flags.
-                flag_call = kind is not None and (
-                    kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
-                act_result, rclass = ct_wisdom_live.match_wisdom(
+                # match_wisdom reports which form it actually sent
+                # (3-tuple): a `--path=` match only ran the flags when the
+                # root passed the safety check at spawn time; an exit from a
+                # positional fallback says nothing about the flags. The
+                # report, not a pre-call guess, drives the reaction below.
+                act_result, rclass, flag_call = ct_wisdom_live.match_wisdom(
                     path, query, ct_wisdom_activity.ACTIVITY_MAX_PER_STEP, exclude,
                     kind=kind, cwd=cwd)
                 if rclass is not None:

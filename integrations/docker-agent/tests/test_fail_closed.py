@@ -424,6 +424,10 @@ class TargetFlagTests(unittest.TestCase):
         # covers the per-run project path).
         self.assertEqual(len(store["recent_keys"]), 1, "the key stays spent")
         self.assertTrue(store["recent_keys"][0].startswith('["file", '))
+        # IMPLEMENTED SCOPE, OWNER-CONFIRMED 2026-12-01 (#111): the release
+        # covers the find_ct failure path only. This pin (a capability_missing
+        # from the activity_targets probe) documents the paths that still keep
+        # the key spent; Claude Code releases there.
 
     def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
         # Also covers a wrapper whose binary sig does not change: the stored
@@ -450,6 +454,50 @@ class TargetFlagTests(unittest.TestCase):
                          "the next hook re-probes: positional")
         self.assertGreater(len([c for c in self.fake.calls if c[0] == "probe"]),
                            len(probes), "the drop forced an honest re-probe")
+
+    def test_reaction_consumes_a_reported_false_form(self):
+        """The reported form is False even though the pre-call recompute
+        (root safe, kind path) would say True: no drop, no forget, no extra
+        reaction — the report drives the reaction."""
+        self.fake.flags = True
+        self.h(llm("s1"))
+        self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
+        self.assertIs(self.cache()["targets"], True)
+        self.h(llm("s1", iteration=2))  # a new step: the next activity may run
+        # match_wisdom is replaced wholesale below; the fake's fail field
+        # (_support.py fake_match) is the only reader, and the fixture is
+        # rebuilt per test — no reset needed.
+        orig_match = self.fake.match_wisdom
+        self.fake.match_wisdom = lambda *a, **k: (None, "exit", False)
+        try:
+            self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
+        finally:
+            self.fake.match_wisdom = orig_match
+        # The `exit` class itself still charges the breaker exactly once (via
+        # _after_ct_failure); what the report gates is the drop + forget.
+        self.assertEqual(self.breaker_count(), 1,
+                         "the exit charges once; the reported fallback adds no reaction charge")
+        self.assertIs(self.cache()["targets"], True,
+                      "a reported positional fallback drops no ct.json targets")
+        self.assertEqual(self.fake.forgotten, [], "no memo forget")
+        self.assertIs(self.fake.flags, True, "the memo stays")
+
+    def test_reaction_consumes_a_reported_true_form(self):
+        self.fake.flags = True
+        self.h(llm("s1"))
+        self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
+        self.h(llm("s1", iteration=2))  # a new step: the next activity may run
+        # match_wisdom is replaced wholesale below and _support's fake is the
+        # only reader; fixtures are fresh per test, so no reset needed.
+        orig_match = self.fake.match_wisdom
+        self.fake.match_wisdom = lambda *a, **k: (None, "exit", True)
+        try:
+            self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
+        finally:
+            self.fake.match_wisdom = orig_match
+        self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
+        self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
+        self.assertEqual(self.fake.forgotten, [FakeCT.PATH], "the memo is forgotten")
 
     def test_exit_on_a_positional_fallback_keeps_targets_and_the_memo(self):
         self.fake.flags = True

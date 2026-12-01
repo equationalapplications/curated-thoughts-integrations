@@ -22,6 +22,7 @@ import {
   activityQuery,
   activitySeams,
   buildActivity,
+  renderActivityBlock,
   resetActivityCaches,
   type Activity,
 } from '@equational-applications/ct-wisdom-core';
@@ -29,6 +30,13 @@ import { openclawActivitySpec } from '../src/wisdom/activity.js';
 import { FakeCt, boot } from './fake_host.js';
 
 const ROOT = fileURLToPath(new URL('../../../tests/fixtures/', import.meta.url));
+
+/**
+ * Every form a root path can take when embedded: raw, `\\`-doubled (how
+ * JSON.stringify escapes a Windows backslash) and `/`-normalized.
+ */
+const rootForms = (root: string): string[] =>
+  [root, root.replaceAll('\\', '\\\\'), root.replaceAll('\\', '/')];
 
 interface Vector {
   name: string;
@@ -140,15 +148,52 @@ describe.skipIf(process.platform === 'win32')('OpenClaw binding × shared activi
         expect(activityQuery(activity!), c.name).toBe(c.expected_query);
         expect(activity!.line, c.name).toBe(c.expected_line);
         // `root` is process-cwd material that must never reach a log, verbose
-        // record or store (same pin as core's activity_vectors.test.ts);
-        // everything else on the Activity stays absolute-path-free.
-        const json = JSON.stringify({ ...activity, root: undefined });
-        expect(json, c.name).not.toContain(tmp);
+        // record or store (same pin as core's activity_vectors.test.ts and
+        // the opencode TS runner); every other field stays absolute-path-free.
+        // String(value) alone hides nested leaks (`[object Object]`), so each
+        // field is paired with its JSON serialization; rootForms covers the
+        // Windows `\\`-escaping forms the POSIX fixture cannot carry.
+        const a = activity!;
+        for (const [field, value] of Object.entries(a)) {
+          if (field === 'root') continue;
+          for (const form of rootForms(tmp)) {
+            expect(String(value), `${c.name}: leaked via field ${field}`).not.toContain(form);
+            expect(JSON.stringify(value), `${c.name}: leaked (JSON) via field ${field}`).not.toContain(form);
+          }
+        }
+        const masked = { ...a, root: undefined };
+        const json = JSON.stringify(masked);
+        for (const form of rootForms(tmp)) {
+          expect(json, c.name).not.toContain(form);
+        }
         for (const never of ['never sent', '/never/sent', '*.never']) expect(json, c.name).not.toContain(never);
       }
       checked++;
     }
     expect(checked).toBe(cases.length);
+  });
+});
+
+// The shared fixture carries POSIX roots and the vector runner above is
+// skipIf(win32), so the Windows `\\`-escaping forms need a synthetic case
+// built directly on every platform.
+describe('synthetic Windows-root leak pins', () => {
+  it('a Windows root never reaches any field, the masked JSON, or the rendered block', () => {
+    const a: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root: 'C:\\tmp\\ww' };
+    const forms = rootForms(a.root!);
+    for (const [field, value] of Object.entries(a)) {
+      if (field === 'root') continue;
+      for (const form of forms) {
+        expect(String(value), `leaked via field ${field}`).not.toContain(form);
+        expect(JSON.stringify(value), `leaked (JSON) via field ${field}`).not.toContain(form);
+      }
+    }
+    const masked = { ...a, root: undefined };
+    const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a);
+    for (const form of forms) {
+      expect(JSON.stringify(masked), 'masked JSON').not.toContain(form);
+      expect(block, 'rendered block').not.toContain(form);
+    }
   });
 });
 

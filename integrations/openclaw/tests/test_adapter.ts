@@ -195,7 +195,7 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
 
   interface Rec { args: string[]; cwd?: string }
 
-  function flagAdapter(help: string, opts: { env?: () => NodeJS.ProcessEnv; matchCode?: number } = {}, log: Rec[] = []): OpenClawWisdomAdapter {
+  function flagAdapter(help: string, opts: { env?: (() => NodeJS.ProcessEnv) | (() => undefined); matchCode?: number } = {}, log: Rec[] = []): OpenClawWisdomAdapter {
     const fn: SpawnFn = async (spec) => {
       log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
       if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
@@ -203,7 +203,11 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
       return ok(JSON.stringify({ entries: [], corrections: [] }), opts.matchCode ?? 0);
     };
     const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
-    return new OpenClawWisdomAdapter({ spawnFn: fn, locator, ...(opts.env ? { env: opts.env } : {}) });
+    // An `() => undefined` env source is a legal runtime shape (the getter
+    // answers undefined) but not representable in AdapterDeps — cast it
+    // through so the fail-closed negative can inject it (r2 review 4).
+    const envOpt = opts.env as (() => NodeJS.ProcessEnv) | undefined;
+    return new OpenClawWisdomAdapter({ spawnFn: fn, locator, ...(envOpt ? { env: envOpt } : {}) });
   }
 
   const isHelp = (r: Rec) => r.args.at(-1) === '--help';
@@ -306,6 +310,63 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
     expect(log.filter(isHelp)).toHaveLength(2);
   });
 
+  it('positional fallback timeout does NOT reset capability or targetFlags (sentFlagForm false)', async () => {
+    // Target present (opts defined) but the root does not exist at check
+    // time: the core sends the positional form, whose timeout says nothing
+    // about the flags — no re-probe (approved spec 2026-11-30 §Rule 3).
+    const log: Rec[] = [];
+    const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}), matchCode: 1 }, log);
+    const res = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ocl-unsafe-root-nonexistent') });
+    expect(res.outcome).toBe('timeout_or_exit');
+    expect(res.sentFlagForm).toBe(false);
+    // The positional failure implicates no flags: the next call keeps the
+    // cached probe (the old `opts !== undefined` reset re-probed here).
+    expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ocl-unsafe-root-nonexistent') })).outcome).toBe('timeout_or_exit');
+    expect(log.filter(isHelp)).toHaveLength(2); // locator identity + one probe: capability still advertised
+  });
+
+  it('true flag-form timeout still resets capability and targetFlags (sentFlagForm true)', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-flags-reset-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}), matchCode: 1 }, log);
+      const res = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(res.outcome).toBe('timeout_or_exit');
+      expect(res.sentFlagForm).toBe(true);
+      // The flag form was actually sent: the next ready() re-probes once.
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('timeout_or_exit');
+      expect(log.filter(isHelp)).toHaveLength(3); // identity + probe + one re-probe
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('cwd_gone does NOT reset capability or targetFlags (pin; sentFlagForm true)', async () => {
+    // adapter.ts keeps cwd_gone out of the reset; pin it so the sent-form
+    // narrowing cannot silently change that path (r1 review m7). The ct path
+    // must be a real file for the core's cwd_gone classification.
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-flags-gone-')));
+    try {
+      const log: Rec[] = [];
+      const fn: SpawnFn = async (spec) => {
+        log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
+        if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+        if (spec.args[2] === '--help') return ok(HELP_WITH_FLAGS);
+        rmSync(root, { recursive: true, force: true });
+        return { code: 1, stdout: '', stderr: '', spawnError: true, timedOut: false, launchError: true };
+      };
+      const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => [process.execPath], usable: () => true });
+      const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
+      const res = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(res.outcome).toBe('cwd_gone');
+      // The argv carried --path= (the root passed the check): honest report.
+      expect(res.sentFlagForm).toBe(true);
+      expect(log.filter(isHelp)).toHaveLength(2); // identity + one probe: no re-probe, flags kept
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('CRLF help still detects the flags; a --path-prefix-only help still rejects', async () => {
     const log: Rec[] = [];
     const a = flagAdapter(HELP_CRLF, { env: () => ({}) }, log);
@@ -328,6 +389,39 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
       expect(rec?.args).not.toContain('--');
       expect((await a.wisdomMatch('--max 999', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
       expect(log.filter((r) => !isHelp(r))[1].args.at(-1)).toBe('--path=--max 999');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Task 8 (#107 item 3): SpawnLike carries no env field — core consumes env
+  // for rootCwdOk only. cwd + the `--path=` argv tail together prove env
+  // reached the core safety check: rootCwdOk fails closed without it
+  // (root_cwd.ts:45) and a failed check downgrades the argv to the positional
+  // tail. OpenClaw reads env through a GETTER (`this.deps.env?.()`), so the
+  // negative case injects `env: () => undefined`.
+  it('passes cwd to the spawn for a safe root (positive)', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-env-cwd-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) }, log);
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const spec = log.find((r) => r.args.at(-1) === '--path=q')!;
+      expect(spec.cwd).toBe(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fail-closed negative: env unavailable → no cwd, positional tail', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-env-none-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => undefined }, log);
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => !isHelp(r))!;
+      expect(rec.cwd).toBeUndefined();
+      expect(rec.args.includes('--path=q')).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

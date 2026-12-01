@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import json
 import os
 import shutil
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 INTEGRATION = TESTS.parent
+
 HOOKS = INTEGRATION / "hooks"
 SCRIPTS = INTEGRATION / "scripts"
 for _p in (str(SCRIPTS), str(HOOKS)):
@@ -118,14 +120,17 @@ class FakeCT:
     def match_wisdom(self, path, text, max_n, exclude, kind=None, cwd=None):
         self.calls.append(("match", text, max_n, list(exclude)))
         self.kinds.append((kind, cwd))
+        # honest report: same decision as the real match_wisdom
+        sent = kind is not None and (
+            kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
         if self.fail:
-            return None, self.fail
+            return None, self.fail, sent
         facts = self.match(text) if callable(self.match) else self.match.get(text, [])
         if self.honor_exclude:
             facts = [f for f in facts if f["id"] not in exclude]
         corr = self.corrections.get(text, []) if isinstance(self.corrections, dict) else []
         return {"entries": [dict(f) for f in facts][:max_n],
-                "corrections": [dict(c) for c in corr], "gate": "semantic-v1:test"}, None
+                "corrections": [dict(c) for c in corr], "gate": "semantic-v1:test"}, None, sent
 
     def queries(self, kind="match"):
         return [c[1] for c in self.calls if c[0] == kind]
@@ -227,3 +232,10 @@ def updated_messages(out):
 
 def updated_response(out):
     return out["hook_specific_output"]["updated_tool_response"] if out else None
+
+
+def manifest_version():
+    """The plugin manifest's version — the single source both installer and
+    doctor tests assert against (T3 c2 m3: keep them in step)."""
+    with open(INTEGRATION / "plugin.json", encoding="utf-8") as f:
+        return json.load(f)["version"]

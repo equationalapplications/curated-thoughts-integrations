@@ -38,6 +38,12 @@ sys.path.insert(0, str(REPO / "integrations" / "hermes" / "scripts"))
 
 import ct_wisdom_activity as act  # noqa: E402
 
+
+def _root_forms(root):
+    """All textual forms a Windows root can leak in: raw, repr-escaped
+    (backslashes doubled), and slash-normalized."""
+    return {root, root.replace("\\", "\\\\"), root.replace("\\", "/")}
+
 FIELDS = {"name", "tool", "args", "cwd", "env", "fs", "expected_query", "expected_line"}
 OPTIONAL = {"key_distinct_from", "system_user", "system_home"}
 
@@ -187,7 +193,19 @@ class TestActivityTargetVectors(unittest.TestCase):
                 # diagnostic); everything else — verb, target, key, line,
                 # query — and the rendered block must stay free of the
                 # world's temp path.
-                self.assertNotIn(world.tmp, repr(a._replace(root=None)))
+                forms = _root_forms(world.tmp)
+                # Every field except root, checked dynamically: a future
+                # field that carries the root fails here automatically.
+                for fname, fval in a._asdict().items():
+                    if fname == "root":
+                        continue
+                    for form in forms:
+                        self.assertNotIn(form, str(fval),
+                                         "root leaked via field %s (%r)" % (fname, fval))
+                masked = a._replace(root=None)
+                for form in forms:
+                    self.assertNotIn(form, repr(masked))
+                    self.assertNotIn(form, str(masked))
                 # R4: the visible label is built from the same sanitized line.
                 block = act.render_activity_block(
                     {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
@@ -195,7 +213,29 @@ class TestActivityTargetVectors(unittest.TestCase):
                 if len(label) > act.LABEL_CHARS:  # display cap, never the query
                     label = label[:act.LABEL_CHARS - 1] + "…"
                 self.assertIn("_for: %s_" % label, block)
-                self.assertNotIn(world.tmp, block)
+                for form in forms:
+                    self.assertNotIn(form, block)
+
+    def test_fieldwise_pins_windows_root_synthetic(self):
+        # The activity object is constructed directly (not from the shared
+        # fixture) so the Windows forms stay distinct on Linux CI.
+        win_root = "C:\\tmp\\ww"
+        a = act.Activity(verb="ran", target="x", key="k1",
+                         line="ran x (_for: x_)", query="x", root=win_root)
+        forms = _root_forms(win_root)
+        for fname, fval in a._asdict().items():
+            if fname == "root":
+                continue
+            for form in forms:
+                self.assertNotIn(form, str(fval), "leak via %s" % fname)
+        masked = a._replace(root=None)
+        for form in forms:
+            self.assertNotIn(form, repr(masked))
+            self.assertNotIn(form, str(masked))
+        block = act.render_activity_block(
+            {"id": "f1", "title": "T", "text": "x", "provenance": "p"}, [], a)
+        for form in forms:
+            self.assertNotIn(form, block)
 
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}

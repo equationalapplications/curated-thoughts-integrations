@@ -1089,7 +1089,11 @@ class Harness(unittest.TestCase):
         def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
             self.calls.append({"text": text, "max_n": max_n, "exclude": list(exclude),
                                "kind": kind, "cwd": cwd})
-            return self.match_result
+            # honest report: same decision as the real match_wisdom
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            result, failure = self.match_result
+            return result, failure, sent
 
         for mod, name, value in [
             (ct_wisdom, "discover_ct", lambda env=None: (FAKE_CT, None)),
@@ -1759,8 +1763,10 @@ class TestMarkerHygiene(Harness):
         out, _ = self.delivered_block()
         seen = []
         orig = ct_wisdom_live.match_wisdom
-        ct_wisdom_live.match_wisdom = lambda p, text, n, ex: (
-            seen.append(text) or ({"entries": [], "corrections": []}, None))
+        ct_wisdom_live.match_wisdom = lambda p, text, n, ex, kind=None, cwd=None: (
+            seen.append(text) or ({"entries": [], "corrections": []}, None,
+                                  kind is not None and (kind != "path" or
+                                  ct_wisdom.root_cwd_ok(cwd, p, os.environ))))
         self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig)
         ct_wisdom_live.reset_session_state()
         self.addCleanup(ct_wisdom_live.reset_session_state)
@@ -2487,6 +2493,30 @@ class TestActivityTargetFlags(Harness):
         self.post(READ_RESULT, call="c2", req="r2")
         self.assertNotIn(FAKE_CT, ct_wisdom_live._targets,
                          "a true flag call's exit still forgets")
+
+    def test_reaction_consumes_a_reported_false_form(self):
+        """The reported form is False even though the pre-call recompute
+        (root safe, kind path) would say True: no memo forget — the report
+        drives the reaction (the exit itself still charges once)."""
+        breaker = self.count_breaker()
+        self.seed_targets()
+        # match_wisdom is fully mocked below; match_result would be dead here.
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", False)):
+            self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1, "the exit still charges once")
+        self.assertEqual(ct_wisdom_live._targets.get(FAKE_CT), True,
+                         "a reported positional fallback forgets no memo")
+
+    def test_reaction_consumes_a_reported_true_form(self):
+        breaker = self.count_breaker()
+        self.seed_targets()
+        # match_wisdom is fully mocked below; match_result would be dead here.
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", True)):
+            self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1, "a true flag call charges once")
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets, "the memo is forgotten")
 
     def test_timeout_on_a_flag_call_does_not_forget(self):
         breaker = self.count_breaker()

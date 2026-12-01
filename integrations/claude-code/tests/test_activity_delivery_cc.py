@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 INTEGRATION = HERE.parent
@@ -122,14 +123,17 @@ class Base(unittest.TestCase):
 
     def _match(self, path, text, max_n, exclude, kind=None, cwd=None):
         self.calls.append(("match", text, max_n, list(exclude), kind, cwd))
+        # honest report: same decision as the real match_wisdom
+        sent = kind is not None and (
+            kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
         if self.ct_fail:
-            return None, self.ct_fail
+            return None, self.ct_fail, sent
         facts = self.match(text) if callable(self.match) else self.match.get(text, [])
         if self.honor_exclude:
             facts = [f for f in facts if f["id"] not in exclude]
         corrections = [dict(c) for c in self.corrections.get(text, [])]
         return {"entries": [dict(f) for f in facts][:max_n], "corrections": corrections,
-                "gate": "semantic-v1:test"}, None
+                "gate": "semantic-v1:test"}, None, sent
 
     def queries(self):
         return [c[1] for c in self.calls if c[0] == "match"]
@@ -718,6 +722,47 @@ class TargetFlagTests(Base):
         self.assertIn("ct-fact:b1",
                       self.block(self.batch([call(args={"file_path": "src/b.py"})])))
         self.assertIs(self.calls[-1][4], "path", "still flag-capable")
+
+    def test_reaction_consumes_a_reported_false_form(self):
+        """The reported form is False even though the pre-call recompute
+        (root safe, kind path) would say True: no target drop, no memo
+        forget, no EXTRA charge beyond the exit's normal single one — the
+        report drives the reaction."""
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.assertIs(self.cache()["targets"], True)
+        # match_wisdom is replaced wholesale below; the fake's ct_fail field
+        # (test_activity_delivery_cc.py:129) is the only reader, and
+        # Base.setUp rebuilds the fixture per test — no reset needed.
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", False)):
+            self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
+        # The `exit` class itself still charges the breaker exactly once (via
+        # _after_ct_failure); what the report gates is the drop + forget.
+        self.assertEqual(self.breaker_count(), 1,
+                         "the exit charges once; the reported fallback adds no reaction charge")
+        self.assertIs(self.cache()["targets"], True,
+                      "a reported positional fallback drops no ct.json targets")
+        with ct_wisdom_live._capability_lock:
+            self.assertIs(ct_wisdom_live._targets.get(self.ct), True,
+                          "a reported positional fallback forgets no memo")
+
+    def test_reaction_consumes_a_reported_true_form(self):
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        # match_wisdom is replaced wholesale below and its fake is the only
+        # reader; fixtures are fresh per test (Base.setUp), so no reset needed.
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", True)):
+            self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
+        self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
+        self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
+        with ct_wisdom_live._capability_lock:
+            self.assertNotIn(self.ct, ct_wisdom_live._targets, "the memo is forgotten")
 
     def test_cwd_gone_records_a_skip_without_a_charge_or_a_drop(self):
         self.seed()

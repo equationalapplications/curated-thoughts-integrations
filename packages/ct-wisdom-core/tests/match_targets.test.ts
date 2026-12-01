@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync, realpathSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 
 import { hasTargetFlags, matchArgs, wisdomMatch, type SpawnFn, type SpawnLike, type SpawnOutcome } from '../src/match.js';
 
@@ -20,6 +20,34 @@ const spawnErrorOutcome = (extra: Partial<SpawnOutcome> = {}): SpawnOutcome => (
   timedOut: false,
   ...extra,
 });
+
+/** Shared helper: an existing absolute `root` and an absolute existing `ctPath`
+ * kept OUTSIDE the root, so the root can vanish without taking CT with it
+ * (needed for honest `cwd_gone` scenarios). */
+function makeRootAndCt(): { root: string; ctPath: string; cleanup: () => void } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ct-cwd-gone-root-')));
+  const ctDir = mkdtempSync(join(tmpdir(), 'ct-cwd-gone-bin-'));
+  const ctPath = join(ctDir, 'fake-ct');
+  writeFileSync(ctPath, '#!/bin/sh\nexit 0\n');
+  chmodSync(ctPath, 0o755);
+  return { root, ctPath, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(ctDir, { recursive: true, force: true }); } };
+}
+
+/** Recording fake SpawnFn: pushes the spec, resolves with `outcome`. */
+function recordingFn(record: SpawnLike[], outcome: SpawnOutcome): SpawnFn {
+  return async (spec) => {
+    record.push(spec);
+    return outcome;
+  };
+}
+
+/** Fake that deletes the effective cwd before resolving with a launch error. */
+function vanishingFn(extra: Partial<SpawnOutcome> = {}): SpawnFn {
+  return async (spec) => {
+    if (typeof spec.cwd === 'string') rmSync(spec.cwd, { recursive: true, force: true });
+    return { code: null, stdout: '', stderr: '', spawnError: true, timedOut: false, launchError: true, ...extra };
+  };
+}
 
 describe('matchArgs target kinds', () => {
   it('path: flag form, query after =, no -- separator', () => {
@@ -96,22 +124,6 @@ describe('hasTargetFlags', () => {
 });
 
 describe('wisdomMatch target calls (recording fake SpawnFn)', () => {
-  /** Fake ct (an existing absolute file, for isFile) + a safe existing root dir. */
-  function makeRootAndCt(): { root: string; ctPath: string; cleanup: () => void } {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ct-match-targets-')));
-    const ctPath = join(root, 'fake-ct');
-    writeFileSync(ctPath, '#!/bin/sh\nexit 0\n');
-    chmodSync(ctPath, 0o755);
-    return { root, ctPath, cleanup: () => rmSync(root, { recursive: true, force: true }) };
-  }
-
-  function recordingFn(record: SpawnLike[], outcome: SpawnOutcome): SpawnFn {
-    return async (spec) => {
-      record.push(spec);
-      return outcome;
-    };
-  }
-
   it('kind path with a safe cwd and env: spawns with cwd, --path=q last', async () => {
     const { root, ctPath, cleanup } = makeRootAndCt();
     try {
@@ -201,24 +213,6 @@ describe('wisdomMatch target calls (recording fake SpawnFn)', () => {
 });
 
 describe('cwd_gone outcome', () => {
-  /** The ct binary lives OUTSIDE the session root: the root may vanish without taking CT with it. */
-  function makeRootAndCt(): { root: string; ctPath: string; cleanup: () => void } {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ct-cwd-gone-root-')));
-    const ctDir = mkdtempSync(join(tmpdir(), 'ct-cwd-gone-bin-'));
-    const ctPath = join(ctDir, 'fake-ct');
-    writeFileSync(ctPath, '#!/bin/sh\nexit 0\n');
-    chmodSync(ctPath, 0o755);
-    return { root, ctPath, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(ctDir, { recursive: true, force: true }); } };
-  }
-
-  /** Fake that deletes the effective cwd before resolving with a launch error. */
-  function vanishingFn(extra: Partial<SpawnOutcome> = {}): SpawnFn {
-    return async (spec) => {
-      if (typeof spec.cwd === 'string') rmSync(spec.cwd, { recursive: true, force: true });
-      return { code: null, stdout: '', stderr: '', spawnError: true, timedOut: false, launchError: true, ...extra };
-    };
-  }
-
   it('launch error on a vanished path cwd with an existing ctPath → cwd_gone', async () => {
     const { root, ctPath, cleanup } = makeRootAndCt();
     try {
@@ -262,5 +256,59 @@ describe('cwd_gone outcome', () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe('wisdomMatch sentFlagForm', () => {
+  const outcome = { code: 0, stdout: '{}', stderr: '', spawnError: false, timedOut: false } as const;
+  const made: { cleanup(): void }[] = [];
+  afterEach(() => { for (const m of made.splice(0)) m.cleanup(); });
+  // makeRootAndCt with cleanup tracking: every tempdir in this describe is
+  // removed after its test (r1 task-review minor: the first draft leaked two
+  // tempdirs per test).
+  const makeRoot = () => { const m = makeRootAndCt(); made.push(m); return m; };
+
+  it('reports true for a safe path root', async () => {
+    const { root, ctPath } = makeRoot();
+    const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined,
+      { kind: 'path', cwd: root, env: { CURATED_BRAIN_DIR: '/b', CURATED_BRAIN_DB: '/b/db', CURATED_BRAIN_CONFIG: '/b/c' } });
+    expect(res.sentFlagForm).toBe(true);
+  });
+
+  it('reports false when env is undefined (fail closed)', async () => {
+    const { root, ctPath } = makeRoot();
+    const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined, { kind: 'path', cwd: root });
+    expect(res.sentFlagForm).toBe(false);
+  });
+
+  it('reports false for a root missing at check time', async () => {
+    const { ctPath } = makeRoot();
+    const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined,
+      { kind: 'path', cwd: join(ctPath, '..', 'nonexistent-root'), env: {} });
+    expect(res.sentFlagForm).toBe(false);
+  });
+
+  it('reports false when kind is absent', async () => {
+    const { ctPath } = makeRoot();
+    const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined, undefined);
+    expect(res.sentFlagForm).toBe(false);
+  });
+
+  it('reports true for command and pattern kinds unconditionally', async () => {
+    const { ctPath } = makeRoot();
+    for (const kind of ['command', 'pattern'] as const) {
+      const res = await wisdomMatch(ctPath, 'q', 3, [], recordingFn([], outcome), undefined, { kind });
+      expect(res.sentFlagForm).toBe(true);
+    }
+  });
+
+  it('root vanishing before spawn: cwd_gone with sentFlagForm true', async () => {
+    // r1 review B2: the root passed the check and the argv carries --path=,
+    // so the honest report is true even though the child could not start.
+    const { root, ctPath } = makeRoot();
+    const res = await wisdomMatch(ctPath, 'q', 3, [], vanishingFn(), undefined,
+      { kind: 'path', cwd: root, env: {} });
+    expect(res.outcome).toBe('cwd_gone');
+    expect(res.sentFlagForm).toBe(true);
   });
 });

@@ -1,13 +1,13 @@
 /**
  * Post-merge review of openclaw 0.3.0 → 0.3.1: one regression test per finding.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { ACTIVITY_HEADING, EXCLUDE_MAX, type SpawnFn, type SpawnLike } from '@equational-applications/ct-wisdom-core';
-import { PLUGIN_VERSION, createPlugin, processStateHolder, type StateHolder } from '../src/index.js';
+import { PLUGIN_VERSION, createPlugin, processStateHolder, resolvePluginVersion, type StateHolder } from '../src/index.js';
 import { metaRecallIds } from '../src/wisdom/activity.js';
 import { OpenClawWisdomAdapter } from '../src/wisdom/adapter.js';
 import { CtLocator } from '../src/wisdom/discover.js';
@@ -206,6 +206,64 @@ describe('8. the process-wide state key carries the package version', () => {
     expect(PLUGIN_VERSION).toBe(pkg.version);
     const g = globalThis as unknown as Record<symbol, unknown>;
     expect(g[Symbol.for(`curated-thoughts.openclaw.plugin-state@${pkg.version}`)]).toBe(processStateHolder());
+  });
+});
+
+describe('8b. resolvePluginVersion walks to the NEAREST manifest and never a decoy parent (T3 c2 M1)', () => {
+  const layout = (nearestManifest: object) => {
+    const root = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-'));
+    // decoy PARENT manifest: what the walk must never return
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'decoy-host-app', version: '9.9.9' }));
+    // the plugin's own manifest, one level down (the shipped lib/src/ depth)
+    mkdirSync(join(root, 'payload', 'lib', 'src'), { recursive: true });
+    writeFileSync(join(root, 'payload', 'package.json'), JSON.stringify(nearestManifest));
+    return { start: join(root, 'payload', 'lib', 'src'), cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  };
+
+  it('returns the nearest manifest version, skipping the decoy parent (depth-2 payload layout)', () => {
+    const { start, cleanup } = layout({ name: 'curated-thoughts-openclaw', version: '0.5.0' });
+    try {
+      expect(resolvePluginVersion(start)).toBe('0.5.0');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('throws when the nearest manifest has no version — never falls through to the parent', () => {
+    const { start, cleanup } = layout({ name: 'curated-thoughts-openclaw' });
+    try {
+      expect(() => resolvePluginVersion(start)).toThrow(/no version string/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('throws when the nearest manifest is CORRUPT — never falls through to the parent (T3 c3 M1)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-corrupt-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'decoy-host-app', version: '9.9.9' }));
+      mkdirSync(join(dir, 'payload'), { recursive: true });
+      writeFileSync(join(dir, 'payload', 'package.json'), '{ "name": "curated-thoughts-openclaw", '); // invalid JSON
+      expect(() => resolvePluginVersion(join(dir, 'payload'))).toThrow(/corrupt/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('throws when no manifest exists within the depth cap', () => {
+    // Start from a leaf deep INSIDE the temp dir: walking up from tmpdir()
+    // itself could reach a stray manifest above it on some hosts (m2, T4 c1).
+    const dir = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-none-'));
+    let leaf = dir;
+    for (let i = 0; i < 6; i++) {
+      leaf = join(leaf, `d${i}`);
+      mkdirSync(leaf);
+    }
+    try {
+      expect(() => resolvePluginVersion(leaf)).toThrow(/no package.json found/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

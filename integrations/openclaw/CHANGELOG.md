@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.5.0 — 2026-11-30
+
+- Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `true` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `false` when the positional form ran; early returns carry `false` (#104).
+- Changed: the activity adapter resets its target answer from the reported sent form on a `timeout_or_exit` — the report, not a pre-call recompute, drives the drop-and-re-probe reaction; a positional-fallback timeout no longer forces a capability re-probe (#104).
+- Changed: `PLUGIN_VERSION` is resolved at load from the nearest `package.json` above the module (previously a stale hard-coded literal that desynced the state key on release): the first manifest found wins; a versionless or corrupt nearest manifest throws at load instead of silently using a parent's version, a missing manifest climbs, and a walk that finds none within five levels throws (#104, CI-fix fallout; spec Addendum scope entry).
+
 ## 0.4.1 — 2026-11-30
 
 - Fixed: an external embed profile whose `base_url` contains `?` or `#` now WARNs "not usable as written" instead of PASSing — CT appends `/v1/embeddings` to the raw `base_url`, so the appended path would land inside the query or fragment and CT would call the wrong endpoint (#94).

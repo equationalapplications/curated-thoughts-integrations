@@ -154,7 +154,7 @@ export async function wisdomMatch(
   spawnFn: SpawnFn,
   signal?: AbortSignal,
   opts?: MatchOpts,
-): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult }> {
+): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
   // `kind: 'path'` is the only target that spawns in a working directory,
   // and only when the root passes the safety check; everything else (an
   // unsafe root included) downgrades to the exact CT 3.3.0 call: positional
@@ -164,9 +164,13 @@ export async function wisdomMatch(
   if (kind === 'path' && rootCwdOk(opts?.cwd, ctPath, opts?.env)) {
     cwd = opts?.cwd;
   }
+  // Honest report of what argv went out: did the call carry `--<kind>=<text>`?
+  // command/pattern always do; path only when the root passed the check —
+  // including a root that vanishes before spawn (still spawned with --path=).
+  const sentFlagForm = kind !== undefined && (kind !== 'path' || cwd !== undefined);
   const spec: SpawnLike = {
     command: ctPath,
-    args: matchArgs(query, max, exclude, kind !== 'path' || cwd !== undefined ? kind : undefined),
+    args: matchArgs(query, max, exclude, sentFlagForm ? kind : undefined),
     timeoutMs: TIMEOUT_MS,
     ...(signal ? { signal } : {}),
     ...(cwd !== undefined ? { cwd } : {}),
@@ -181,8 +185,8 @@ export async function wisdomMatch(
   if (outcome === 'spawn' && raw.launchError === true && cwd !== undefined && !isDir(cwd) && isFile(ctPath)) {
     outcome = 'cwd_gone';
   }
-  if (outcome !== 'ok') return { outcome };
+  if (outcome !== 'ok') return { outcome, sentFlagForm };
   const result = parseMatchStdout(raw.stdout);
-  if (result === null) return { outcome: 'timeout_or_exit' };
-  return { outcome, result };
+  if (result === null) return { outcome: 'timeout_or_exit', sentFlagForm };
+  return { outcome, result, sentFlagForm };
 }

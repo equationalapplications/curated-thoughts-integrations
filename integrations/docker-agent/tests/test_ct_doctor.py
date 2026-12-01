@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from _support import INTEGRATION, SCRIPTS
+import _support
 
 import ct_doctor
 
@@ -99,7 +100,8 @@ class RegistrationCheckTests(unittest.TestCase):
             self.assertIn(key, r.detail)
 
     def test_plugin_version_comes_from_plugin_json(self):
-        self.assertEqual(ct_doctor._plugin_version(), "0.2.1")
+        # The manifest is the source of truth; a bump must never desync this.
+        self.assertEqual(ct_doctor._plugin_version(), _support.manifest_version())
 
     def test_config_dir_resolution(self):
         saved = {k: os.environ.get(k) for k in ("DOCKER_AGENT_CONFIG_DIR", "CAGENT_CONFIG_DIR")}

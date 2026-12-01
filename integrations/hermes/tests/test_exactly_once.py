@@ -86,13 +86,22 @@ class TestExactlyOnce(unittest.TestCase):
         self.addCleanup(setattr, ct_wisdom, "run_brief", orig_brief)
         self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig_match)
 
-        def fake_match(path, text, max_n, exclude):
+        kinds = Counter()
+
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
+            # r3 gate fix: this fake kept its pre-3-tuple signature and every
+            # call raised NameError inside on_pre_llm_call's except Exception
+            # — the test ran 1196 hook failures and zero matches, vacuous.
+            # The kinds counter makes a silent hook failure visible again.
+            kinds[kind] += 1
             pool = UNIVERSE if rng.random() < 0.5 else [f for f in UNIVERSE if f not in exclude]
             entries = [item(f) for f in rng.sample(pool, min(len(pool), max_n))]
             corrections = []
             if exclude and rng.random() < 0.3:
                 corrections.append(item(rng.choice(UNIVERSE), supersedes=[rng.choice(exclude)]))
-            return {"entries": entries, "corrections": corrections}, None
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            return {"entries": entries, "corrections": corrections}, None, sent
 
         ct_wisdom_live.match_wisdom = fake_match
 
@@ -131,6 +140,10 @@ class TestExactlyOnce(unittest.TestCase):
                 counts = present_counts(system_block, history)
                 dupes = {f: n for f, n in counts.items() if n > 1}
                 self.assertEqual(dupes, {}, "session %s turn %d" % (sid, turn))
+        # The fake must have actually served matches: on_pre_llm_call swallows
+        # hook exceptions, so a broken fake would make every assertion above
+        # vacuous (r3 gate: this test ran 1196 swallowed NameErrors once).
+        self.assertGreater(kinds[None], 0, "the positional form was exercised")
 
 
 def activity_counts(text):
@@ -228,7 +241,9 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
             corrections = []
             if exclude and r.random() < 0.3:
                 corrections.append(item(r.choice(UNIVERSE), supersedes=[r.choice(exclude)]))
-            return {"entries": entries, "corrections": corrections}, None
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            return {"entries": entries, "corrections": corrections}, None, sent
 
         kinds = Counter()
         ct_wisdom_live.match_wisdom = fake_match
@@ -249,7 +264,9 @@ class TestExactlyOnceWithActivity(unittest.TestCase):
             corrections = []
             if exclude and r.random() < 0.3:
                 corrections.append(item(r.choice(UNIVERSE), supersedes=[r.choice(exclude)]))
-            return {"entries": entries, "corrections": corrections}, None
+            sent = kind is not None and (
+                kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
+            return {"entries": entries, "corrections": corrections}, None, sent
 
         kinds = Counter()
         ct_wisdom_live.match_wisdom = fake_match
