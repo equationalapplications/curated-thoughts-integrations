@@ -245,7 +245,7 @@ class TestActivityTargetVectors(unittest.TestCase):
         for fname, fval in a._asdict().items():
             if fname == "root":
                 continue
-            raw = fval if isinstance(fval, str) else str(fval)
+            raw = str(fval)  # str fields: the exact delivered value; containers: their elements' reprs
             if any(form in raw for form in forms):
                 out.append(fname)
         return out
@@ -272,6 +272,10 @@ class TestActivityTargetVectors(unittest.TestCase):
                             line="ran x (_for: x_)", query="x", root=win_root)
         twin = Twin(**base._asdict(), origin=win_root)
         self.assertEqual(self._leaking_fields(twin, _root_forms(win_root)), ["origin"])
+        # Container twin: the nested root is caught through the element repr
+        # (the doubled-backslash form), matching the TS nested case.
+        twin_nested = Twin(**base._asdict(), origin={"p": win_root})
+        self.assertEqual(self._leaking_fields(twin_nested, _root_forms(win_root)), ["origin"])
 
     def test_keys_distinct(self):
         cases = {c["name"]: c for c in load()}

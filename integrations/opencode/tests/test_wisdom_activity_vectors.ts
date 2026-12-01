@@ -62,7 +62,7 @@ const rootForms = (root: string): string[] =>
 const leakingFields = (a: object, root: string): string[] =>
   Object.entries(a as Record<string, unknown>)
     .filter(([f]) => f !== 'root')
-    .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || JSON.stringify(v).includes(form)))
+    .filter(([, v]) => rootForms(root).some((form) => String(v).includes(form) || (JSON.stringify(v) ?? '').includes(form)))
     .map(([f]) => f);
 
 /** The OpenCode call (tool, args) that carries a Hermes vector's target. */
