@@ -810,7 +810,12 @@ def drop_ct_targets(wdir, view, path):
     lost concurrent `brief` update is re-learned by the next SessionStart
     brief probe. The drop does not re-check expiry/signature; that is
     harmless, since `read_ct_cache` still treats an expired record as
-    expired."""
+    expired.
+
+    An existing `targets_failed_at` marker is intentionally KEPT here:
+    a confirmed flag failure stays positional until TTL even when the
+    follow-up check probe times out and this drop runs (PR #118 rung-3).
+    """
     try:
         with open(_ct_cache_path(wdir), encoding="utf-8") as handle:
             data = json.load(handle)
