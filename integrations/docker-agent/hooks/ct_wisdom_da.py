@@ -303,9 +303,10 @@ def _release_recent_key(wdir, sid, key):
     step can try again after an install/upgrade (owner ruling 2026-11-30;
     CC `_release_key` parity for the find_ct failure path — the
     implemented scope, pending owner confirmation (#111); budget,
-    activity_targets, and match failures keep the key spent). Re-reads the store under the lock and removes
-    only `key` if still present, so keys appended by concurrent steps between
-    Phase A and Phase B stay intact. Never raises."""
+    activity_targets, and match failures keep the key spent). Re-reads the
+    store under the lock and removes only `key` if still present, so keys
+    appended by concurrent steps between Phase A and Phase B stay intact.
+    Never raises."""
     try:
         with locked(session_path(wdir, sid)):
             cur = load_store(wdir, sid)

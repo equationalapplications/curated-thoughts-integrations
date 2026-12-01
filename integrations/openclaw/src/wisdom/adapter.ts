@@ -442,6 +442,9 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     // non-zero inside the close grace as the cancel fired says nothing about
     // the capability, and the re-probe would spend the next query's budget.
     // A `cwd_gone` launch failure says nothing either and keeps both.
+    // sentFlagForm true implies a target was requested (core derives it from
+    // opts?.kind — packages/ct-wisdom-core/src/match.ts), so this gates the
+    // reset on a genuine flag-form call.
     if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.capable = null;
       this.targetFlags = null;

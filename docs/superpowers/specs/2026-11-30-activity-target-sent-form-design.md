@@ -308,7 +308,8 @@ capture were not recorded; clean-run skips appear in the table.
 
 The clean-run counts were measured at `2b8f7f2` — before the review-fold
 commits that followed. The per-commit account below is pinned to `f3665ff`;
-the commit carrying this table is docs-only (spec/comment placements):
+the commit carrying this table also touched test comments and `_support.py`
+placements (cc/da):
 
 | Commit | Touches |
 |---|---|
