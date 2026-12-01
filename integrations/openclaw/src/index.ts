@@ -65,21 +65,31 @@ export const PLUGIN_VERSION = readPluginVersion();
  * The package.json is the version's source of truth. Its distance from this
  * module differs per layout (src/index.ts → 1 level; the shipped lib/src/
  * index.js → 2; the no-node_modules payload copy → 2), so walk up from this
- * module's directory until a package.json answers. A layout with none is a
- * packaging bug: throw rather than fall back to a stale literal.
+ * module's directory. The FIRST package.json found wins — a decoy parent
+ * manifest is never read past it — and one without a usable version is a
+ * packaging bug: throw rather than fall back to a stale literal or a parent's
+ * version.
  */
-function readPluginVersion(): string {
-  let dir = fileURLToPath(new URL('.', import.meta.url));
+export function resolvePluginVersion(startDir: string): string {
+  let dir = startDir;
   for (let depth = 0; depth < 5; depth++) {
+    let pkg: { version?: unknown };
     try {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: string };
-      if (typeof pkg.version === 'string') return pkg.version;
+      pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: unknown };
     } catch {
-      // not this level; keep climbing
+      dir = join(dir, '..'); // no manifest at this level; keep climbing
+      continue;
     }
-    dir = join(dir, '..');
+    if (typeof pkg.version !== 'string' || !pkg.version) {
+      throw new Error('openclaw plugin: package.json above the module has no version string (packaging bug)');
+    }
+    return pkg.version;
   }
   throw new Error('openclaw plugin: no package.json found above the module (packaging bug)');
+}
+
+function readPluginVersion(): string {
+  return resolvePluginVersion(fileURLToPath(new URL('.', import.meta.url)));
 }
 /**
  * First-turn worst case: ~14 s on a configured brain, ~19 s on an unconfigured

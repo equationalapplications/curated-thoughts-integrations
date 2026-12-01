@@ -17,6 +17,14 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 INTEGRATION = TESTS.parent
+
+
+def manifest_version():
+    """The plugin manifest's version — the single source both installer and
+    doctor tests assert against (T3 c2 m3: keep them in step)."""
+    import json
+    with open(INTEGRATION / "plugin.json", encoding="utf-8") as f:
+        return json.load(f)["version"]
 HOOKS = INTEGRATION / "hooks"
 SCRIPTS = INTEGRATION / "scripts"
 for _p in (str(SCRIPTS), str(HOOKS)):

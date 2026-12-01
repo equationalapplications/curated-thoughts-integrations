@@ -5,7 +5,7 @@
 ## 0.8.0 — 2026-11-30
 
 - Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `true` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `false` when the positional form ran; early returns carry `false` (#104).
-- Changed: the activity adapter's reset stays unconditional by host plan — any `timeout_or_exit` still drops the capability and target answer regardless of which form was sent; only the reported form in the result is new (#104).
+- Note: the activity adapter's reset remains unconditional by host plan — unchanged in this release; any `timeout_or_exit` still drops the capability and target answer regardless of which form was sent. The only sent-form change here is the new `sentFlagForm` result element above (#104).
 
 ## 0.7.1 — 2026-11-30
 

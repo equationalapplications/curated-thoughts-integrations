@@ -306,6 +306,10 @@ capture were not recorded; clean-run skips appear in the table.
 | integrations/deepseek | 4 failed / 388 passed (400 total) | 4 failed / 390 passed / 6 skipped (400) | persists clean |
 | integrations/opencode | 12 failed / 400 passed (415 total) | 11 failed / 404 passed / 3 skipped (418) | shrinks by 1 clean |
 
+The clean-run counts were measured at `2b8f7f2` — before the five later lane
+commits (CI-fix version tests, CHANGELOG wording, the docs-only follow-up)
+landed; they do not include those commits' effects (all doc/test-only).
+
 Failure-set detail:
 
 - **deepseek (4 → 4, persists, set shifted by 1):** clean env fails

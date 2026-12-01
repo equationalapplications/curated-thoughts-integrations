@@ -245,8 +245,12 @@ def test_match_wisdom_reports_sent_flag_form(self):
     # vanishing root (r2 review): the root exists at check time so the argv
     # carries --path=, and is removed INSIDE the run handler before the child
     # spawns — removing it before the call would fail root_cwd_ok at check
-    # and report False with the positional form instead.
-    with self._patch_run(remove_cwd_before_spawn=True):  # adapt to the file's helper
+    # and report False with the positional form instead. The real mechanism
+    # shipped in integrations/hermes/tests/test_ct_wisdom_live.py
+    # test_match_wisdom_reports_sent_flag_form (~:439-456): a `vanish(cmd, …)`
+    # run-patch that os.rmdir's self.root then raises OSError, installed via
+    # the file's real `_patch_run` helper.
+    with self._patch_run(vanish):  # vanish: remove root, raise OSError — see the shipped test above
         _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
     self.assertEqual(cls, "cwd_gone")
     self.assertTrue(sent)
