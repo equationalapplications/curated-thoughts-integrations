@@ -86,7 +86,14 @@ class TestExactlyOnce(unittest.TestCase):
         self.addCleanup(setattr, ct_wisdom, "run_brief", orig_brief)
         self.addCleanup(setattr, ct_wisdom_live, "match_wisdom", orig_match)
 
-        def fake_match(path, text, max_n, exclude):
+        kinds = Counter()
+
+        def fake_match(path, text, max_n, exclude, kind=None, cwd=None):
+            # r3 gate fix: this fake kept its pre-3-tuple signature and every
+            # call raised NameError inside on_pre_llm_call's except Exception
+            # — the test ran 1196 hook failures and zero matches, vacuous.
+            # The kinds counter makes a silent hook failure visible again.
+            kinds[kind] += 1
             pool = UNIVERSE if rng.random() < 0.5 else [f for f in UNIVERSE if f not in exclude]
             entries = [item(f) for f in rng.sample(pool, min(len(pool), max_n))]
             corrections = []
@@ -133,6 +140,10 @@ class TestExactlyOnce(unittest.TestCase):
                 counts = present_counts(system_block, history)
                 dupes = {f: n for f, n in counts.items() if n > 1}
                 self.assertEqual(dupes, {}, "session %s turn %d" % (sid, turn))
+        # The fake must have actually served matches: on_pre_llm_call swallows
+        # hook exceptions, so a broken fake would make every assertion above
+        # vacuous (r3 gate: this test ran 1196 swallowed NameErrors once).
+        self.assertGreater(kinds[None], 0, "the positional form was exercised")
 
 
 def activity_counts(text):
