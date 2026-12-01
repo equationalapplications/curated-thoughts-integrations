@@ -71,7 +71,14 @@ class FakeCT:
         self.honor_exclude = honor_exclude
         self.calls = []           # (kind, query, max_n, exclude)
         self.kinds = []           # (kind, cwd) of each match (Task 10)
-        self.forgotten = []       # paths passed to forget_targets
+        # (path, answer) passed to settle_flag_exit (spec 2026-12-01 D1/D2).
+        self.settled = []
+        # Paths holding the "flags failed" mark: set only by a (True, True)
+        # settle, like the real memo's `_targets_failed`.
+        self.marked = set()
+        # What the check probe (`probe_match_help`) answers: (capable, flags),
+        # or None for "said nothing" (timeout / OSError).
+        self.check_answer = (True, True)
         # The in-process target-flag memo answer (None: unknown → probe).
         self.flags = flags
         # Honest-probe pattern (Tasks 8/9): when not None, the capability
@@ -102,10 +109,24 @@ class FakeCT:
         self.calls.append(("target_flags", None, None, None))
         return self.flags
 
-    def forget_targets(self, path):
-        self.forgotten.append(path)
+    def settle_flag_exit(self, path, answer):
+        self.settled.append((path, answer))
         if path == self.PATH:
-            self.flags = None
+            self.flags = None if answer is None else False
+        if answer == (True, True):
+            self.marked.add(path)
+
+    def targets_failed(self, path):
+        return path in self.marked and self.flags is False
+
+    def probe_match_help(self, path):
+        self.calls.append(("check", None, None, None))
+        return self.check_answer
+
+    def new_hook(self):
+        """A new hook process: an empty in-process memo (spec item 3)."""
+        self.flags = None
+        self.marked.clear()
 
     def has_match_capability(self, path):
         self.calls.append(("probe", None, None, None))
@@ -141,7 +162,8 @@ def patched(fake):
     saved = (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
              ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
              ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
-             ct_wisdom_live.has_target_flags, ct_wisdom_live.forget_targets)
+             ct_wisdom_live.has_target_flags, ct_wisdom_live.settle_flag_exit,
+             ct_wisdom_live.probe_match_help, ct_wisdom_live.targets_failed)
     ct_wisdom.has_brief_capability = fake.has_brief_capability
     ct_wisdom.run_brief = fake.run_brief
     ct_wisdom.discover_ct = fake.discover_ct
@@ -149,14 +171,17 @@ def patched(fake):
     ct_wisdom.recall_wiki = fake.recall_wiki
     ct_wisdom_live.match_wisdom = fake.match_wisdom
     ct_wisdom_live.has_target_flags = fake.has_target_flags
-    ct_wisdom_live.forget_targets = fake.forget_targets
+    ct_wisdom_live.settle_flag_exit = fake.settle_flag_exit
+    ct_wisdom_live.probe_match_help = fake.probe_match_help
+    ct_wisdom_live.targets_failed = fake.targets_failed
     try:
         yield fake
     finally:
         (ct_wisdom.discover_ct, ct_wisdom_live.has_match_capability,
          ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
          ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
-         ct_wisdom_live.has_target_flags, ct_wisdom_live.forget_targets) = saved
+         ct_wisdom_live.has_target_flags, ct_wisdom_live.settle_flag_exit,
+         ct_wisdom_live.probe_match_help, ct_wisdom_live.targets_failed) = saved
 
 
 class Env:

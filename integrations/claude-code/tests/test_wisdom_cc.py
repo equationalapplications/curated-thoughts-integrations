@@ -21,6 +21,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 INTEGRATION = HERE.parent
@@ -32,6 +33,10 @@ import ct_wisdom  # noqa: E402
 import ct_wisdom_live  # noqa: E402
 
 REAL_PROBE = ct_wisdom.has_brief_capability
+# The real memo probe and the flag-failure window, read before any test patches
+# them (spec 2026-12-01 D1: the window is TARGETS_FAIL_TTL, absent before D1).
+_REAL_HAS_MATCH_CAPABILITY = ct_wisdom_live.has_match_capability
+TARGETS_FAIL_TTL = getattr(ct_wisdom_live, "TARGETS_FAIL_TTL", 3600)
 REAL_RUN_BRIEF = ct_wisdom.run_brief
 
 SID = "0b34da00-163b-41f8-bb00-04f831b7d8ff"
@@ -596,6 +601,285 @@ class CtTargetsTests(AdapterTestCase):
         cc.drop_ct_targets(self.wdir, self.view, os.path.join(self.data, "other-ct"))
         self.assertIs(self.record()["targets"], True)
 
+    # --- spec 2026-12-01 D1: the "flags failed" marker in ct.json -----------
+
+    def raw(self):
+        return json.loads(Path(cc._ct_cache_path(self.wdir)).read_text(encoding="utf-8"))
+
+    def raw_bytes(self):
+        return Path(cc._ct_cache_path(self.wdir)).read_bytes()
+
+    def set_raw(self, **changes):
+        """Rewrite fields of the raw record (a value of None removes the key)."""
+        data = self.raw()
+        for key, value in changes.items():
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        Path(cc._ct_cache_path(self.wdir)).write_text(json.dumps(data), encoding="utf-8")
+
+    def mark(self, sig="current"):
+        sig = cc._file_sig(self.ct) if sig == "current" else sig
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+
+    def replace_binary(self):
+        Path(self.ct).write_text("#!/bin/sh\n# replaced with a new size\nexit 0\n",
+                                 encoding="utf-8")
+
+    def test_mark_keeps_at_capable_and_brief_removes_targets_and_sets_the_marker(self):
+        self.write(capable=True, brief=True, targets=True)
+        before = self.raw()
+        t0 = time.time()
+        self.mark()
+        after = self.raw()
+        self.assertEqual(after["at"], before["at"])
+        self.assertIs(after["capable"], True)
+        self.assertIs(after["brief"], True)
+        self.assertNotIn("targets", after)
+        self.assertGreaterEqual(after["targets_failed_at"], t0)
+        self.assertLessEqual(after["targets_failed_at"], time.time())
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": False})
+
+    def assert_fresh_marked_record(self):
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": None, "targets": False})
+        raw = self.raw()
+        self.assertNotIn("brief", raw)
+        self.assertNotIn("targets", raw)
+        self.assertIn("targets_failed_at", raw)
+
+    def test_mark_with_no_ct_json_writes_a_fresh_record(self):
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+        self.mark()
+        self.assert_fresh_marked_record()
+
+    def test_mark_with_a_record_for_another_path_writes_a_fresh_record(self):
+        other = os.path.join(self.data, "other-ct")
+        Path(other).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cc.write_ct_cache(self.wdir, self.view, other, capable=False, brief=True,
+                          sig=cc._file_sig(other))
+        self.mark()
+        self.assert_fresh_marked_record()
+
+    def test_mark_with_a_record_past_the_max_age_writes_a_fresh_record(self):
+        self.write(capable=False, brief=True, targets=False)
+        self.set_raw(at=time.time() - cc.CT_CACHE_MAX_AGE - 10)
+        self.mark()
+        self.assert_fresh_marked_record()
+        self.assertLess(time.time() - self.raw()["at"], 60, "a fresh record: at = now")
+
+    def test_mark_with_the_binary_removed_writes_nothing_and_does_not_raise(self):
+        sig = cc._file_sig(self.ct)
+        os.remove(self.ct)
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, None)
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+
+    def test_mark_after_the_binary_changed_writes_nothing_without_a_record(self):
+        sig = cc._file_sig(self.ct)
+        self.replace_binary()
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+
+    def test_mark_after_the_binary_changed_leaves_an_old_sig_record_byte_identical(self):
+        self.write(capable=True, targets=True)
+        sig = cc._file_sig(self.ct)
+        self.replace_binary()
+        before = self.raw_bytes()
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+        self.assertEqual(self.raw_bytes(), before)
+        self.assertIsNone(self.record(), "the old record no longer matches the binary")
+
+    def test_mark_with_the_same_sig_writes(self):
+        self.write(capable=True, targets=True)
+        sig = cc._file_sig(self.ct)
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+        self.assertIs(self.record()["targets"], False)
+        self.assertIn("targets_failed_at", self.raw())
+
+    def test_mark_with_sig_none_writes_nothing_even_with_a_binary_present(self):
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, None)
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+        self.write(capable=True, targets=True)
+        before = self.raw_bytes()
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, None)
+        self.assertEqual(self.raw_bytes(), before)
+
+    def settled(self, answer, sig="current"):
+        sig = cc._file_sig(self.ct) if sig == "current" else sig
+        cc.settle_ct_flag_exit(self.wdir, self.view, self.ct, answer, sig)
+
+    def test_settle_capable_with_the_flags_writes_the_mark(self):
+        self.write(capable=True, brief=True, targets=True)
+        self.settled((True, True))
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": False})
+        self.assertNotIn("targets", self.raw())
+        self.assertIn("targets_failed_at", self.raw())
+
+    def test_settle_capable_without_the_flags_stores_targets_false_and_no_mark(self):
+        self.write(capable=True, targets=True)
+        self.settled((True, False))
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": None, "targets": False})
+        self.assertIs(self.raw()["targets"], False)
+        self.assertNotIn("targets_failed_at", self.raw())
+
+    def test_settle_not_capable_stores_capable_false_and_find_ct_skips_without_a_probe(self):
+        self.write(capable=True, targets=True)
+        self.settled((False, False))
+        self.assertEqual(self.record(), {"path": self.ct, "capable": False,
+                                         "brief": None, "targets": False})
+        self.assertNotIn("targets_failed_at", self.raw())
+        probes = []
+        self._patch(ct_wisdom_live, "has_match_capability",
+                    lambda path: probes.append(path) or True)
+        self.assertEqual(cc.find_ct(self.wdir, self.view, cc._clock() + 60),
+                         (None, "capability_missing"))
+        self.assertEqual(probes, [])
+
+    def test_settle_with_no_answer_is_drop_ct_targets(self):
+        self.write(capable=True, brief=True, targets=True)
+        self.settled(None)
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": None})
+        self.assertNotIn("targets", self.raw())
+        self.assertNotIn("targets_failed_at", self.raw())
+        # the Docker Agent / out-of-time call form: no answer and no sig
+        self.write(capable=True, brief=True, targets=True)
+        self.settled(None, sig=None)
+        self.assertIsNone(self.record()["targets"])
+        self.assertNotIn("targets_failed_at", self.raw())
+
+    def test_settle_with_sig_none_writes_nothing_for_every_answer(self):
+        self.write(capable=True, targets=True)
+        before = self.raw_bytes()
+        for answer in ((True, True), (True, False), (False, False)):
+            with self.subTest(answer=answer):
+                self.settled(answer, sig=None)
+                self.assertEqual(self.raw_bytes(), before)
+
+    def test_settle_never_raises(self):
+        self.write(capable=True, targets=True)
+        for answer in (None, (True, True), (True, False), (False, False)):
+            with self.subTest(answer=answer):
+                with mock.patch.object(cc, "_atomic_write", side_effect=OSError("disk")):
+                    self.settled(answer)
+        os.remove(cc._ct_cache_path(self.wdir))
+        for answer in (None, (True, True), (True, False), (False, False)):
+            with self.subTest(no_file=answer):
+                self.settled(answer)
+        os.remove(self.ct)
+        for answer in (None, (True, True), (True, False), (False, False)):
+            with self.subTest(no_binary=answer):
+                self.settled(answer, sig=None)
+
+    def test_a_lost_mark_does_not_raise_and_the_next_activity_targets_probes_once(self):
+        probes = []
+
+        def probe(path):
+            probes.append(path)
+            with ct_wisdom_live._capability_lock:
+                ct_wisdom_live._targets[path] = True
+            return True
+
+        self._patch(ct_wisdom_live, "has_match_capability", probe)
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        with mock.patch.object(cc, "_atomic_write", side_effect=OSError("disk")):
+            self.mark()
+        self.assertFalse(os.path.exists(cc._ct_cache_path(self.wdir)))
+        ct_wisdom_live.reset_capability_cache()  # a new hook process
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (True, None))
+        self.assertEqual(probes, [self.ct])
+
+    def test_find_ct_with_a_live_memo_mark_stores_capable_and_no_targets_key(self):
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self._patch(ct_wisdom_live, "has_match_capability", _REAL_HAS_MATCH_CAPABILITY)
+        self.write(brief=True)  # brief-only: find_ct reaches its write
+        ct_wisdom_live.mark_targets_failed(self.ct)
+        self.assertEqual(cc.find_ct(self.wdir, self.view, cc._clock() + 60), (self.ct, None))
+        raw = self.raw()
+        self.assertIs(raw["capable"], True)
+        self.assertNotIn("targets", raw)
+        self.assertIsNot(self.record()["targets"], False)
+
+    def test_read_ct_cache_window_in_ttl_is_false(self):
+        self.write(capable=True, brief=True)
+        self.set_raw(targets_failed_at=time.time() - 10)
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": False})
+
+    def test_read_ct_cache_after_the_ttl_is_unknown(self):
+        self.write(capable=True)
+        self.set_raw(targets_failed_at=time.time() - TARGETS_FAIL_TTL - 1)
+        self.assertIsNone(self.record()["targets"])
+        self.assertIs(self.record()["capable"], True)
+
+    def test_read_ct_cache_future_timestamp_is_unknown(self):
+        self.write(capable=True)
+        self.set_raw(targets_failed_at=time.time() + 600)
+        self.assertIsNone(self.record()["targets"])
+
+    def test_a_targets_true_field_beside_an_in_window_marker_still_reads_false(self):
+        self.write(capable=True, targets=True)
+        self.set_raw(targets_failed_at=time.time() - 10)
+        self.assertIs(self.raw()["targets"], True)
+        self.assertIs(self.record()["targets"], False)
+
+    def test_a_non_numeric_marker_is_ignored(self):
+        self.write(capable=True, targets=True)
+        for bad in (True, False, "now", None):
+            with self.subTest(marker=bad):
+                data = self.raw()
+                data["targets_failed_at"] = bad
+                Path(cc._ct_cache_path(self.wdir)).write_text(json.dumps(data),
+                                                              encoding="utf-8")
+                self.assertIs(self.record()["targets"], True)
+
+    def test_a_brief_write_keeps_the_marker(self):
+        self.write(capable=True, targets=True)
+        self.mark()
+        marker = self.raw()["targets_failed_at"]
+        self.write(brief=True)
+        self.assertEqual(self.raw()["targets_failed_at"], marker)
+        self.assertNotIn("targets", self.raw())
+        self.assertEqual(self.record(), {"path": self.ct, "capable": True,
+                                         "brief": True, "targets": False})
+
+    def test_a_probe_write_with_a_new_targets_value_drops_the_marker(self):
+        for new in (True, False):
+            with self.subTest(targets=new):
+                self.write(capable=True, targets=True)
+                self.mark()
+                self.assertIn("targets_failed_at", self.raw())
+                self.write(capable=True, targets=new)
+                self.assertNotIn("targets_failed_at", self.raw())
+                self.assertIs(self.raw()["targets"], new)
+                self.assertIs(self.record()["targets"], new)
+
+    def test_the_older_cti_merge_drops_the_marker_and_reads_targets_unknown(self):
+        self.write(capable=True, brief=True, targets=True)
+        self.mark()
+        old = self.raw()
+        # today's (pre-marker) merge: copies only capable, brief and targets
+        merged = {"path": old["path"], "sig": old["sig"], "at": old["at"], "view": old["view"]}
+        for key in ("capable", "brief", "targets"):
+            if isinstance(old.get(key), bool):
+                merged[key] = old[key]
+        Path(cc._ct_cache_path(self.wdir)).write_text(json.dumps(merged), encoding="utf-8")
+        self.assertNotIn("targets_failed_at", self.raw())
+        self.assertNotIn("targets", self.raw())
+        self.assertIsNone(self.record()["targets"])
+
+    def test_a_sig_change_drops_the_marked_record(self):
+        self.write(capable=True, targets=True)
+        self.mark()
+        self.replace_binary()
+        self.assertIsNone(self.record())
+
 
 class ActivityTargetsTests(AdapterTestCase):
     """Task 9: `activity_targets` answers in order — the in-process memo,
@@ -681,6 +965,37 @@ class ActivityTargetsTests(AdapterTestCase):
         deadline = cc._clock() + budget + 0.05
         self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct, deadline),
                          (True, None))
+        self.assertEqual(self.probes, [self.ct])
+
+    # --- spec 2026-12-01 D1, "Which store answers": the two stores disagree --
+
+    def test_memo_mark_expired_and_ct_json_mark_in_window_is_positional_without_a_probe(self):
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        # a mark set at a fake clock far in the past: expired under the real one
+        ct_wisdom_live.mark_targets_failed(self.ct, clock=lambda: -10 * TARGETS_FAIL_TTL)
+        sig = cc._file_sig(self.ct)
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=True, sig=sig)
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (False, None))
+        self.assertEqual(self.probes, [])
+
+    def test_memo_mark_in_window_and_ct_json_mark_expired_is_positional_then_one_probe(self):
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        sig = cc._file_sig(self.ct)
+        cc.write_ct_cache(self.wdir, self.view, self.ct, capable=True, sig=sig)
+        cc.mark_ct_targets_failed(self.wdir, self.view, self.ct, sig)
+        path = cc._ct_cache_path(self.wdir)
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data["targets_failed_at"] = time.time() - TARGETS_FAIL_TTL - 1
+        Path(path).write_text(json.dumps(data), encoding="utf-8")
+        ct_wisdom_live.mark_targets_failed(self.ct)
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (False, None))
+        self.assertEqual(self.probes, [])
+        ct_wisdom_live.reset_capability_cache()  # a new hook process
+        self.assertEqual(cc.activity_targets(self.wdir, self.view, self.ct,
+                                             cc._clock() + 60), (True, None))
         self.assertEqual(self.probes, [self.ct])
 
 

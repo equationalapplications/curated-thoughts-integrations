@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.1 — 2026-12-01
+
+- Fixed: path targets are sent untrimmed through `ct-wisdom-core` — the `--path=` value is the computed target. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
+
 ## 0.8.0 — 2026-11-30
 
 - Changed: `wisdomMatch` reports the sent match form as a `sentFlagForm` element of its result: `true` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `false` when the positional form ran; early returns carry `false` (#104).

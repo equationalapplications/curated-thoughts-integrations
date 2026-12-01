@@ -189,6 +189,11 @@ class TestActivityTargetVectors(unittest.TestCase):
                     continue
                 self.assertIsNotNone(a)
                 self.assertEqual(act.query_for(a), case["expected_query"])
+                if a.verb in ("read", "write", "edit"):
+                    self.assertEqual(
+                        act.query_for(a), a.query,
+                        "the --path= value would differ from the computed "
+                        "target (INTENT rule 9; spec 2026-12-01 D4): %r" % (case["name"],))
                 self.assertEqual(a.line, case["expected_line"])
                 # root is process-cwd material by design (namedtuple repr is
                 # diagnostic); everything else — verb, target, key, line,
@@ -214,6 +219,11 @@ class TestActivityTargetVectors(unittest.TestCase):
                 self.assertIn("_for: %s_" % label, block)
                 for form in forms:
                     self.assertNotIn(form, block)
+
+    def test_whitespace_only_path_target_sends_nothing(self):
+        a = act.Activity(verb="read", target="   ", key="k1",
+                         line="read    ", query="   ")
+        self.assertEqual(act.query_for(a), "")
 
     def test_fieldwise_pins_windows_root_synthetic(self):
         # The activity object is constructed directly (not from the shared

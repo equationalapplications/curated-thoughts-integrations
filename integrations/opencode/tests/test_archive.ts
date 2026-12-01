@@ -45,11 +45,25 @@ let pythonYamlAvailable = true;
 const PNPM = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 const SHELL = process.platform === 'win32' ? { shell: true as const } : {};
 
-function run(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): string {
+// Explicit per-`it` timeouts for spawning cases: vitest's 5 s default is below
+// what a cold `tsc` costs. Each `it` budget = its child limit + IT_MARGIN, so
+// the child's own timeout (with its error) fires before vitest kills the test.
+const IT_MARGIN = 10_000;
+// Measured by Step M from CI run 46724970682 (six opencode jobs): >= 3x the
+// slowest observed run, rounded up to the next 10 s, floor 60_000, cap
+// 120_000 (the beforeAll budget).
+const TSC_TIMEOUT = 60_000;
+
+function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {},
+): string {
   return execFileSync(cmd === 'pnpm' ? PNPM : cmd, args, {
     cwd: opts.cwd ?? REPO_ROOT,
     encoding: 'utf8',
     env: opts.env,
+    ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
     ...(cmd === 'pnpm' ? SHELL : {}),
   }).trim();
 }
@@ -188,16 +202,25 @@ describe('release archive (ct_ci.py package)', () => {
     // Both artifacts must at least carry everything package.json#files claims;
     // the manifest archive may carry more (README, integration.yaml), never less.
     const files: string[] = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8')).files;
-    const tsc = spawnSync(PNPM, ['exec', 'tsc', '--noEmit'], { cwd: PKG_ROOT, encoding: 'utf8', ...SHELL });
-    expect(tsc.status, tsc.stderr).toBe(0);
+    const tscStart = Date.now();
+    const tsc = spawnSync(PNPM, ['exec', 'tsc', '--noEmit'], {
+      cwd: PKG_ROOT,
+      encoding: 'utf8',
+      timeout: TSC_TIMEOUT,
+      ...SHELL,
+    });
+    console.log(`[test_archive] tsc child: ${Date.now() - tscStart} ms (limit ${TSC_TIMEOUT} ms)`);
+    expect(tsc.status, `${tsc.stderr}${tsc.error ? ` ${String(tsc.error)}` : ''}`).toBe(0);
     for (const claimed of files) {
       expect(existsSync(join(PKG_ROOT, claimed)), `package.json#files claims ${claimed}`).toBe(true);
     }
-  });
+  }, TSC_TIMEOUT + IT_MARGIN);
 
   it('pnpm pack carries the same payload the release archive carries', () => {
     expect(packedNpm, 'pnpm pack tarball should exist').not.toBe('');
-    const listing = run('tar', ['-tzf', packedNpm]);
+    const tarStart = Date.now();
+    const listing = run('tar', ['-tzf', packedNpm], { timeout: 60_000 });
+    console.log(`[test_archive] tar child: ${Date.now() - tarStart} ms (limit 60000 ms)`);
     const npmFiles = listing
       .split('\n')
       // bsdtar on Windows lists members with path separators.
@@ -207,7 +230,7 @@ describe('release archive (ct_ci.py package)', () => {
     for (const rel of ARCHIVE_FILES) {
       expect(npmFiles, `${rel} in pnpm pack output`).toContain(rel);
     }
-  });
+  }, 60_000 + IT_MARGIN);
 });
 
 describe('the unpacked archive runs with no node_modules (the real user situation)', () => {
@@ -252,7 +275,7 @@ describe('the unpacked archive runs with no node_modules (the real user situatio
     expect(output).not.toContain('ERR_MODULE_NOT_FOUND');
     expect(output).not.toContain('Cannot find package');
     expect(proc.status, output).toBe(0);
-  });
+  }, 60_000 + IT_MARGIN);
 
   it('node lib/scripts/ct_doctor.js check runs; only the pre-flight check degrades without better-sqlite3', (ctx) => {
     requireArchive(ctx);
@@ -274,7 +297,7 @@ describe('the unpacked archive runs with no node_modules (the real user situatio
     expect([0, 1, 2, 3]).toContain(proc.status);
     // It produced per-check output rather than a stack trace.
     expect(output).toMatch(/check|PASS|WARN|FAIL|UNKNOWN/i);
-  });
+  }, 60_000 + IT_MARGIN);
 
   it('node lib/scripts/install.js runs its preview with jsonc-parser bundled', (ctx) => {
     requireArchive(ctx);
@@ -291,7 +314,7 @@ describe('the unpacked archive runs with no node_modules (the real user situatio
     expect(output).not.toContain('Cannot find package');
     expect(output).toContain('PREVIEW');
     expect([0, 1, 2, 3]).toContain(proc.status);
-  });
+  }, 60_000 + IT_MARGIN);
 });
 
 export { archiveBuilt, archiveBuildError };

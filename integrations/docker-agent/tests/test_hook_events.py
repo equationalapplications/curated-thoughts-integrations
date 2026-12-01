@@ -158,7 +158,10 @@ class EntryPointTests(unittest.TestCase):
     def run_proc(self, stdin, extra_env=None):
         e = Env()
         try:
-            env = dict(os.environ, DOCKER_AGENT_DATA_DIR=e.root, PATH="/nonexistent")
+            # Hermetic: the child must not inherit the caller's CT_WISDOM_*
+            # knobs (CT_WISDOM_VERBOSE=1 in the shell adds a system_message).
+            env = {k: v for k, v in os.environ.items() if not k.startswith("CT_WISDOM_")}
+            env.update(DOCKER_AGENT_DATA_DIR=e.root, PATH="/nonexistent")
             env.update(extra_env or {})
             return subprocess.run([sys.executable, self.SCRIPT], input=stdin.encode(),
                                   capture_output=True, env=env, timeout=60)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.2 — 2026-12-01
+
+- Fixed: path targets are sent untrimmed through `ct-wisdom-core` — the `--path=` value is the computed target. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
+
 ## 0.6.1 — 2026-12-01
 
 - Security: `cross-spawn` pinned via `pnpm.overrides` to 7.1.2, clearing Dependabot alert #43 (GHSA-ghv9-86vm-4v8m / CVE-2026-137199, CRITICAL command injection when spawning batch files on Windows). The vulnerable 7.0.6 copy is dev/tooling reach only (transitive of `@opencode-ai/sdk` via rollup); no runtime exposure. Adoption uses the CRITICAL-severity cooldown exception with an observable removal trigger (drop the override + exclusion once 7.1.2 is ≥14 days old, after 2026-12-13, and confirm native resolution still picks ≥ 7.1.2). Lockfile regenerated; manifest+lockfile-only change.

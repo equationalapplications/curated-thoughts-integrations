@@ -203,6 +203,12 @@ describe('shared activity-target vectors (Hermes parity, privacy amendments 4 an
       }
       expect(a, c.name).not.toBeNull();
       expect(activityQuery(a!), c.name).toBe(c.expected_query);
+      if (a!.verb === 'read' || a!.verb === 'write' || a!.verb === 'edit') {
+        expect(
+          activityQuery(a!),
+          `${c.name}: the --path= value would differ from the computed target (INTENT rule 9; spec 2026-12-01 D4)`,
+        ).toBe(a!.query);
+      }
       expect(a!.line, c.name).toBe(c.expected_line);
       // `root` (added Task 3) is process-cwd material: it must never reach a
       // log, verbose record or store, so it is excluded from the serialized
@@ -230,6 +236,11 @@ describe('shared activity-target vectors (Hermes parity, privacy amendments 4 an
       expect(block, c.name).toContain(`_for: ${label}_`);
     }
     expect(skipped).toBe(0);
+  });
+
+  it('a whitespace-only path target sends nothing', () => {
+    const a: Activity = { verb: 'read', target: '   ', key: 'k', line: 'read    ', query: '   ' };
+    expect(activityQuery(a)).toBe('');
   });
 
   it('key_distinct_from: equal queries, distinct local keys (one shared world)', () => {

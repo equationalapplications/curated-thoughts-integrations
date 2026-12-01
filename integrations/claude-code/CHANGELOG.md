@@ -6,6 +6,13 @@ heading format below is load-bearing: `## <version> — <date>`.
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-01
+
+- Changed: a flag-form `exit` no longer loops drop-and-re-probe. After one, the hook spawns a single `ct wisdom match --help` check probe: no capable `ct` stores `capable: false`; a capable `ct` without the flags stores `targets: false`; a capable `ct` with the flags records a `targets_failed_at` mark that reads as "no flags" for `TARGETS_FAIL_TTL` = 3600 s, then re-probes (#108).
+- Note: a downgrade that lands after the mark keeps the positional form until the mark expires: each positional call to that build exits and charges the breaker, which can reopen every 300 s (about 36 charges in the 3600 s hour). This residual cost is accepted (Q4 of the #108 spec) (#108).
+- Removed: `ct_wisdom_live.forget_targets`; `settle_flag_exit(path, None)` replaces it (#108).
+- Fixed: path targets are sent untrimmed — the `--path=` value is the computed target, so a leading space on the first folder under the root is no longer stripped. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
+
 ## 0.6.0 — 2026-11-30
 
 - Changed: `ct_wisdom_live.match_wisdom` reports the match form it actually sent as a third tuple element (`result, class, sent_flag_form`): `True` when the target flags (`--path=`/`--command=`/`--pattern=`) ran, `False` when the positional form ran; a positional-form exit says nothing about the flags (#104).

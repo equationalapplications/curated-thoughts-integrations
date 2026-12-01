@@ -65,7 +65,13 @@ fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ct-cc-scoping-XXXXXX")"
 KEEP_WORK=1 # cleared to 0 ONLY on the fully-passing path, so aborts keep the evidence
-cleanup() { [ "$KEEP_WORK" -eq 1 ] || rm -rf "$WORK"; }
+cleanup() {
+  if [ "$KEEP_WORK" -eq 1 ]; then
+    echo "failure evidence kept in: $WORK"
+  else
+    rm -rf "$WORK"
+  fi
+}
 trap cleanup EXIT
 
 HOME_S="$WORK/home"
@@ -92,14 +98,19 @@ check() { # check <name> <command...> — on failure, print the command's captur
     fails=$((fails + 1))
   fi
 }
-die() { KEEP_WORK=1; echo "FAIL setup: $*"; echo "failure evidence kept in: $WORK"; exit 1; }
+die() { KEEP_WORK=1; echo "FAIL setup: $*"; exit 1; }
 fixture_count() { # fixture_count <db> <table> <expected> — prints the real count so a failure shows the number.
-  local n; n=$(sqlite3 "$1" "select count(*) from $2")
+  # <table> is interpolated into SQL: callers pass a literal table name from
+  # this script, never a value from outside. The pattern check enforces it.
+  [[ "$2" =~ ^[a-z_]+$ ]] || { echo "fixture_count: bad table name: $2"; return 2; }
+  local n; n=$(sqlite3 "$1" "select count(*) from $2") || { echo "fixture_count: sqlite3 failed on $2"; return 2; }
   printf 'got %s, expected %s\n' "$n" "$3"
   [ "$n" -eq "$3" ]
 }
 delivered_marker() { # delivered_marker <out>: the directive's additionalContext carries the area-fact MARKER.
-  jq -r '.hookSpecificOutput.additionalContext // empty' "$1" | grep -qF 'ct-fact:a-area-fact'
+  local ctx
+  ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' "$1")" || return 1
+  [[ "$ctx" == *'ct-fact:a-area-fact'* ]]
 }
 
 # --------------------------------------------------------------------------
@@ -402,19 +413,38 @@ section 'scenario 7: leak check (checkout path in no verbose/debug record)'
 # every store/cache file under the plugin data dir. (The tap log is the
 # harness's own evidence file, not a hook log; it records only relative
 # targets and the tap's cwd.)
-grep -R -F "$CHECKOUT" \
-  "$DATA" "$OUT"/s[0-9]*.out "$OUT"/s[0-9]*.err 2>/dev/null >"$OUT/leak-hits.txt"
-rc=$? # rc 1 = no hit (pass); rc >= 2 = grep error (missing dir, unreadable file) — FAIL, do not treat as "no leak"
-if [ "$rc" -ge 2 ]; then
-  echo "FAIL  7 leak grep errored (rc=$rc); cannot prove the privacy rule:"
-  sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
-  fails=$((fails + 1))
-elif [ -s "$OUT/leak-hits.txt" ]; then
-  echo "FAIL  7 the checkout path leaked into a hook stdout/stderr stream, log or store:"
-  sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
+shopt -s nullglob
+outs=("$OUT"/s[0-9]*.out)
+errs=("$OUT"/s[0-9]*.err)
+shopt -u nullglob
+streams=()
+[ "${#outs[@]}" -gt 0 ] && streams+=("${outs[@]}")
+[ "${#errs[@]}" -gt 0 ] && streams+=("${errs[@]}")
+if [ "${#streams[@]}" -eq 0 ]; then
+  echo "FAIL  7 no captured hook stdout/stderr in $OUT; cannot prove the privacy rule"
   fails=$((fails + 1))
 else
-  echo "ok    7 no verbose record, stdout/stderr stream, debug log, store or ct.json names the checkout path"
+  echo "      7 leak grep over ${#outs[@]} .out files, ${#errs[@]} .err files and $DATA"
+  grep -R -F "$CHECKOUT" "$DATA" "${streams[@]}" \
+    2>"$OUT/leak-grep.err" >"$OUT/leak-hits.txt"
+  rc=$? # rc 1 = no hit (pass); rc >= 2 = grep error (missing dir, unreadable file) — FAIL, do not treat as "no leak"
+  if [ "$rc" -ge 2 ]; then
+    echo "FAIL  7 leak grep errored (rc=$rc); cannot prove the privacy rule:"
+    sed 's/^/      /' "$OUT/leak-grep.err" | head -5
+    # rc 2 can hide a real hit: GNU grep returns 2 on any error, even
+    # when it also matched. So show the hits too.
+    if [ -s "$OUT/leak-hits.txt" ]; then
+      echo "      … and grep also matched (a leak):"
+      sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
+    fi
+    fails=$((fails + 1))
+  elif [ -s "$OUT/leak-hits.txt" ]; then
+    echo "FAIL  7 the checkout path leaked into a hook stdout/stderr stream, log or store:"
+    sed 's/^/      /' "$OUT/leak-hits.txt" | head -5
+    fails=$((fails + 1))
+  else
+    echo "ok    7 no verbose record, stdout/stderr stream, debug log, store or ct.json names the checkout path"
+  fi
 fi
 
 echo
@@ -425,6 +455,5 @@ if [ "$fails" -eq 0 ]; then
   echo "RESULT PASS"
 else
   KEEP_WORK=1
-  echo "failure evidence kept in: $WORK"
   exit 1
 fi
