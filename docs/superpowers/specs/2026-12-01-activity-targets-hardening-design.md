@@ -224,8 +224,9 @@ that takes longer than 5 s fails the test. In isolation it passes.
   land, and its record must last until the TTL ends. Each lost write (a
   concurrent hook's write in between, or a failed file write), and each
   mark cut short when its record ages out, costs one more probe, flag call
-  and charge, and the breaker opens from this cause only if two marks in a row are lost (D1, "When the
-  marker write is lost"). Second, it counts calls made after the mark.
+  and charge, and the breaker opens from this cause only if two marks in a
+  row are lost (D1, "When the marker write is lost"). Second, it counts
+  calls made after the mark.
   Calls already in flight when the first flag call fails (concurrent hooks
   or subagents on the same `wdir`, or Hermes prefetch threads) have each
   read "flags" already, so each may fail once and be charged once. Three
@@ -459,7 +460,9 @@ same edit is made in each):
         the activity path the only probe before `activity_targets` is
         `find_ct`'s (Claude Code `_post_tool_batch` calls `find_ct` once,
         `:1083`; Docker Agent `tool_response_transform` once, `:1070`;
-        neither probes anywhere else first [V]). That probe sets
+        neither probes anywhere else first [V]). The plan pins this order
+        with a test: any probe added before `activity_targets` would make
+        the returned `sig` wrong. That probe sets
         `_targets` to `True` only beside `_capability` `True`
         (`ct_wisdom_live.py:121-125` [V]).
       - **`ct.json` hit**: the record's verified `sig`, from
@@ -550,10 +553,11 @@ same edit is made in each):
   the mark is made is the "no matching record" case above: a fresh record
   with `at` = now.)
 
-  A lost or shortened mark costs exactly what the loop costs today, once: the next hook
-  finds no answer, probes, makes one flag call, pays one charge, and marks
-  again. The in-process mark still covers the rest of the hook that made
-  it. So the bound "one failed flag call per hour" **holds only when the
+  A lost or shortened mark costs exactly what the loop costs today, once:
+  the next hook finds no answer, probes, makes one flag call, pays one
+  charge, and marks again. The in-process mark still covers the rest of the
+  hook that made it. So the bound "one failed flag call per hour" **holds
+  only when the
   marker write lands**. Each lost write adds one probe, one flag call and
   one charge. The breaker opens from this cause only if marks are lost
   **twice in a row**: three flag charges with no positional success
@@ -952,9 +956,10 @@ behavior a user sets or sees.
    (`test_removed_root_is_cwd_gone_when_ct_is_a_file`), `:398`
    (`test_removed_root_with_missing_ct_is_spawn`) and `:417`
    (`test_match_wisdom_reports_sent_flag_form`) use it [V]. Those are the
-   `def` lines; the hand-built blocks inside them are the ones P5 cites. `self.fancy` is
-   `realpath`-ed like `self.root`. After the change, every `tempfile.mkdtemp`
-   in the class is either `_mkdtemp` or a child of a `_mkdtemp` parent.
+   `def` lines; the hand-built blocks inside them are the ones P5 cites.
+   `self.fancy` is `realpath`-ed like `self.root`. After the change, every
+   `tempfile.mkdtemp` in the class is either `_mkdtemp` or a child of a
+   `_mkdtemp` parent.
 
 ### D6. Reproducible exactly-once runs (#106, item 6)
 
@@ -1185,7 +1190,10 @@ not assumed, the same way Step 0 sets `SCHED_STALL` (D6.2):
   `shell: true` start-up) under full-suite parallel load, on all three CI
   runners (`windows-latest` included) and on the developer machine.
 - `TSC_TIMEOUT` is at least 3 times the slowest time observed, rounded up
-  to the next 10 s, and never below `60_000`.
+  to the next 10 s, and never below `60_000`. It is also capped at the
+  `beforeAll` budget (`120_000`): a measured value above that means the
+  `tsc` child itself is too slow and needs its own fix, not a bigger
+  timeout.
 - The measurements and the chosen value go in the PR body. If CI later
   shows a run within a factor of 2 of the limit, the limit is raised, not
   the check dropped.
@@ -1283,7 +1291,8 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      `targets` key;
    - **no matching record** (the D1 decision): with no `ct.json` at all,
      with a record for another `path`, and with a record past
-     `CT_CACHE_MAX_AGE`, `mark_ct_targets_failed` writes a fresh record;
+     `CT_CACHE_MAX_AGE` (`= 86400`, `ct_wisdom_cc.py:80` [V]),
+     `mark_ct_targets_failed` writes a fresh record;
      `read_ct_cache` then returns `capable: True`, `targets: False`,
      `brief: None`. With the binary removed, nothing is written and it
      does not raise;
@@ -1318,7 +1327,9 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
        the answer from each source: from `ct.json` with no probe at all (a
        record with `capable: true`, `targets: true` under the old `sig`),
        and from the memo (`ct.json` holds a brief-only record, so
-       `find_ct` probes and the memo answers `activity_targets`). The old
+       `find_ct` probes — a record with no `capable` field is a cache miss:
+       `ct_wisdom_cc.py:852-854`, `ct_wisdom_da.py:458-462` [V] — and the
+       memo answers `activity_targets`). The old
        record no longer matches the new binary, so this is the "no
        matching record" branch that wrote an unchecked `capable: true`
        before this fix.
@@ -1481,9 +1492,10 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    - `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`.
 
    The signed steps (D1, "`sig` is the one the flag-form answer was
-   settled under") move one more pair: `integrations/docker-agent/tests/test_activity.py:397`
-   and `:405` patch `da.find_ct` on the activity path [V]. The activity
-   hook now calls `_find_ct_signed`, so a patch of `find_ct` there would
+   settled under") move one more pair:
+   `integrations/docker-agent/tests/test_activity.py:397` and `:405` patch
+   `da.find_ct` on the activity path [V]. The activity hook now calls
+   `_find_ct_signed`, so a patch of `find_ct` there would
    no longer take effect and the test would pass without testing
    anything. Both patch `_find_ct_signed` instead, with
    `(None, "capability_missing", None)` and `("/fake/ct", None, None)`.
