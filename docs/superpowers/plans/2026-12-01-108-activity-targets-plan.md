@@ -548,16 +548,31 @@ git push origin impl/106-exactly-once-replay
 
 **Files:** `integrations/docker-agent/tests/_support.py` (new `SeededScheduler`, `SCHED_STALL = 120`), `integrations/docker-agent/tests/test_exactly_once_da.py` (`Host.batch`, `:89-100`; new self-tests)
 
-- [ ] **Step 1: Self-tests first (red).** Main-thread pass-through (no `batch_index` → real lock, no token, no trace event; a full session's user-turn requests run with no stall); determinism (same `(seed, sched_seed)` twice → equal `(thread, event, lock)` traces and `kinds`); determinism under injected 0-50 ms unseeded sleeps before the start yield (3 runs equal); watchdog (holder sleeping past a stubbed `SCHED_STALL` between yields fails with the trace; slow-but-yielding holder over `SCHED_STALL` in total does not; a raising thread passes the token on); holder that never returns (blocks on an unset `Event` while holding the real lock; stubbed `SCHED_STALL = 2` s; fails with the dump in < 10 s, no hang). Run → red (no scheduler yet).
-- [ ] **Step 2: Implement** per D6.2: patch `da.locked` (`ct_wisdom_da.py:298`) with the wrapper; yields at start / outermost enter / outermost exit / end (nested `locked` does not yield); batch index assigned on the main thread before any start; `threading.local()` `batch_index` set as `run(i)`'s first statement (`:93-96`) and cleared in the `finally` that yields at end; pass-through for non-batch callers; pick only when `parked + ended == n`, candidates sorted by index, `rng = random.Random("%d:%d:sched:%d" % (seed, sched_seed, batch_no))`, one draw per pick; trace tuples + separate `time.monotonic()` stamps; lock = base name of the locked path; daemon watchdog per batch checking every 1 s for progress (time since last event) ≥ `SCHED_STALL` → `stalled` + abort mode; batch threads `daemon=True`; main thread loops `join(timeout=1.0)` checking `stalled` and watchdog liveness; failure message prints `seed`, `sched_seed`, `batch_no`, trace tuples; stall dump adds stamps, store state, token holder, parked/ended/neither.
-- [ ] **Step 3: Gate** — G-TMP; G-DA green.
-- [ ] **Step 4: Commit + push**
+- [x] **Step 1: Self-tests first (red).** Main-thread pass-through (no `batch_index` → real lock, no token, no trace event; a full session's user-turn requests run with no stall); determinism (same `(seed, sched_seed)` twice → equal `(thread, event, lock)` traces and `kinds`); determinism under injected 0-50 ms unseeded sleeps before the start yield (3 runs equal); watchdog (holder sleeping past a stubbed `SCHED_STALL` between yields fails with the trace; slow-but-yielding holder over `SCHED_STALL` in total does not; a raising thread passes the token on); holder that never returns (blocks on an unset `Event` while holding the real lock; stubbed `SCHED_STALL = 2` s; fails with the dump in < 10 s, no hang). Run → red (no scheduler yet).
+- [x] **Step 2: Implement** per D6.2: patch `da.locked` (`ct_wisdom_da.py:298`) with the wrapper; yields at start / outermost enter / outermost exit / end (nested `locked` does not yield); batch index assigned on the main thread before any start; `threading.local()` `batch_index` set as `run(i)`'s first statement (`:93-96`) and cleared in the `finally` that yields at end; pass-through for non-batch callers; pick only when `parked + ended == n`, candidates sorted by index, `rng = random.Random("%d:%d:sched:%d" % (seed, sched_seed, batch_no))`, one draw per pick; trace tuples + separate `time.monotonic()` stamps; lock = base name of the locked path; daemon watchdog per batch checking every 1 s for progress (time since last event) ≥ `SCHED_STALL` → `stalled` + abort mode; batch threads `daemon=True`; main thread loops `join(timeout=1.0)` checking `stalled` and watchdog liveness; failure message prints `seed`, `sched_seed`, `batch_no`, trace tuples; stall dump adds stamps, store state, token holder, parked/ended/neither.
+- [x] **Step 3: Gate** — G-TMP; G-DA green.
+- [x] **Step 4: Commit + push**
 
 ```bash
 git add integrations/docker-agent/tests/_support.py integrations/docker-agent/tests/test_exactly_once_da.py
 git commit -m "test(exactly-once): seeded cooperative scheduler at lock boundaries, progress watchdog, bounded joins (#106, spec 2026-12-01 D6.2)"
 git push origin impl/106-exactly-once-replay
 ```
+
+> **DONE 2026-12-01 (controller-verified):** commit `c0edae7` (2 files
+> +479/-5, message byte-exact, tree clean, ls-remote == HEAD). RED first:
+> 5 SeededSchedulerTests failed with ImportError (no `SeededScheduler` in
+> `_support`), pre-existing randomized tests stayed green (7 tests, 5
+> errors, exit 1). Green: G-DA **235 OK** exit 0 (230 baseline + 5 new;
+> controller re-run 30.7s). Controller conformance sweep: scheduler `run(i)`
+> sets `threading.local().batch_index` as first statement; rng key
+> `%d:%d:sched:%d` per batch_no; picks gated on parked+ended==n, candidates
+> index-sorted, one draw per pick; trace tuples + monotonic stamps; watchdog
+> 1 s tick on stamp staleness vs SCHED_STALL; daemon threads; bounded
+> `join(timeout=1.0)` loop checking `stalled` + watchdog liveness; dump
+> carries seed/sched_seed/batch_no/stalled; free-running pass-through lane
+> unchanged (`_SCHEDULER = None` default). Scheduler self-tests green twice
+> consecutively (5 tests × 2 runs, 7.5s each).
 
 ---
 
