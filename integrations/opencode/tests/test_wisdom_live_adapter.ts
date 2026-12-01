@@ -730,6 +730,7 @@ describe('activity target flags with downgrade re-probe', () => {
       const log: SpawnRecord[] = [];
       const a = adapterWith(fakeCt({ help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null }, log));
       expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      expect(log.some((r) => r.args.at(-1) === '--path=q'), 'adapter never sent the flag form').toBe(true);
       const spec = log.find((r) => r.args.at(-1) === '--path=q')!;
       expect(spec.cwd).toBe(root);
     } finally {
