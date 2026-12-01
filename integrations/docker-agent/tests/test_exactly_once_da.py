@@ -60,6 +60,10 @@ def visible_ids(messages):
 class Host:
     def __init__(self, test, env, rng):
         self.t, self.env, self.rng = test, env, rng
+        # Completion order of each batch (thread indexes in the order they
+        # finished); read by the free-running failure message.
+        self.orders = []
+        self.order_sink = None
 
     def request(self, sid, history, iteration):
         out = da.handle({"hook_event_name": "before_llm_call", "session_id": sid,
@@ -91,9 +95,13 @@ class Host:
     def batch(self, sid, n):
         payloads = [self.tool_call(sid, i) for i in range(n)]
         results = [None] * n
+        order = []
+        order_lock = threading.Lock()
 
         def run(i):
             results[i] = da.handle(payloads[i], self.env)
+            with order_lock:
+                order.append(i)
 
         sched = _SCHEDULER
         if sched is not None:
@@ -105,6 +113,9 @@ class Host:
                 t.start()
             for t in threads:
                 t.join()
+        self.orders.append(order)
+        if self.order_sink is not None:
+            self.order_sink(list(order))
         msgs = [{"role": "assistant", "content": "", "tool_calls": [{"id": p["tool_use_id"]} for p in payloads]}]
         for p, out in zip(payloads, results):
             content = out["hook_specific_output"]["updated_tool_response"] if out else p["tool_response"]
@@ -120,6 +131,20 @@ def fresh_process():
     ct_wisdom_live.reset_capability_cache()
 
 
+def _parse_seed_range(value, name):
+    """D6.4: strict `a-b` inclusive seed range. Any other shape is an
+    error at class setup (never silently narrowed)."""
+    m = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", value)
+    if not m:
+        raise ValueError(
+            "%s=%r: expected an inclusive `a-b` seed range" % (name, value))
+    lo, hi = int(m.group(1)), int(m.group(2))
+    if lo > hi:
+        raise ValueError(
+            "%s=%r: range start %d is greater than end %d" % (name, value, lo, hi))
+    return range(lo, hi + 1)
+
+
 # The live SeededScheduler for the session under test, or None for the
 # free-running lanes (default). Host.batch hands its batch to the scheduler
 # when one is installed; see SeededSchedulerTests below.
@@ -128,6 +153,23 @@ _SCHEDULER = None
 
 class ExactlyOnceTests(unittest.TestCase):
     SESSIONS = 40
+    # D6.3: the CI schedule-seed set. Under budget pressure (Step M) only
+    # this may shrink to `(0,)` — never the free-running stress count.
+    CI_SCHED_SEEDS = (0, 1)
+
+    @classmethod
+    def setUpClass(cls):
+        # D6.4: the env ranges are read ONCE, here. Unset → the CI defaults
+        # (`CI_SCHED_SEEDS` / `range(SESSIONS)`); an unparsable value fails
+        # right here, at class setup, before any session runs.
+        cls.sched_seeds = cls.CI_SCHED_SEEDS
+        cls.session_seeds = range(cls.SESSIONS)
+        env_val = os.environ.get("CT_EO_SCHED_SEEDS")
+        if env_val is not None:
+            cls.sched_seeds = _parse_seed_range(env_val, "CT_EO_SCHED_SEEDS")
+        env_val = os.environ.get("CT_EO_SESSION_SEEDS")
+        if env_val is not None:
+            cls.session_seeds = _parse_seed_range(env_val, "CT_EO_SESSION_SEEDS")
 
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
@@ -141,54 +183,121 @@ class ExactlyOnceTests(unittest.TestCase):
     def test_randomized_sessions(self):
         # Requests whose bootstrap system block carried a boot fact, by source.
         self.from_brief = self.from_recall = 0
-        _t0 = time.monotonic()
-        kinds = Counter()
-        for seed in range(self.SESSIONS):
-            with self.subTest(seed=seed):
-                self.run_session(seed, kinds)
+        total_kinds = self._run_scheduled_lanes(
+            share=0.0,
+            lane="test_randomized_sessions")
         # Guard: the property is vacuous unless both sources actually rendered.
         self.assertGreater(self.from_brief, 0)
         self.assertGreater(self.from_recall, 0)
-        self.assertEqual(sum(count for k, count in kinds.items() if k[0] is not None), 0,
+        self.assertEqual(sum(count for k, count in total_kinds.items() if k[0] is not None), 0,
                          "this lane never seeds the flags: all matches positional")
-        self.assertGreater(kinds[(None, None)], 0)
-        print("[coverage] test_randomized_sessions: sessions=%d from_brief=%d "
-              "from_recall=%d flag_share=0 positional=%d wall=%.2fs"
-              % (self.SESSIONS, self.from_brief, self.from_recall,
-                 kinds[(None, None)], time.monotonic() - _t0))
+        self.assertGreater(total_kinds[(None, None)], 0)
+        print("[coverage] test_randomized_sessions: sessions=%d sched_seeds=%s "
+              "from_brief=%d from_recall=%d flag_share=0 positional=%d "
+              "kinds=%s"
+              % (len(list(self.session_seeds)) * len(self.sched_seeds),
+                 list(self.sched_seeds), self.from_brief, self.from_recall,
+                 total_kinds[(None, None)], sorted(total_kinds.items(), key=str)))
 
     def test_no_fact_twice_with_a_target_capable_share(self):
         """Task 10: a randomized share of sessions run flag-capable (the
         fake's target-flag memo is flipped per session): flag calls thread
         `kind`/`cwd`, and exactly-once still holds across every channel."""
-        kinds = Counter()
-        self.from_brief = self.from_recall = 0
-        self.flag_share = 0
-        _t0 = time.monotonic()
-        # F4 guard: the flag-form match-kind counts are vacuous if the hook
-        # drops every flag-form activity block. Track the facts from
-        # flag-form matches and the fact ids that actually reach the model
-        # in tool responses; at least one flag-form fact must be delivered.
-        flag_facts, delivered = set(), set()
-        for seed in range(self.SESSIONS):
-            with self.subTest(seed=seed):
-                self.run_session(seed, kinds, share=0.5,
-                                 flag_facts=flag_facts, delivered=delivered)
-        self.assertGreater(sum(count for k, count in kinds.items() if k[0] is not None),
+        total_kinds = self._run_scheduled_lanes(
+            share=0.5,
+            lane="test_no_fact_twice_with_a_target_capable_share",
+            track=True)
+        self.assertGreater(sum(count for k, count in total_kinds.items() if k[0] is not None),
                            0, "the flag-capable share actually exercised the flags")
-        self.assertGreater(kinds[(None, None)], 0, "the positional share was exercised too")
-        self.assertGreater(len(flag_facts & delivered), 0,
+        self.assertGreater(total_kinds[(None, None)], 0, "the positional share was exercised too")
+        self.assertGreater(len(self.flag_facts & self.delivered), 0,
                            "at least one fact from a flag-form match reached the "
                            "model in a tool response")
         print("[coverage] test_no_fact_twice_with_a_target_capable_share: "
-              "sessions=%d flag_share=%d positional=%d from_brief=%d "
-              "from_recall=%d flag_facts&delivered=%d wall=%.2fs"
-              % (self.SESSIONS, self.flag_share, kinds[(None, None)],
-                 self.from_brief, self.from_recall,
-                 len(flag_facts & delivered), time.monotonic() - _t0))
+              "sessions=%d sched_seeds=%s flag_share=%d positional=%d "
+              "from_brief=%d from_recall=%d flag_facts&delivered=%d kinds=%s"
+              % (len(list(self.session_seeds)) * len(self.sched_seeds),
+                 list(self.sched_seeds), self.flag_share,
+                 total_kinds[(None, None)], self.from_brief, self.from_recall,
+                 len(self.flag_facts & self.delivered),
+                 sorted(total_kinds.items(), key=str)))
+
+    def _run_scheduled_lanes(self, share, lane, track=False):
+        """D6.3: run the randomized lane under the seeded scheduler, once per
+        schedule seed: session seeds `self.session_seeds` x `self.sched_seeds`.
+        Returns the aggregated `kinds` Counter; per-(sched_seed) wall time is
+        printed so Step M can compute the CI budget."""
+        from _support import SeededScheduler
+        global _SCHEDULER
+        self.flag_facts, self.delivered = set(), set()
+        self.flag_share = 0
+        self.from_brief = self.from_recall = 0
+        total_kinds = Counter()
+        for sched_seed in self.sched_seeds:
+            kinds = Counter()
+            _t0 = time.monotonic()
+            for seed in self.session_seeds:
+                sched = SeededScheduler(seed, sched_seed)
+                old = _SCHEDULER
+                _SCHEDULER = sched
+                sched.install()
+                try:
+                    with self.subTest(sched_seed=sched_seed, seed=seed):
+                        self.run_session(seed, kinds, share=share,
+                                         flag_facts=self.flag_facts if track else None,
+                                         delivered=self.delivered if track else None)
+                finally:
+                    sched.uninstall()
+                    _SCHEDULER = old
+            print("[coverage] %s sched_seed=%d: sessions=%d positional=%d "
+                  "wall=%.2fs kinds=%s"
+                  % (lane, sched_seed, len(list(self.session_seeds)),
+                     kinds[(None, None)], time.monotonic() - _t0,
+                     sorted(kinds.items(), key=str)))
+            total_kinds.update(kinds)
+        return total_kinds
+
+    def test_free_running_batches_exactly_once(self):
+        """D6.4 stress lane: today's free-running threads (no scheduler),
+        session seeds 0-39 in EACH of the two session shapes = 80 sessions,
+        every runner. On failure the message prints the seed and each batch's
+        completion order. This lane's count is never cut (the CI budget may
+        only trim SCHEDULED seeds)."""
+        t0 = time.monotonic()
+        self.assertIsNone(_SCHEDULER, "the free-running lane must not be scheduled")
+        ran = 0
+        for shape, share in (("positional", 0.0), ("flag_capable", 0.5)):
+            kinds = Counter()
+            self.from_brief = self.from_recall = 0
+            self.flag_share = 0
+            flag_facts, delivered = set(), set()
+            for seed in range(self.SESSIONS):
+                host_orders = []
+                try:
+                    self.run_session(seed, kinds, share=share,
+                                     flag_facts=flag_facts, delivered=delivered,
+                                     order_sink=host_orders.append)
+                except Exception as exc:
+                    raise AssertionError(
+                        "free-running lane failed: shape=%s seed=%d "
+                        "batch completion orders (thread index per batch, "
+                        "in completion order)=%r" % (shape, seed, host_orders)
+                    ) from exc
+                ran += 1
+            print("[coverage] test_free_running_batches_exactly_once shape=%s: "
+                  "sessions=%d positional=%d from_brief=%d from_recall=%d "
+                  "flag_facts&delivered=%d kinds=%s"
+                  % (shape, self.SESSIONS, kinds[(None, None)],
+                     self.from_brief, self.from_recall,
+                     len(flag_facts & delivered), sorted(kinds.items(), key=str)))
+        self.assertEqual(ran, 2 * self.SESSIONS,
+                         "the free-running stress count is never cut")
+        print("[coverage] test_free_running_batches_exactly_once: "
+              "sessions=%d wall=%.2fs"
+              % (2 * self.SESSIONS, time.monotonic() - t0))
 
     def run_session(self, seed, kinds=None, share=0.0, flag_facts=None,
-                    delivered=None):
+                    delivered=None, order_sink=None):
         kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
         # A separate generator for the share draw: the main `rng` sequence
@@ -220,6 +329,7 @@ class ExactlyOnceTests(unittest.TestCase):
                           # probes and falls back to the positional form.
                           flags=True if share_rng.random() < share else None)
             host = Host(self, e.env, rng)
+            host.order_sink = order_sink
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
             with patched(fake):
                 for turn in range(rng.randint(2, 6)):
