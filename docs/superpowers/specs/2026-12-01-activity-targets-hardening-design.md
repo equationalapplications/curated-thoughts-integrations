@@ -6,9 +6,14 @@
 **Priority:** normal
 **Issue:** #108 (carries #106)
 
-Evidence marks: `[V]` = read on disk in this worktree at `f2ac3d2` (branch
-base, `origin/main`). Every file:line below was re-read for this draft. The
-plan's Step 0 re-verifies each one before code is written.
+Evidence marks: `[V]` = read on disk in this worktree at `a9a821e` (branch
+base, `origin/main`, PR #113 merged). Earlier drafts were checked at
+`f2ac3d2`. Between the two, only two files changed (`git diff --stat
+f2ac3d2 a9a821e` [V]): `tests/tools/test_activity_target_vectors.py` and
+`integrations/opencode/tests/test_wisdom_activity_vectors.ts`. Every
+citation into those two was re-read at `a9a821e`, and so was every
+file:line this draft adds. The plan's Step 0 re-verifies each one before
+code is written.
 
 **Two plan steps, named here once.** **Step 0** runs **before any code is
 written** and needs only the tree: it re-verifies the citations, runs the
@@ -259,13 +264,34 @@ that takes longer than 5 s fails the test. In isolation it passes.
   CT itself is failing, and the breaker behaves as it does today for that
   failure: it opens after three charges in a row (D1, "Call sites"). A
   changed binary (`sig`) re-probes at once: "until something changes".
-  One case is not "a few times" in full: an in-place downgrade, under the
-  same `sig`, to a build with no `wisdom match`. Hermes goes quiet after
-  two charges (D1, `recheck_capability`). Claude Code and Docker Agent
-  keep charging until the TTL ends, up to about 36 failed calls in that
-  hour. That falls short of rule 4 for that case, so it is declared as a
-  known cost under Q4 and needs the owner's ruling before implementation
-  starts.
+  An in-place downgrade, under the same `sig`, to a build with no `wisdom
+  match` goes quiet after two charges on all three hosts, against one
+  today: while a mark lives, a positional `exit` re-probes capability
+  (D1, "Downgrade to a build with no `wisdom match`"). What that re-probe
+  costs on a CT that keeps failing is the departure in the next bullet.
+- **Departure from INTENT.md rule 4.** Rule 4 allows "a short wait only a
+  few times" (`INTENT.md:154-155` [V]). Item 1 adds waits in two cases.
+  The first goes beyond "a few times"; the second stays within it but
+  costs more than today. Both need the owner's ruling (Q4) before a plan
+  is written:
+  - **A CT that fails positional calls while a mark lives, but still
+    answers `--help` as capable.** Each charged positional `exit` inside
+    the mark's TTL also spawns one `ct wisdom match --help` (up to
+    `PROBE_TIMEOUT = 3` s, `ct_wisdom.py:61` [V]). The re-probe has no
+    "once per mark" bookkeeping (D1), so this repeats until the TTL ends.
+    Failures in a row are capped by the breaker: 3 per 300 s pause window,
+    up to about 36 probes in the hour. Failures that alternate with
+    successes never open the breaker, so they are capped only by the call
+    rate: one probe per failed call, never more. On Claude Code and Docker
+    Agent the hook waits for that probe. On Hermes it runs after the query
+    is settled, so no turn waits for it (D1, "Call sites").
+  - **The same-`sig` downgrade to a build with no `wisdom match`** costs
+    two charges and two `--help` spawns, against one charge today (D1,
+    "Downgrade to a build with no `wisdom match`").
+
+  Today neither case costs a probe per failed call. Without the re-probe,
+  the second case would cost far more on Claude Code and Docker Agent: up
+  to about 36 charged calls in the hour (Q4).
 - **Rule 1 (a fact appears at most once).** Item 6 makes the randomized
   exactly-once test reproducible per seed, as CONTRIBUTING step 4 requires
   ("exactly-once delivery across randomized sessions"). It also adds a way to
@@ -301,13 +327,13 @@ that takes longer than 5 s fails the test. In isolation it passes.
 
 | # | Item | Decision | Rejected |
 |---|---|---|---|
-| 1 | Flag-call loop | A time-limited **"flags failed" marker**: after a flag-form `exit`, record a timestamp (`targets_failed_at`) that reads as "no flags". Honour it for `TARGETS_FAIL_TTL = 3600` s, then re-probe. While a memo mark lives, the first positional `exit` re-probes capability once (`recheck_capability`), so a build with no `wisdom match` still goes quiet. Python hosts. | (a) Drop and re-probe (today): the loop. (b) Stay positional for the record's whole life (up to 24 h): a single transient exit costs a day of unscoped matching. (c) Rate-limit the probe only: the probe is cheap; the failed call and its breaker charge are the cost. (d) Stop charging the breaker for a flag-form exit: a real CT failure must still count (rule 4's pause). |
+| 1 | Flag-call loop | A time-limited **"flags failed" marker**: after a flag-form `exit`, record a timestamp (`targets_failed_at`) that reads as "no flags". Honour it for `TARGETS_FAIL_TTL = 3600` s, then re-probe. While a mark lives (the memo on Hermes, `ct.json` on Claude Code and Docker Agent), each positional `exit` re-probes capability and stores `capable: False` on a not-capable answer, so a build with no `wisdom match` still goes quiet. No new `ct.json` field and no "once per mark" bookkeeping: the breaker bounds the re-probes. Python hosts. | (a) Drop and re-probe (today): the loop. (b) Stay positional for the record's whole life (up to 24 h): a single transient exit costs a day of unscoped matching. (c) Rate-limit the probe only: the probe is cheap; the failed call and its breaker charge are the cost. (d) Stop charging the breaker for a flag-form exit: a real CT failure must still count (rule 4's pause). |
 | 2 | `forget_targets` name | **Remove it from the public interface.** Item 1 leaves no production caller. Its body becomes the private `_forget_probe_locked`, whose name and docstring say it drops the whole probe answer. | Rename to `forget_probe` and keep it public: a public function with no caller. Split into `forget_targets` (targets only) + `forget_capability`: a targets-only forget is a trap, because `has_match_capability` never re-probes while `_capability` holds, so the host would stay positional for the process's life. |
 | 3 | `match.ts` readability | **No code change.** PR #110's `sentFlagForm` is the named boolean the issue asks for. Close the bullet as done. | A second local `useFlagForm`: two names for one value. Renaming `sentFlagForm`: it is returned to three adapters; churn for no gain. |
 | 4 | `--path=` value | **Stop trimming path queries** (reviewer option b). For read/write/edit, `activityQuery` / `query_for` send the target the builder computed, unchanged; a whitespace-only target still yields `''`, so nothing is sent. Pin it: for **every** path vector, the sent value equals the raw target, no exceptions. One new vector covers the edge. | (a) Reject a relative target with edge whitespace in the builder, so nothing is sent: rule-9-safe, but it drops an action the agent really took, and it changes the target contract (`a.query`, `a.line`, the dedup key) in the builder, which the vectors and three hosts share. (b) is narrower: one function per language, the target unchanged. Keep the trim and pin it as a known limit (the earlier draft): it sends a path the agent never touched (rule 9). A runtime assertion: a hook must never throw (CONTRIBUTING rule 5). |
 | 5 | Harness nits | Minimal, local fixes, specified line by line below. | Rewriting `scoping.sh`. |
 | 6 | #106 flake | **Make each seed replay exactly**: draw fact answers without the shared `rng`, and run each batch's threads under a seeded cooperative scheduler. Keep one free-running stress test. Use the scheduler to search for a real window. | Shrink the concurrency window (fewer threads): hides the race, still not reproducible. Retry-on-fail: masks a possible rule 1 bug. Run batches sequentially: loses the concurrency the test exists to check. |
-| 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. A child with no limit (`tsc`, `tar`) gets one, on the child and on its `it`: measured in Step M and set to at least 3 times the slowest observed time, never below 60 s (D6.5). | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
+| 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout: the child's own limit plus a 10 s margin (`IT_MARGIN`). A child with no limit (`tsc`, `tar`) gets one, measured in Step M and set to at least 3 times the slowest observed time, never below 60 s; its `it` gets that plus the margin (D6.5). | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
 
 ## Design
 
@@ -330,7 +356,6 @@ to the Claude Code and Docker Agent copies):
 TARGETS_FAIL_TTL = 3600  # seconds a failed flag form stays off (spec 2026-12-01 D1)
 
 _targets_failed = {}  # ct_path -> monotonic time of the last flag-form exit
-_targets_rechecked = set()  # ct_path whose live mark has had its one re-probe
 
 
 def reset_capability_cache():
@@ -338,7 +363,6 @@ def reset_capability_cache():
         _capability.clear()
         _targets.clear()
         _targets_failed.clear()
-        _targets_rechecked.clear()
 
 
 def _forget_probe_locked(ct_path):
@@ -348,12 +372,13 @@ def _forget_probe_locked(ct_path):
     _capability.pop(ct_path, None)
     _targets.pop(ct_path, None)
     _targets_failed.pop(ct_path, None)
-    _targets_rechecked.discard(ct_path)
 
 
-def _probe_help(ct_path):
+def probe_match_help(ct_path):
     """Spawn `ct wisdom match --help` once: (capable, flags), or None on a
-    timeout or spawn failure. Reads and writes no memo."""
+    timeout or spawn failure. Reads and writes no memo. Public because the
+    Claude Code and Docker Agent hooks' ct.json recheck calls it too
+    (spec 2026-12-01 D1)."""
     try:
         proc = subprocess.run(
             [ct_path, "wisdom", "match", "--help"],
@@ -372,11 +397,11 @@ def _probe_help(ct_path):
 
 def has_match_capability(ct_path):
     # Docstring unchanged. Same behaviour as today; the spawn moved to
-    # _probe_help so recheck_capability can share it.
+    # probe_match_help so both rechecks can share it.
     with _capability_lock:
         if ct_path in _capability:
             return _capability[ct_path]
-    answer = _probe_help(ct_path)
+    answer = probe_match_help(ct_path)
     if answer is None:
         return None
     with _capability_lock:
@@ -387,19 +412,17 @@ def has_match_capability(ct_path):
 
 def recheck_capability(ct_path, clock=time.monotonic):
     """A positional call to `ct_path` exited non-zero while a failed mark is
-    live: re-probe `wisdom match --help` once per mark (spec 2026-12-01 D1,
-    "Downgrade to a build with no `wisdom match`"). A not-capable answer
-    replaces the whole probe answer with `_capability[ct_path] = False` and
-    drops the mark, so later calls skip as capability_missing with no
-    charge. A capable answer, a timeout or a spawn failure leaves the mark
-    as it is. Returns True when it spawned a probe. Never raises."""
-    with _capability_lock:
-        failed = _targets_failed.get(ct_path)
-        if (failed is None or clock() - failed >= TARGETS_FAIL_TTL
-                or ct_path in _targets_rechecked):
-            return False
-        _targets_rechecked.add(ct_path)
-    answer = _probe_help(ct_path)
+    live: re-probe `wisdom match --help` (spec 2026-12-01 D1, "Downgrade to
+    a build with no `wisdom match`"). A not-capable answer replaces the
+    whole probe answer with `_capability[ct_path] = False` and drops the
+    mark, so later calls skip as capability_missing with no charge. A
+    capable answer, a timeout or a spawn failure changes nothing, so the
+    next positional exit under the mark probes again; each such exit is
+    also a breaker charge, which bounds the probes. Returns True when it
+    spawned a probe. Never raises."""
+    if not targets_failed(ct_path, clock):
+        return False
+    answer = probe_match_help(ct_path)
     if answer is not None and not answer[0]:
         with _capability_lock:
             if ct_path in _targets_failed:  # a mark still lives
@@ -449,9 +472,9 @@ fills `_capability` and `_targets` afresh, with no failed mark.
 
 `has_match_capability` keeps today's behaviour, return values and lock
 holds. Its spawn (today `ct_wisdom_live.py:109-118` [V]) and the
-returncode-gated answer (`:119`, `:122-125` [V]) move into `_probe_help`, which
-`recheck_capability` shares (D1, "Downgrade to a build with no `wisdom
-match`"). The memo write stays in `has_match_capability`, under the same
+returncode-gated answer (`:119`, `:122-125` [V]) move into `probe_match_help`, which
+`recheck_capability` and the hooks' `recheck_ct_capability` share (D1,
+"Downgrade to a build with no `wisdom match`"). The memo write stays in `has_match_capability`, under the same
 `if ct_path not in _capability:` check.
 
 **`mark_targets_failed` holds `_capability`.** The mark sets
@@ -539,9 +562,13 @@ same edit is made in each):
     the `sig` its answer stands on, and the hook passes that one through:
     - `read_ct_cache`'s body moves into a private
       `_read_ct_cache_signed(wdir, view, now=None)` that returns
-      `(cached, sig)`: the same dict, plus the record's `sig`, which it has
-      just checked against the binary on disk (`ct_wisdom_cc.py:746-748`,
-      `ct_wisdom_da.py:381` [V]). `read_ct_cache` returns the first
+      `(cached, sig, marked)`: the same dict, plus the record's `sig`,
+      which it has just checked against the binary on disk
+      (`ct_wisdom_cc.py:746-748`, `ct_wisdom_da.py:381` [V]), plus
+      `marked`, true when `cached["targets"]` is `False` because of an
+      in-window `targets_failed_at` (not a stored `targets: false`). The
+      ct.json recheck needs that difference (D1, "Downgrade to a build
+      with no `wisdom match`"). `read_ct_cache` returns the first
       element. Its return value does not change, because tests compare it
       whole (`test_wisdom_cc.py:457-459`, `:466-468`, `:650-652` [V]).
     - `find_ct`'s body moves into `_find_ct_signed`, which returns
@@ -749,11 +776,29 @@ host has one authoritative store; the other is never consulted or is inert.
 | Docker Agent `ct_wisdom_da.py:1090-1097` | same | same as Claude Code; `sig` from `_activity_targets_signed` (`:1075`) |
 | Hermes `ct_wisdom_activity_delivery.py:338-339` | `forget_targets` (charge via `outcome = "failure"`) | `mark_targets_failed` (charge unchanged) |
 
-Hermes gains one more reaction: on `rclass == "exit"` with `flag_call`
-false, the delivery calls `recheck_capability(path)` after setting
-`outcome = "failure"` (the charge is unchanged). It is a no-op unless a mark
-lives and has not been rechecked (D1, "Downgrade to a build with no `wisdom
-match`"). Claude Code and Docker Agent do not call it (same section).
+Each host gains one more reaction, on `rclass == "exit"` with `flag_call`
+false (a positional exit). The charge is unchanged. The reaction is a
+no-op unless a mark lives (D1, "Downgrade to a build with no `wisdom
+match`"):
+
+| Host | Where | Reaction |
+|---|---|---|
+| Claude Code | the `else` branch after `_after_ct_failure` (`ct_wisdom_cc.py:1113-1114` [V]) | `recheck_ct_capability(wdir, view, path, sig, deadline)`; `sig` from `_activity_targets_signed` |
+| Docker Agent | the same branch (`ct_wisdom_da.py:1098-1099` [V]) | `recheck_ct_capability(wdir, view, path, sig)`; Docker Agent's activity path has no deadline (`activity_targets(wdir, view, path)`, `:1075` [V]) |
+| Hermes | after `_finish` (`ct_wisdom_activity_delivery.py:346-347` [V]) | `recheck_capability(path)` |
+
+**Hermes runs the recheck after the query is settled.** `_run_prefetch`
+calls `_finish(p, result, failure, outcome)` in its `finally`
+(`ct_wisdom_activity_delivery.py:346-347` [V]), and the transform waits on
+`p.done` (`:350-352` [V]). If the recheck ran inside the `try`, the
+transform would wait up to `PROBE_TIMEOUT = 3` s (`ct_wisdom.py:61` [V])
+for a result that has already failed, and the recorded class could turn
+from `exit` into a budget miss. So the positional-exit branch only sets a
+local `recheck = True`. The `finally` calls `_finish` first, and then,
+when `recheck` is set, `recheck_capability(path)` inside its own
+`try`/`except Exception` with a debug log. The prefetch thread
+(`_spawn`, `:171-172` [V]) runs it; no turn waits for it. Testing item 3
+pins this order.
 
 Every other failure class keeps its path. The failing flag call is still
 charged once.
@@ -775,8 +820,9 @@ non-zero, CT itself is failing. Each such call is charged as today
 plus two positional charges reach `BREAKER_FAILS = 3`, and the breaker
 opens, as it does today for a CT whose every match fails. That is rule 4's
 intended pause, not a loop. The marker still holds through the pause, so
-the hooks after it stay positional: no extra probe and no extra flag call
-inside the TTL.
+the hooks after it stay positional: no extra flag call inside the TTL.
+Each failing positional call does cost one recheck probe (next section),
+which the breaker bounds; that is the rule 4 departure (Alignment).
 
 **Downgrade case (spec 2026-11-28 6.1) still holds.** A `ct` replaced by a
 build without the flags fails one flag call, is marked, and goes
@@ -793,36 +839,68 @@ match`, and goes quiet with no further charge (Hermes:
 `ct_wisdom_da.py:499-505` [V]). A mark alone would break this: it holds
 `_capability` (`setdefault`), and `ct.json` keeps `capable: true`, so
 nothing re-probes until the TTL ends, and every positional call exits and
-is charged. Hence `recheck_capability`:
+is charged. Hence a **recheck** on every positional `exit` while a mark
+lives, on all three hosts. It is fieldless: no new `ct.json` field and no
+"once per mark" bookkeeping. Each re-probe follows a charged positional
+exit, so the breaker bounds it: 3 in a row open the breaker for the
+300 s pause, with no CT call, and so no re-probe, until it ends.
 
-- **Hermes (covered).** The first positional `exit` while a mark lives
-  spawns one `--help` probe. A not-capable answer stores
+- **Hermes** (`recheck_capability`, in the shared memo). It is a no-op
+  unless `targets_failed(path)` is true. It spawns one `--help` probe
+  (`probe_match_help`). A not-capable answer stores
   `_capability = False` and drops the mark, so every later call returns
-  `capability_missing` with no charge, as today. Cost: **two** charges (the
-  flag call and that one positional call), against one today; with
-  `BREAKER_FAILS = 3`, the breaker does not open from this cause alone.
-  Calls already in flight add their own charges, as for the mark itself
-  (D1, "Calls already in flight"). A capable answer (CT works but this
-  call failed) leaves the mark as it is, and positional failures are
-  charged as CT failures (D1, "Precondition"). Once per mark: a later
-  positional exit under the same mark does not probe again.
-- **Claude Code and Docker Agent (not covered).** A memo mark exists only
-  in the hook process that made the failed flag call, and that process
-  makes no further match call. Claude Code returns `_act_skip` right after
-  the reaction (`ct_wisdom_cc.py:1106-1116` [V]). Docker Agent records the
-  skip and sets `act_result = None` (`ct_wisdom_da.py:1090-1101` [V]), and
+  `capability_missing` with no charge, as today. A capable answer, a
+  timeout or a spawn failure changes nothing, so the next positional exit
+  under the mark probes again. A probe that said nothing therefore uses
+  nothing up: there is no latch. It runs after the query is settled (D1,
+  "Call sites").
+- **Claude Code and Docker Agent** (`recheck_ct_capability`, a new
+  function in each hook file). A memo mark exists only in the hook process
+  that made the failed flag call, and that process makes no further match
+  call. Claude Code returns `_act_skip` right after the reaction
+  (`ct_wisdom_cc.py:1106-1116` [V]). Docker Agent records the skip and
+  sets `act_result = None` (`ct_wisdom_da.py:1090-1101` [V]), and
   `tool_response_transform` holds no other `match_wisdom` call (its only
   one is `:1086`; the user-turn call at `:886` is another hook event, so
-  another process [V]). Every later hook is a new process with
-  an empty memo, where `recheck_capability` would always return early. So
-  these two hooks do not call it. The `ct.json` mark is what keeps them
-  positional, and `ct.json` still holds `capable: true`. In the **same-`sig`
-  wrapper case** only (a wrapper at the `ct` path now reaching a build with
-  no `wisdom match`), every positional call inside the TTL exits and is
-  charged, and the shared breaker opens and re-opens until the TTL ends.
-  A swap that changes the `sig` is not affected: the record no longer
-  matches, and the next `find_ct` probes and goes quiet as today. This
-  residual is declared as a known cost, with numbers, under Q4.
+  another process [V]). So a memo recheck could never fire there. The
+  `ct.json` mark is the one that lives across hooks, so the recheck reads
+  it:
+  1. `_read_ct_cache_signed(wdir, view)` gives `(cached, rsig, marked)`.
+     It goes on only when `cached` is for `path`, `rsig == sig` (the `sig`
+     from `_activity_targets_signed`, D1, "`sig` is the one the flag-form
+     answer was settled under") and `marked` is true. A stored
+     `targets: false` (a build without the flags) is not a mark, so a
+     positional exit there probes nothing, as today.
+  2. Claude Code only: it goes on only while `PROBE_TIMEOUT` still fits
+     before `deadline`, as for every other probe in that hook
+     (`ct_wisdom_cc.py:858`, `:867` [V]). A skipped recheck uses nothing
+     up; the next positional exit tries again.
+  3. `answer = ct_wisdom_live.probe_match_help(path)`. On a not-capable
+     answer it calls `write_ct_cache(wdir, view, path, False,
+     targets=False, sig=sig)`, the same write the `activity_targets` probe
+     makes for a not-capable answer (`ct_wisdom_cc.py:905` [V]). The new
+     `targets` value drops the marker (D1, `write_ct_cache` bullet), and
+     the `sig` guard writes nothing if the binary changed after the answer
+     was settled. On a capable answer, a timeout or a spawn failure it
+     writes nothing, so the marker survives.
+  4. It never raises.
+
+  The next hook's `find_ct` reads `capable: False` and returns
+  `capability_missing` with no charge (`ct_wisdom_cc.py:852-854`,
+  `ct_wisdom_da.py:458-462` [V]), on the activity path and the user-turn
+  path alike, as after today's re-probe.
+
+**Cost of the downgrade, on all three hosts:** **two** charges (the flag
+call and the first positional call) and two `--help` spawns (the first
+probe and the recheck), against one charge today. With `BREAKER_FAILS =
+3`, the breaker does not open from this cause alone. Calls already in
+flight add their own charges, as for the mark itself (D1, "Calls already
+in flight"), and each in-flight positional exit may also spawn its own
+recheck. A capable answer (CT works, but this call failed) leaves the mark
+as it is, and positional failures are charged as CT failures (D1,
+"Precondition"); each one now also costs one probe. That repeated probe
+is the INTENT rule 4 departure (Alignment, "Departure from INTENT.md
+rule 4"; Q4).
 
 ### D2. `forget_targets` removal (item 2)
 
@@ -837,8 +915,9 @@ too:
 - `integrations/docker-agent/tests/_support.py:74`, `:105-108` and
   `:144-159`: the `FakeCT.forgotten` list, the fake `forget_targets`, and
   the monkeypatch that installs it **and restores it** from `saved`. The
-  fake set also gains a fake `targets_failed` in the same install and
-  restore tuple (Testing item 4), because D1's `find_ct` calls it;
+  fake set also gains a fake `targets_failed` and a fake
+  `probe_match_help` in the same install and restore tuple (Testing item
+  4), because D1's `find_ct` and `recheck_ct_capability` call them;
 - `integrations/docker-agent/tests/test_fail_closed.py:447`, `:482`,
   `:500`, which assert on `fake.forgotten`;
 - `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
@@ -918,17 +997,35 @@ Notes:
 
 **Which field is which.** A vector has no raw-target field; its fields are
 `name, tool, args, cwd, env, fs, expected_query, expected_line`
-(`tests/tools/test_activity_target_vectors.py:47` [V]). In the assertion
+(`tests/tools/test_activity_target_vectors.py:48` [V]). In the assertion
 below, `a` is **not** the vector. It is the `Activity` the builder returns
-for the vector (`a = built[0]`, `:184` [V]). `a.query` is the raw
+for the vector (`a = built[0]`, `:185` [V]). `a.query` is the raw
 root-relative target the builder computed (`activity.ts:1032` [V]).
 `query_for(a)` / `activityQuery(a)` is the processed value that `--path=`
 sends. The existing check compares the processed value with the vector's
-`expected_query` (`:190` [V]; TS `activity_vectors.test.ts:205` [V]). The
+`expected_query` (`:191` [V]; TS `activity_vectors.test.ts:205` [V]). The
 new check compares the processed value with the raw target, which is the
-edge P4 is about.
+edge P4 is about. The Python assertion lands in `test_every_vector`
+(`:179-192` [V]), the loop PR #113 just refactored, so the plan writes it
+against that loop as it is at `a9a821e`.
 
-In both shared vector suites:
+**Six suites read the vector file.** Each runs every vector through its
+own binding and checks `expected_query`:
+
+| Suite | Query check | Count check |
+|---|---|---|
+| `tests/tools/test_activity_target_vectors.py` | `:191` [V] | `>= 100` (`:142` [V]) |
+| `packages/ct-wisdom-core/tests/activity_vectors.test.ts` | `:205` [V] | `>= 290` (`:179` [V]) |
+| `integrations/opencode/tests/test_wisdom_activity_vectors.ts` | `:209` [V] | `>= 290` (`:190`, `:236` [V]) |
+| `integrations/openclaw/tests/test_activity_vectors.ts` | `:148` [V] | `>= 290` (`:139` [V]) |
+| `integrations/claude-code/tests/test_activity_cc.py` | `:271` [V] | `>= 290` (`:258` [V]) |
+| `integrations/docker-agent/tests/test_activity.py` | `:220` [V] | `>= 200` (`:207` [V]) |
+
+Vector 291 breaks no count check. But the new vector's `expected_query`
+(with its leading space) runs through every binding, so all six fail on it
+before the D4 code change and pass after it (Testing item 6).
+
+The new equality check goes in the two shared suites (the first two rows):
 
 - Python `tests/tools/test_activity_target_vectors.py`: for **every**
   vector whose activity verb is `read`, `write` or `edit`, assert
@@ -967,8 +1064,8 @@ with a space:
 
 The every-path-vector equality check covers this vector like any other; it
 needs no assertion of its own. Before the D4 code change, this vector fails
-both suites (`expected_query` and the equality check), which is how the
-plan shows the test sees the edge.
+all six suites on `expected_query`, and the two shared suites on the
+equality check too, which is how the plan shows the tests see the edge.
 
 A leading space, not a trailing one, so the vector also holds on the
 Windows runner: Windows strips trailing spaces from file names, but keeps
@@ -1285,9 +1382,18 @@ Both times go in the PR body.
 **D6.4 The search (plan Step M).** With D6.1 and D6.2 in place, run
 `test_no_fact_twice_with_a_target_capable_share` (the test that failed in
 #106) for every session seed `0-39` under schedule seeds `0-199`, on the
-developer machine (POSIX): 40 × 200 = **8,000 sessions**. The test method
-takes the schedule-seed range from `CI_SCHED_SEEDS`, which Step M
-overrides, so CI runs the small fixed set and Step M the wide one.
+developer machine (POSIX): 40 × 200 = **8,000 sessions**. CI runs the
+small fixed set and Step M the wide one, chosen by **environment
+variables**, with no edit to the test file:
+
+- `CT_EO_SCHED_SEEDS`: the schedule seeds, an inclusive range `a-b` (for
+  example `0-199`). When it is unset, the test uses `CI_SCHED_SEEDS`.
+- `CT_EO_SESSION_SEEDS`: the session seeds, same form, for sharding (for
+  example `0-9`). When it is unset, the test uses `range(SESSIONS)`.
+
+The test reads both once, at class setup, and fails at once on a value
+that does not parse. CI sets neither. The PR body quotes each shard's
+full command line, variables included, so anyone can re-run the search.
 
 - **Budget.** Step M first times 40 sessions under one schedule seed and
   computes the mean session time `t`. The full search costs about
@@ -1322,9 +1428,12 @@ Outcomes:
   PR body does not call #106 a test-determinism flake, and the PR does not
   close #106; the owner decides whether it stays open for the Windows and
   true-concurrency classes.
-- A violation found: it now replays exactly. The plan stops. The owner
-  decides whether the product fix joins this lane or gets its own issue.
-  It touches delivery code under rule 1.
+- A violation found: it now replays exactly. Work on D6.1-D6.4 stops.
+  The owner decides whether the product fix joins this lane or gets its
+  own issue. It touches delivery code under rule 1. The stop applies to
+  D6.1-D6.4 only. They are test-only work with their own measurement
+  loop and CI budget, so the plan puts them in **their own PR**. D1-D5
+  and D6.5 ship in the other PR, and a stop here never holds them.
 
 **Hermes (decided, no D6.1 change).** The review that prompted this
 section read `test_exactly_once.py:97-101` as the same shared-`rng`
@@ -1356,9 +1465,16 @@ this lane, because the flake was seen there.
 
 **D6.5 `test_archive` timeouts.** In `integrations/opencode/tests/test_archive.ts`,
 each `it` that spawns a child process gets an explicit test timeout as its
-third argument, equal to the child's own limit (`60_000` for the cases at
-`:238`, `:257` and `:279` [V]). The child's own timeout then fires first
-and reports the real cause.
+third argument: the child's own limit plus `IT_MARGIN = 10_000` ms, a new
+constant in the file (`70_000` for the cases at `:238`, `:257` and `:279`
+[V], whose children have `60_000`). The child's own timeout then fires
+first and reports the real cause. The margin matters because `spawnSync`
+blocks the worker, so vitest's test timer cannot fire during the call: a
+child that succeeds just under its limit must not then fail the test on
+elapsed time. (This rests on how vitest times a test, not a check. The
+plan checks it once, with a throwaway `it` that is not kept: a child with
+a 2 s limit that sleeps 1.9 s, under a 2 s and then a 2 s + margin test
+timeout, and records the result in the PR body.)
 
 **A child with no limit: the `tsc` type-check.**
 `it('package.json#files does not disagree with the manifest archive')`
@@ -1366,7 +1482,7 @@ and reports the real cause.
 with no `timeout` (`:191` [V]), under the 5 s default. The rule above does
 not cover it, because the child has no limit of its own to match. The
 decision: the `spawnSync` options gain `timeout: TSC_TIMEOUT`, and the
-`it` gets `TSC_TIMEOUT` as its third argument. The value is measured,
+`it` gets `TSC_TIMEOUT + IT_MARGIN` as its third argument. The value is measured,
 not assumed, the same way Step M sets `SCHED_STALL` (D6.2):
 
 - Step M times the `tsc` child (`pnpm exec tsc --noEmit`, with pnpm's
@@ -1395,8 +1511,9 @@ child has no limit of its own, and the `it` has the 5 s default. The fix:
 - `run()` gains an optional `timeout` in its `opts`, passed to
   `execFileSync` only when given. Its `beforeAll` callers stay as they are
   (no timeout, under the `beforeAll` 120 s budget).
-- The call at `:200` passes `timeout: 60_000`, and the `it` gets `60_000`
-  as its third argument, like the three cases with a 60 s child. Step M
+- The call at `:200` passes `timeout: 60_000`, and the `it` gets
+  `60_000 + IT_MARGIN` as its third argument, like the three cases with a
+  60 s child. Step M
   times this `tar` child too, under the same load; if 3 times its slowest
   time exceeds 60 s, it gets a measured limit by the `tsc` rule above.
 
@@ -1470,11 +1587,13 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      False`, `targets_failed(CT)` is false, and `has_match_capability(CT)`
      answers `False` without a spawn; with a live mark and a capable
      `--help`, the mark and `_capability[CT] is True` are unchanged; a
-     timeout or `OSError` leaves the mark unchanged too; a second call
-     under the same mark does not spawn; after the mark expires and a new
-     one is made, it may spawn once again;
-   - `has_match_capability` after the `_probe_help` split: the existing
-     probe tests pass unchanged;
+     timeout or `OSError` leaves the mark unchanged too; **no latch**: a
+     second and a third call under the same mark, after a capable answer
+     or after a timeout, each spawn once more (a probe that said nothing
+     uses nothing up);
+   - `has_match_capability` after the `probe_match_help` split: the
+     existing probe tests pass unchanged; `probe_match_help` reads and
+     writes no memo;
    - `reset_capability_cache` clears the mark;
    - `forget_targets` no longer exists (`hasattr` is false).
 2. **`ct.json` marker (D1).**
@@ -1513,14 +1632,30 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      path;
    - **the signed steps report the answer's `sig`**:
      `_read_ct_cache_signed` returns the record's `sig` beside the same
-     dict `read_ct_cache` returns, and `(None, None)` when the binary's
-     `sig` no longer matches; `_find_ct_signed` returns the record's `sig`
+     dict `read_ct_cache` returns, and `(None, None, False)` when the
+     binary's `sig` no longer matches; its `marked` is true for an
+     in-window `targets_failed_at`, false for a stored `targets: false`,
+     and false for an expired marker; `_find_ct_signed` returns the record's `sig`
      on a cache hit and the pre-probe `sig` on a probe (the binary
      rewritten inside the patched probe: the returned `sig` is the old
      one); `_activity_targets_signed` returns the `sig` it was given on a
      memo hit, the record's `sig` on a `ct.json` hit, and the pre-probe
      `sig` on a probe. `read_ct_cache`, `find_ct` and `activity_targets`
      still return their old shapes (the existing tests pass unchanged);
+   - **`recheck_ct_capability`** (D1, "Downgrade to a build with no
+     `wisdom match`"), with the probe patched to count spawns: a record
+     with an in-window marker and a not-capable answer: one spawn, then
+     the record has `capable: false`, `targets: false` and no
+     `targets_failed_at`, and `find_ct` returns `(None,
+     "capability_missing")` with no probe; a capable answer, a timeout,
+     or an `OSError`: one spawn, `ct.json` byte-for-byte unchanged, and a
+     second call spawns once more (no latch); no spawn and no write for a
+     record with no marker, a stored `targets: false`, an expired marker,
+     a record for another `path`, or a `sig` that differs from the
+     record's; a binary rewritten with a new size inside the patched
+     probe that answers not-capable: nothing written (the `sig` guard);
+     Claude Code only, with less than `PROBE_TIMEOUT` left before
+     `deadline`: no spawn;
    - **the hook passes the settled `sig`** (one test per host, through the
      hook). Two swap points, each ending in a flag-form `exit` from the
      patched `match_wisdom`:
@@ -1594,50 +1729,58 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      Claude Code and Docker Agent rewrite the breaker file's `open_until`
      (read by `_read`, `ct_hook_store.py:220-231` [V]) to a time already
      past.
+   - **Both, when the breaker is open.** On Claude Code and Docker Agent,
+     Phase A skips as `breaker_open` before Phase B ever reaches
+     `activity_targets` (`ct_wisdom_cc.py:1058-1062`, `ct_wisdom_da.py:1055`
+     [V]). So a step that ages the TTL while the breaker is open must age
+     the breaker file too. Otherwise the hook tests the breaker skip, not
+     the TTL. Each such step in items 3 and 4 says which it ages.
 
    A second case per host, **positional calls fail too** (the D1
    precondition does not hold): `--help` advertises the flags, every flag
-   call and every positional call exits 1, `sig` never changes. Expected:
+   call and every positional call exits 1, `sig` never changes. Expected,
+   on all three hosts:
    - hook 1: one flag call, one charge, marked;
    - hooks 2 and 3: one positional call each, one charge each; the breaker
      opens after hook 3 (`BREAKER_FAILS = 3`), as today for a CT whose
      every match fails;
-   - on Hermes, hook 2's positional exit runs `recheck_capability` once:
-     one `--help` spawn that answers "capable, flags", so the mark stands;
-     hook 3's exit does not spawn again (once per mark);
-   - while it is open, no CT call, no probe;
-   - after `BREAKER_PAUSE` (the breaker aged, above; still inside the
-     TTL): the next hook makes a positional call, not a probe and not a
-     flag call;
+   - each of those positional exits runs the recheck
+     (`recheck_capability` on Hermes, `recheck_ct_capability` on Claude
+     Code and Docker Agent): one `--help` spawn each, answering "capable,
+     flags", so the mark stands and nothing is written;
+   - while the breaker is open, no CT call, no probe;
+   - after `BREAKER_PAUSE` (the breaker aged, above; the mark still inside
+     the TTL): the next hook makes a positional call, not a flag call, and
+     its exit runs one more recheck spawn;
    - over the whole run inside the TTL: exactly one flag call; re-probes:
-     zero on Claude Code and Docker Agent, exactly one on Hermes (the
-     recheck).
+     exactly one per positional exit (three here), and no other.
 
    A third case per host, **an in-place downgrade to a build with no
    `wisdom match`** (D1, "Downgrade to a build with no `wisdom match`"):
    the first probe answers "capable, flags"; then, with `sig` unchanged,
-   `wisdom match --help` exits 2 and every match call exits 1. Expected:
-   - **Hermes:** prefetch 1 makes one flag call (one charge, marked);
-     prefetch 2 makes one positional call (one charge) and one recheck
-     spawn, which stores `_capability[ct] is False` and drops the mark;
-     prefetches 3 to 10 make no CT call and no spawn and skip as
-     `capability_missing` with no charge. In all: two charges, the
-     breaker never opens, two `--help` spawns;
-   - **Claude Code and Docker Agent** (pins the Q4 known cost): hook 1
-     makes one flag call (one charge, marked); hooks 2 and 3 make one
-     positional call each (one charge each), and the breaker opens after
-     hook 3; no recheck spawn in any hook. After the TTL (aged, with a
-     fresh memo): the next hook's `activity_targets` probes once, writes
-     `capable: False`, and skips as `capability_missing` with no charge;
-     the hook after it makes no CT call. If Q4's ruling adds the
-     `ct.json`-side recheck, this case is rewritten to the Hermes
-     expectations.
+   `wisdom match --help` exits 2 and every match call exits 1. Expected,
+   on all three hosts: hook (or prefetch) 1 makes one flag call (one
+   charge, marked); hook 2 makes one positional call (one charge) and one
+   recheck spawn, which stores the not-capable answer (Hermes:
+   `_capability[ct] is False` and no mark; Claude Code and Docker Agent:
+   `capable: false`, `targets: false` and no `targets_failed_at` in
+   `ct.json`); hooks 3 to 10 make no CT call and no spawn and skip as
+   `capability_missing` with no charge. In all: two charges, the breaker
+   never opens, two `--help` spawns. No step waits for the TTL.
+
+   **Hermes: the recheck runs after the query is settled** (D1, "Call
+   sites"). In prefetch 2 of the third case, the recheck's patched
+   `--help` blocks on an `Event`. The transform returns, and records the
+   class `exit` (not a budget miss), while the `Event` is still unset.
+   Then the test sets the `Event`, joins the prefetch thread with a
+   bounded join, and checks `_capability[ct] is False`.
 
    **What the Docker Agent hook tests cover.** They replace
    `ct_wisdom_live` with `FakeCT` (`integrations/docker-agent/tests/_support.py:100-130`
-   [V]), whose `mark_targets_failed` only sets `flags = False`, and whose
-   `targets_failed` only reads that state (item 4), with no clock and no
-   expiry. So on Docker Agent, items 3 and 4 check the real
+   [V]), whose `mark_targets_failed` only sets `flags = False`, whose
+   `targets_failed` only reads that state, and whose `probe_match_help`
+   answers from the fake's own capability and flag state and counts as a
+   probe (item 4), with no clock and no expiry. So on Docker Agent, items 3 and 4 check the real
    `ct.json` marker beside a **fake** memo. The real memo code
    (`has_target_flags` expiry, the mark holding `_capability`) is tested
    only in item 1, on the Hermes copy. That is enough because
@@ -1747,7 +1890,9 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      store `targets: false`: the fault D1 closes, unseen by the tests.
      The fake returns `path in self.failed and self.flags is False`, so
      a fresh fake memo (`flags = None`, the after-TTL step) reads as "no
-     live mark";
+     live mark". The tuple gains a fake **`probe_match_help`** too, for
+     the same reason: without it, `recheck_ct_capability` would spawn the
+     real `--help` of `FakeCT.PATH`;
    - `integrations/docker-agent/tests/test_fail_closed.py:447`, `:482`,
      `:500` (`fake.forgotten` assertions);
    - `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
@@ -1775,9 +1920,11 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
 5. **Parity (D2, D4)** — `tests/tools/test_shared_script_parity.py` passes
    unchanged.
 6. **`--path=` value (D4)** — the equality assertion on every path vector,
-   in both suites, with no exemptions. It passes on the current 290 vectors
-   before and after the code change. The new vector (291 in all) fails both
-   suites before the change and passes after it; the plan records both runs.
+   in both shared suites, with no exemptions. It passes on the current 290
+   vectors before and after the code change. The new vector (291 in all)
+   fails all six vector suites (D4, "Six suites read the vector file")
+   before the change and passes them after it; the plan records both runs,
+   suite by suite.
    The whitespace-only unit test returns `''` in both languages. The
    generated-file check (`test_vector_file_is_generated`) passes after
    regeneration. Parity (item 5) passes with the three `ct_wisdom_activity.py`
@@ -1840,14 +1987,20 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
 9. **`test_archive` (D6.5)** — the opencode suite passes under full-suite
    parallel load three times in a row on the developer machine, and in CI.
    All five spawning `it` cases (`:187`, `:198`, `:238`, `:257`, `:279`)
-   carry an explicit third argument: `60_000` for the three 60 s children
-   and for `tar` (unless Step M measured otherwise), `TSC_TIMEOUT` for
-   `tsc`. The `tsc` and `tar` children carry the same value as their `it`.
+   carry an explicit third argument: `60_000 + IT_MARGIN` for the three
+   60 s children and for `tar` (unless Step M measured otherwise),
+   `TSC_TIMEOUT + IT_MARGIN` for `tsc`. Each `it`'s value is its child's
+   limit plus `IT_MARGIN`, never equal to it. The PR body records the
+   throwaway margin check (D6.5).
    The PR body's map shows each one, with Step M's measured times and the
    3× check (D6.5).
 10. **Full suites.** Python: the repo's pytest run over `tests/` and the
-    touched integration suites. TS: vitest for `ct-wisdom-core` and
-    opencode. Read real output, and quote the counts in the PR.
+    Claude Code, Docker Agent and Hermes suites (two of them read the
+    vector file, D4). TS: vitest for `ct-wisdom-core`, opencode, openclaw
+    and deepseek: all three TS hosts send `activityQuery` (P4), and
+    opencode and openclaw read the vector file (D4). Read real output, and
+    quote the counts in the PR. The PR body's "fails before / passes
+    after" record for the new vector lists all six vector suites (D4).
 
 ## Out of scope / Open questions for Kurt
 
@@ -1869,6 +2022,21 @@ are where the issue's evidence (T9, T10) comes from.
 after a transient failure, but costs up to twelve failed calls an hour on a
 persistent one. Override if you prefer the other trade.
 
+**What one mark turns off.** The mark is keyed by the `ct` path only: the
+memo by `ct_path` (D1), and `ct.json` holds one record per data dir
+(`wdir` is `<data dir>/wisdom`, the file `wdir/ct.json`,
+`ct_wisdom_cc.py:700-701`, `:916-917` [V]). So one flag exit turns off
+**all three flag forms** (one per target kind, `--path=` among them) for the
+hour, even when the cause was specific to one root or one kind. On
+Claude Code and Docker Agent that covers every hook that shares the data
+dir. On Hermes the memo lives in the gateway process, so it covers
+**every session** in that process. During the hour those calls are
+positional: unscoped, still delivered. A per-root or per-kind key was not
+chosen: one failed flag call already shows the binary may not handle the
+flags, and a finer key would pay one more failed call and charge for each
+new root or kind. This is my inference from the keying, not a reproduced
+run. Weigh it with the TTL.
+
 **Q3. Untrimmed `--path=` values (needs approval: a departure from spec
 2026-11-28's frozen target strings).** D4 sends a path target exactly as
 the builder computed it, so a target with edge whitespace is no longer
@@ -1887,39 +2055,45 @@ lane accepts as a known residual because removing it changes the frozen
 target contract (`a.query`, `a.line`, the dedup key; Out of scope, first
 bullet), so it is left to a target-contract follow-up.
 
-**Q4. The same-`sig` downgrade to a build with no `wisdom match` on Claude
-Code and Docker Agent (a known cost, needs your read).** D1, "Downgrade to
-a build with no `wisdom match`", restores today's quieting on Hermes with
-`recheck_capability`, at two charges instead of one. On Claude Code and
-Docker Agent it does not: the memo recheck can never fire there (each hook
-is its own process), and `ct.json` keeps `capable: true` beside the mark.
-Only one case reaches this: a **wrapper** at the `ct` path (so `sig` does
-not change) that now reaches a build with no `wisdom match`. A swap that
-changes `sig` is not affected. The cost, worst case, for one such swap:
-- up to `TARGETS_FAIL_TTL` = 3600 s of failing calls. Each pause window
-  starts with up to 3 charged calls (`BREAKER_FAILS`), then 300 s
-  (`BREAKER_PAUSE`) with no CT call; after the pause `PersistedBreaker`
-  resets its count (`is_open`, `ct_hook_store.py:239-246` [V]), so up to
-  3600 / 300 = 12 windows and about 36 charged calls in the hour (fewer
-  when hooks are sparse);
-- each open window also pauses user-turn delivery, which on this build
-  fails anyway, so no fact is lost that would have been delivered;
-- after the TTL, one `activity_targets` probe writes `capable: False`, and
-  both channels go quiet, as today.
+**Q4. The fieldless recheck (needs your ruling before a plan is written:
+a departure from INTENT.md rule 4).** A flag-failure mark alone would hide
+a same-`sig` downgrade to a build with no `wisdom match`: the mark keeps
+`capable: true`, so nothing re-probes until the TTL ends. On Claude Code
+and Docker Agent that would cost, worst case, about 36 charged calls in
+the hour: up to 3 per pause window (`BREAKER_FAILS`), then 300 s with no
+CT call, and `PersistedBreaker` resets its count after each pause
+(`is_open`, `ct_hook_store.py:239-246` [V]), so up to 12 windows. Today
+the same case costs one charge.
 
-Today the same case costs one charge. *Options:* (a) accept the cost for
-this lane (Testing item 3, third case, pins it); (b) add a `ct.json`-side
-recheck: on a positional `exit` while the record's mark is in window, the
-hook spawns one probe and, on a not-capable answer, writes `capable:
-False` under the settled `sig`. That is about six lines per hook, but
-"once per mark" across processes needs one more `ct.json` field (or a
-probe on every positional exit inside the TTL, at most 3 per pause
-window), and every such field must be carried through the merge rules of
-D1. *Recommendation:* (a). The case needs a wrapper replaced in place by a
-build older than `wisdom match` itself, the cost ends at the TTL, and (b)
-grows the `ct.json` contract that Q1's TS follow-up will also have to
-match. Pick (b) if you want this lane to restore today's cost on all
-three hosts.
+*The design in this spec* (D1, "Downgrade to a build with no `wisdom
+match`"): on each positional `exit` while a mark is in window, re-probe
+`--help`; on a not-capable answer, store not-capable (Hermes: the memo;
+Claude Code and Docker Agent: `capable: false` in `ct.json`, under the
+settled `sig`). A capable answer, a timeout or a spawn failure writes
+nothing, so the mark survives. No new `ct.json` field and no "once per
+mark" bookkeeping: the breaker bounds the probes, because each one follows
+a charged call. The same rule runs on all three hosts.
+
+What it costs, and why that is a rule 4 departure (Alignment, "Departure
+from INTENT.md rule 4"):
+- the downgrade: two charges and two `--help` spawns, against one charge
+  today; the breaker does not open from it;
+- a CT whose positional calls fail while `--help` still says capable: one
+  extra `--help` (up to 3 s) per charged positional exit until the TTL
+  ends. That is 3 per pause window when the failures come in a row (about
+  36 in the hour), or one per failed call when they alternate with
+  successes. On Claude Code and Docker Agent the hook waits for it; on
+  Hermes no turn waits (it runs after the query is settled).
+
+*Rejected:* (a) accepting the 36-charge cost on Claude Code and Docker
+Agent (the earlier draft's recommendation): it is worse than the probes,
+and it splits the hosts. (b) A "once per mark" latch: across processes it
+needs a new `ct.json` field carried through D1's merge rules, which Q1's
+TS follow-up would also have to match; in-process, a latch spent by a probe
+that timed out would leave the downgrade charging for the rest of the
+hour.
+*Recommendation:* approve the fieldless recheck and its cost. Testing item
+3 (second and third cases) pins both numbers.
 
 **Out of scope:**
 
