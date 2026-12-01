@@ -58,6 +58,8 @@ import { isMetaRecallCall, metaToolResult } from './wisdom/meta.js';
 import { openclawVerboseRecorder } from './wisdom/verbose.js';
 
 export const PLUGIN_ID = 'curated-thoughts';
+/** Walk cap: the deepest real layout is depth 2 (shipped lib/src/); 5 leaves margin. */
+const MAX_MANIFEST_WALK_DEPTH = 5;
 /** Mirrors package.json#version (a test keeps them equal); part of the state key. */
 export const PLUGIN_VERSION = readPluginVersion();
 
@@ -72,13 +74,24 @@ export const PLUGIN_VERSION = readPluginVersion();
  */
 export function resolvePluginVersion(startDir: string): string {
   let dir = startDir;
-  for (let depth = 0; depth < 5; depth++) {
-    let pkg: { version?: unknown };
+  for (let depth = 0; depth < MAX_MANIFEST_WALK_DEPTH; depth++) {
+    let text: string;
     try {
-      pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { version?: unknown };
-    } catch {
+      text = readFileSync(join(dir, 'package.json'), 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
       dir = join(dir, '..'); // no manifest at this level; keep climbing
       continue;
+    }
+    // The nearest manifest WINS — even when broken. A corrupt or versionless
+    // one is a packaging bug we surface, never a reason to fall through to a
+    // parent manifest (its version would silently enter the state key).
+    let pkg: { version?: unknown };
+    try {
+      pkg = JSON.parse(text) as { version?: unknown };
+    } catch {
+      throw new Error('openclaw plugin: package.json above the module is corrupt (invalid JSON) — fix the packaging; not falling through to a parent manifest');
     }
     if (typeof pkg.version !== 'string' || !pkg.version) {
       throw new Error('openclaw plugin: package.json above the module has no version string (packaging bug)');

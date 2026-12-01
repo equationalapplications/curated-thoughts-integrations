@@ -240,6 +240,18 @@ describe('8b. resolvePluginVersion walks to the NEAREST manifest and never a dec
     }
   });
 
+  it('throws when the nearest manifest is CORRUPT — never falls through to the parent (T3 c3 M1)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-corrupt-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'decoy-host-app', version: '9.9.9' }));
+      mkdirSync(join(dir, 'payload'), { recursive: true });
+      writeFileSync(join(dir, 'payload', 'package.json'), '{ "name": "curated-thoughts-openclaw", '); // invalid JSON
+      expect(() => resolvePluginVersion(join(dir, 'payload'))).toThrow(/corrupt/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('throws when no manifest exists within the depth cap', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ocl-pkgwalk-none-'));
     try {

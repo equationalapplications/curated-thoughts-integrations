@@ -905,6 +905,9 @@ describe('activity target flags with downgrade re-probe', () => {
       const posRes = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root: join(tmpdir(), 'ct-dsh-unsafe-root-nonexistent') });
       expect(posRes.outcome).toBe('timeout_or_exit');
       expect(posRes.sentFlagForm).toBe(false);
+      // The unsafe root keeps this call positional + timing out inside the
+      // fake spawn; the assertion target is the probe count, not the timeout
+      // mechanics — if root-safety handling changes, revisit this fixture.
       expect(log.filter(isHelp)).toHaveLength(2); // re-probed before the positional call: deepseek resets on ANY timeout_or_exit
       // The positional call's OWN reset only shows on a THIRD call: if the
       // opencode/openclaw sentFlagForm gate were ever ported here, the probe
