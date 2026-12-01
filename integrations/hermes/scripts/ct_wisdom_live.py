@@ -166,13 +166,6 @@ def targets_failed(ct_path, clock=time.monotonic):
         return failed is not None and clock() - failed < TARGETS_FAIL_TTL
 
 
-def forget_targets(ct_path):
-    """Drop `ct_path` from the capability and target-flag memos (a flag call
-    that exited non-zero: re-probe before the next flag form)."""
-    with _capability_lock:
-        _forget_probe_locked(ct_path)
-
-
 def has_match_capability(ct_path, clock=time.monotonic):
     """True/False (memoized per path) whether `ct wisdom match` exists;
     None on probe timeout or spawn failure (NOT memoized — retry next turn).
