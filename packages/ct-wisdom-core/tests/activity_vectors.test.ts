@@ -45,6 +45,13 @@ interface Vector {
 
 const load = (): Vector[] => JSON.parse(readFileSync(VECTORS, 'utf8')) as Vector[];
 
+/**
+ * Every form a root path can take when embedded: raw, `\\`-doubled (how
+ * JSON.stringify escapes a Windows backslash) and `/`-normalized.
+ */
+const rootForms = (root: string): string[] =>
+  [root, root.replaceAll('\\', '\\\\'), root.replaceAll('\\', '/')];
+
 /** Hermes tool → neutral spec (the vectors use Hermes tool names). */
 function spec(tool: string, args: Record<string, unknown>): ActivitySpec | null {
   switch (tool) {
@@ -199,9 +206,25 @@ describe('shared activity-target vectors (Hermes parity, privacy amendments 4 an
       expect(a!.line, c.name).toBe(c.expected_line);
       // `root` (added Task 3) is process-cwd material: it must never reach a
       // log, verbose record or store, so it is excluded from the serialized
-      // view here — everything else on the Activity stays tmp-free.
-      expect(JSON.stringify({ ...a, root: undefined }), c.name).not.toContain(tmp);
+      // view here — every other field stays tmp-free. String(value) alone
+      // hides nested leaks (`[object Object]`), so each field is paired with
+      // its JSON serialization; rootForms covers the Windows `\\`-escaping
+      // forms the POSIX fixture cannot carry.
+      for (const [field, value] of Object.entries(a!)) {
+        if (field === 'root') continue;
+        for (const form of rootForms(tmp)) {
+          expect(String(value), `${c.name}: leaked via field ${field}`).not.toContain(form);
+          expect(JSON.stringify(value), `${c.name}: leaked (JSON) via field ${field}`).not.toContain(form);
+        }
+      }
+      const masked = { ...a!, root: undefined };
+      for (const form of rootForms(tmp)) {
+        expect(JSON.stringify(masked), c.name).not.toContain(form);
+      }
       const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a!);
+      for (const form of rootForms(tmp)) {
+        expect(block, c.name).not.toContain(form);
+      }
       let label = c.expected_line!;
       if (label.length > ACTIVITY_LABEL_CHARS) label = `${label.slice(0, ACTIVITY_LABEL_CHARS - 1)}…`;
       expect(block, c.name).toContain(`_for: ${label}_`);
@@ -223,5 +246,28 @@ describe('shared activity-target vectors (Hermes parity, privacy amendments 4 an
       checked++;
     }
     expect(checked).toBeGreaterThan(0);
+  });
+});
+
+// The shared fixture carries POSIX roots and the vector runner above is
+// skipIf(win32), so the Windows `\\`-escaping forms need a synthetic case
+// built directly on every platform.
+describe('synthetic Windows-root leak pins', () => {
+  it('a Windows root never reaches any field, the masked JSON, or the rendered block', () => {
+    const a: Activity = { verb: 'read', target: 'x', key: 'k', line: 'read x', query: 'x', root: 'C:\\tmp\\ww' };
+    const forms = rootForms(a.root!);
+    for (const [field, value] of Object.entries(a)) {
+      if (field === 'root') continue;
+      for (const form of forms) {
+        expect(String(value), `leaked via field ${field}`).not.toContain(form);
+        expect(JSON.stringify(value), `leaked (JSON) via field ${field}`).not.toContain(form);
+      }
+    }
+    const masked = { ...a, root: undefined };
+    const block = renderActivityBlock({ id: 'f1', title: 'T', text: 'x', provenance: 'p' }, [], a);
+    for (const form of forms) {
+      expect(JSON.stringify(masked), 'masked JSON').not.toContain(form);
+      expect(block, 'rendered block').not.toContain(form);
+    }
   });
 });
