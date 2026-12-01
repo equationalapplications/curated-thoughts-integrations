@@ -16,6 +16,7 @@ or a non-stub entry of a recall result).
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import threading
@@ -94,11 +95,16 @@ class Host:
         def run(i):
             results[i] = da.handle(payloads[i], self.env)
 
-        threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        sched = _SCHEDULER
+        if sched is not None:
+            # D6.2: one thread at a time, picked by the seeded scheduler.
+            sched.run_batch(run, n)
+        else:
+            threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
         msgs = [{"role": "assistant", "content": "", "tool_calls": [{"id": p["tool_use_id"]} for p in payloads]}]
         for p, out in zip(payloads, results):
             content = out["hook_specific_output"]["updated_tool_response"] if out else p["tool_response"]
@@ -112,6 +118,12 @@ class Host:
 def fresh_process():
     ct_wisdom.reset_discovery_cache()
     ct_wisdom_live.reset_capability_cache()
+
+
+# The live SeededScheduler for the session under test, or None for the
+# free-running lanes (default). Host.batch hands its batch to the scheduler
+# when one is installed; see SeededSchedulerTests below.
+_SCHEDULER = None
 
 
 class ExactlyOnceTests(unittest.TestCase):
@@ -243,6 +255,228 @@ class ExactlyOnceTests(unittest.TestCase):
             kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
             if flag_facts is not None and any(k[0] is not None for k in fake.kinds):
                 self.flag_share += 1
+        finally:
+            e.cleanup()
+
+
+class SeededSchedulerTests(unittest.TestCase):
+    """D6.2 self-tests: the seeded cooperative scheduler (Testing item 8).
+
+    `SeededScheduler` lives in `_support.py` and patches `da.locked` at
+    runtime; the production adapter is never edited. The import is inside
+    the helpers so a missing scheduler fails these tests only.
+    """
+
+    maxDiff = None
+
+    def _sched(self, seed, sched_seed, stall=None, pre_start=None):
+        from _support import SeededScheduler
+        sched = SeededScheduler(seed, sched_seed)
+        if stall is not None:
+            sched.sched_stall = stall
+        if pre_start is not None:
+            sched.pre_start = pre_start
+        return sched
+
+    def _install(self, sched):
+        global _SCHEDULER
+        old = _SCHEDULER
+        _SCHEDULER = sched
+        sched.install()
+        return old
+
+    def _uninstall(self, sched, old):
+        global _SCHEDULER
+        sched.uninstall()
+        _SCHEDULER = old
+
+    def _mini_session(self, e, host, fake, seed, sid, n_batches=3):
+        """A deterministic small session: user turn, then `n_batches`
+        request+batch cycles, one final request. Returns nothing; the
+        scheduler's trace and the fake's `kinds` are read by the caller."""
+        history = [dict(m) for m in BASE_MESSAGES]
+        da.handle({"hook_event_name": "user_prompt_submit", "session_id": sid,
+                   "prompt": "q0"}, e.env)
+        for step in range(1, n_batches + 1):
+            host.request(sid, history, step)
+            history.extend(host.batch(sid, 1 + step % 3))
+        host.request(sid, history, 99)
+
+    def test_main_thread_passes_through(self):
+        """D6.2: with a scheduler installed but no live batch, main-thread
+        `da.locked` calls use the real lock with no token, no trace event,
+        no stamp — a full session's user-turn requests run with no stall."""
+        def body(test, e, sched, host, fake):
+            test._install(sched)
+            try:
+                t0 = time.monotonic()
+                da.handle({"hook_event_name": "user_prompt_submit",
+                           "session_id": "s0", "prompt": "q"}, e.env)
+                host.request("s0", [dict(m) for m in BASE_MESSAGES], 1)
+                test.assertLess(time.monotonic() - t0, 10.0,
+                                "main-thread locked calls stalled")
+                test.assertEqual(sched.trace_tuples(), [])
+                test.assertEqual(sched.stamps, [])
+            finally:
+                test._uninstall(sched, None)
+        self._run_scoped(0, 0, body)
+
+    def test_determinism_same_seed_same_trace(self):
+        """Same (seed, sched_seed) twice: (thread, event, lock) traces and
+        `kinds` are exactly equal."""
+        runs = [self._run_scoped(7, 3, self._capture) for _ in range(2)]
+        self.assertEqual(runs[0]["trace"], runs[1]["trace"])
+        self.assertEqual(runs[0]["kinds"], runs[1]["kinds"])
+        self.assertGreater(len(runs[0]["trace"]), 0, "the session actually scheduled")
+
+    def test_determinism_under_injected_delay(self):
+        """Unseeded 0-50 ms sleeps before the start yield change nothing:
+        3 runs, equal traces."""
+        traces = []
+        for _ in range(3):
+            delay = lambda: time.sleep(random.random() * 0.05)
+            traces.append(self._run_scoped(11, 5, self._capture,
+                                           pre_start=delay)["trace"])
+        self.assertEqual(traces[0], traces[1])
+        self.assertEqual(traces[1], traces[2])
+
+    def test_watchdog(self):
+        """Progress watchdog: a holder sleeping past a stubbed SCHED_STALL
+        between yields fails with the dump; a slow-but-yielding holder over
+        SCHED_STALL in total does not; a raising thread passes the token on."""
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s0")
+            # (a) stall between yields
+            sched = self._sched(0, 0, stall=2)
+            sched.install()
+            try:
+                def holder(i):
+                    with da.locked(path):
+                        time.sleep(3.0)
+                t0 = time.monotonic()
+                with self.assertRaises(AssertionError) as cm:
+                    sched.run_batch(holder, 1,
+                                    store_state=lambda: json.dumps(e.store("s0") or {}))
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 10.0, "stall detected promptly")
+                msg = str(cm.exception)
+                self.assertIn("stalled", msg)
+                self.assertIn("seed=0", msg)
+                self.assertIn("sched_seed=0", msg)
+                self.assertIn("batch_no=1", msg)
+                self.assertIn("'enter'", msg)  # trace tuples in the dump
+                self.assertEqual(len(sched.stamps), len(sched.trace_tuples()))
+            finally:
+                sched.uninstall()
+            # (b) slow but yielding: gaps < stall, total > stall → no stall.
+            # Own lock file: part (a)'s holder can still hold `s0.lock`
+            # (its 3 s sleep outlives the 2 s stall detection), and the real
+            # flock wait sits after the enter yield, so a contended file
+            # would read as a stall here.
+            path_b = os.path.join(e.wdir, "s1")
+            sched2 = self._sched(1, 0, stall=2)
+            sched2.install()
+            try:
+                def slow(i):
+                    for _ in range(3):
+                        with da.locked(path_b):
+                            time.sleep(1.0)
+                t0 = time.monotonic()
+                sched2.run_batch(slow, 1)
+                self.assertGreater(time.monotonic() - t0, 3.0)
+                events = [ev for (_t, ev, _l) in sched2.trace_tuples() if ev == "enter"]
+                self.assertEqual(len(events), 3)
+                self.assertFalse(sched2.stalled.is_set())
+            finally:
+                sched2.uninstall()
+            # (c) raising thread passes the token on
+            path_c = os.path.join(e.wdir, "s2")
+            sched3 = self._sched(2, 0, stall=30)
+            sched3.install()
+            try:
+                def boomer(i):
+                    with da.locked(path_c):
+                        if i == 0:
+                            raise RuntimeError("boom")
+                with self.assertRaises(AssertionError) as cm2:
+                    sched3.run_batch(boomer, 2)
+                msg2 = str(cm2.exception)
+                self.assertIn("boom", msg2)
+                self.assertIn("seed=2", msg2)
+                # Thread 0 died inside the lock; its end-yield (finally)
+                # released the token and both threads completed — the pick
+                # rng may run either thread first.
+                trace = sched3.trace_tuples()
+                base = os.path.basename(path_c)
+                self.assertEqual(sum(1 for ev in trace if ev[:3] == (1, "enter", base)), 1)
+                self.assertEqual(sum(1 for ev in trace if ev[:3] == (0, "end", None)), 1)
+                t0_end = next(i for i, ev in enumerate(trace) if ev[:3] == (0, "end", None))
+                self.assertTrue(any(ev[:3] == (1, "end", None) for ev in trace[t0_end:]),
+                                "thread 1 finished after thread 0 raised: %r" % (trace,))
+            finally:
+                sched3.uninstall()
+        finally:
+            e.cleanup()
+
+    def test_holder_that_never_returns(self):
+        """A holder blocked forever inside the real lock fails with the dump
+        within a stubbed SCHED_STALL plus seconds — no hang."""
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s0")
+            gate = threading.Event()  # never set
+            sched = self._sched(4, 1, stall=2)
+            sched.install()
+            try:
+                def never(i):
+                    with da.locked(path):
+                        gate.wait()
+                t0 = time.monotonic()
+                with self.assertRaises(AssertionError) as cm:
+                    sched.run_batch(never, 1)
+                self.assertLess(time.monotonic() - t0, 10.0, "bounded failure, no hang")
+                msg = str(cm.exception)
+                self.assertIn("stalled", msg)
+                self.assertIn("holder", msg)
+                self.assertIn("parked", msg)
+            finally:
+                sched.uninstall()
+        finally:
+            e.cleanup()
+
+    # -- helpers ------------------------------------------------------------
+
+    def _capture(self, test, e, sched, host, fake):
+        """Session body for the determinism tests: run the mini session and
+        capture trace + kinds."""
+        old = test._install(sched)
+        try:
+            test._mini_session(e, host, fake, 7, "s7")
+        finally:
+            test._uninstall(sched, old)
+        return {"trace": sched.trace_tuples(), "kinds": list(fake.kinds)}
+
+    def _run_scoped(self, seed, sched_seed, body, pre_start=None):
+        """Build Env + FakeCT + Host, install the scheduler, run `body`,
+        tear down. Returns `body`'s result (or None)."""
+        from _support import SeededScheduler  # noqa: F401  (red until Task 19 Step 2)
+        # A new process's worth of module caches: memo state left by an
+        # earlier run must not change which lock entries a batch thread makes.
+        fresh_process()
+        e = Env()
+        rng = random.Random(seed)
+        match = lambda query, kind=None: [fact("f%02d" % i)
+                                          for i in rng.sample(range(14), 2)]
+        fake = FakeCT(recall=[fact(x) for x in ("f00", "f01", "f02")], match=match)
+        host = Host(self, e.env, random.Random(seed))
+        sched = self._sched(seed, sched_seed, pre_start=pre_start)
+        try:
+            # The fake is installed like run_session's: every CT entry point
+            # scripted, so no real `ct` spawn or wall-time budget branch can
+            # make a batch thread's lock behavior timing-dependent.
+            with patched(fake):
+                return body(self, e, sched, host, fake)
         finally:
             e.cleanup()
 

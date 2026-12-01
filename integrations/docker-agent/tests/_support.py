@@ -12,9 +12,12 @@ import contextlib
 import inspect
 import json
 import os
+import random
 import shutil
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -274,3 +277,240 @@ def manifest_version():
     doctor tests assert against (T3 c2 m3: keep them in step)."""
     with open(INTEGRATION / "plugin.json", encoding="utf-8") as f:
         return json.load(f)["version"]
+
+
+# ---------------------------------------------------------------------------
+# D6.2: the seeded cooperative scheduler (spec 2026-12-01, "A seeded
+# cooperative scheduler"). Test-only; `ct_wisdom_da.py` is never edited — the
+# wrapper replaces `da.locked` at runtime, exactly like the fakes above.
+# ---------------------------------------------------------------------------
+
+SCHED_STALL = 120
+
+
+class _Stalled(Exception):
+    """Raised in a parked batch thread when the watchdog aborts the batch."""
+
+
+class SeededScheduler:
+    """Runs a batch's threads one at a time, the interleaving a function of
+    `(seed, sched_seed)`. Threads yield a run token at thread start, at each
+    outermost lock entry, after each outermost lock exit, and at thread end;
+    a nested `locked` never yields, so a thread never waits for the token
+    while it holds the real lock. Callers without a batch index pass straight
+    through to the real lock."""
+
+    def __init__(self, seed, sched_seed):
+        self.seed = seed
+        self.sched_seed = sched_seed
+        self.sched_stall = SCHED_STALL
+        # Test hook: called in each thread before its start yield (the
+        # injected-delay determinism self-test).
+        self.pre_start = None
+        self.local = threading.local()
+        self.trace = []   # (thread_index, event, lock_base_name)
+        self.stamps = []  # time.monotonic() beside each event, watchdog only
+        self.errors = {}  # batch index -> exception raised in the body
+        self.batch_no = 0
+        self.stalled = threading.Event()
+        self._real_locked = ct_wisdom_da.locked
+        self._cond = threading.Condition()
+        self._t0 = 0.0
+
+    # -- install / uninstall -------------------------------------------
+
+    def install(self):
+        ct_wisdom_da.locked = self.locked
+
+    def uninstall(self):
+        ct_wisdom_da.locked = self._real_locked
+
+    def trace_tuples(self):
+        with self._cond:
+            return list(self.trace)
+
+    # -- the da.locked wrapper ------------------------------------------
+
+    def locked(self, path):
+        idx = getattr(self.local, "batch_index", None)
+        if idx is None:
+            # Pass-through: main thread (or any non-batch caller) — real
+            # lock, no token, no yield, no trace event, no stamp.
+            return self._real_locked(path)
+        base = os.path.basename(path) if path else None
+        depth = getattr(self.local, "depth", 0)
+        self.local.depth = depth + 1
+        real = self._real_locked(path)
+        sched = self
+
+        @contextlib.contextmanager
+        def wrap():
+            if depth == 0:
+                sched._yield_token(idx, "enter", base)  # before outermost entry
+            with real:
+                yield
+            sched.local.depth -= 1
+            if depth == 0:
+                sched._yield_token(idx, "exit", base)   # after outermost exit
+        return wrap()
+
+    # -- batch driving ---------------------------------------------------
+
+    def run_batch(self, body, n, store_state=None):
+        """Run `body(i)` for i in 0..n-1 on real daemon threads, one at a
+        time, under the seeded pick rule. Fails the test on a stall or on a
+        body exception, with `seed`, `sched_seed`, `batch_no` and the trace."""
+        self.batch_no += 1
+        rng = random.Random("%d:%d:sched:%d" % (self.seed, self.sched_seed,
+                                                self.batch_no))
+        with self._cond:
+            self._n = n
+            self._parked = set()
+            self._ended = set()
+            self._neither = set()
+            self._turn = None
+            self._holder = None
+            self._abort = False
+            self._rng = rng
+            self._pending = {}
+            self._store_state = store_state
+        self.stalled.clear()
+        done = threading.Event()
+        self._t0 = time.monotonic()
+
+        def run(i):
+            self.local.batch_index = i   # first statement, before the start yield
+            self.local.depth = 0
+            with self._cond:
+                self._neither.add(i)
+            try:
+                if self.pre_start is not None:
+                    self.pre_start()
+                self._yield_token(i, "start", None)
+                body(i)
+            except BaseException as exc:
+                with self._cond:
+                    self.errors[i] = exc
+            finally:
+                # A thread that ends, normally or by exception, yields at
+                # thread end from a finally: a crash passes the token on and
+                # never looks like a stall.
+                self._end(i)
+                self.local.batch_index = None
+
+        def watch():
+            # Progress = trace events, not waits: a holder runs until its
+            # next boundary, so only the time since the last event says
+            # anything. While the batch is live, check every second.
+            while not done.wait(1.0):
+                with self._cond:
+                    last = self.stamps[-1] if self.stamps else self._t0
+                    if time.monotonic() - last >= self.sched_stall and not self._abort:
+                        self._stall_locked()
+
+        wd = threading.Thread(target=watch, daemon=True)
+        threads = [threading.Thread(target=run, args=(i,), daemon=True)
+                   for i in range(n)]
+        wd.start()
+        for t in threads:
+            t.start()
+        try:
+            # Bounded joins: never a bare join() — loop with a timeout,
+            # checking `stalled` and watchdog liveness each round.
+            for t in threads:
+                while t.is_alive():
+                    t.join(timeout=1.0)
+                    if self.stalled.is_set():
+                        raise AssertionError("scheduler stalled: " + self.dump())
+                    if not wd.is_alive():
+                        raise AssertionError("scheduler watchdog died: " + self.dump())
+        finally:
+            done.set()
+            wd.join(timeout=5.0)
+        if self.errors:
+            detail = "; ".join("thread %d: %r" % (i, exc)
+                               for i, exc in sorted(self.errors.items()))
+            raise AssertionError("batch thread(s) raised (%s): %s"
+                                 % (detail, self.dump()))
+
+    # -- internals (all state guarded by self._cond) ----------------------
+
+    def _record(self, idx, event, base):
+        self.trace.append((idx, event, base))
+        self.stamps.append(time.monotonic())
+
+    def _maybe_pick(self):
+        # Pick only when every batch thread is parked or ended; candidates
+        # sorted by batch index; one draw per pick from the batch's rng.
+        if self._abort or not self._parked:
+            return
+        if len(self._parked) + len(self._ended) < self._n:
+            return
+        pick = self._rng.choice(sorted(self._parked))
+        # The yield event is recorded at grant time, not at arrival: the
+        # start yields race (every thread parks at start on OS timing), and
+        # recording on arrival would order them by the clock, not the seed.
+        # Enter/exit/end can only come from the one running thread, so this
+        # changes nothing for them.
+        event, base = self._pending[pick]
+        self._record(pick, event, base)
+        self._record(pick, "pick", None)
+        self._turn = pick
+        self._cond.notify_all()
+
+    def _yield_token(self, idx, event, base):
+        with self._cond:
+            self._neither.discard(idx)
+            if self._abort:
+                raise _Stalled(self.dump())
+            self._pending[idx] = (event, base)
+            self._parked.add(idx)
+            self._maybe_pick()
+            while self._turn != idx and not self._abort:
+                self._cond.wait(timeout=0.5)
+            self._parked.discard(idx)
+            self._pending.pop(idx, None)
+            if self._abort:
+                raise _Stalled(self.dump())
+            self._holder = idx
+            self._turn = None  # the token is consumed
+
+    def _end(self, idx):
+        with self._cond:
+            self._neither.discard(idx)
+            self._record(idx, "end", None)
+            if self._holder == idx:
+                self._holder = None
+            self._parked.discard(idx)
+            self._ended.add(idx)
+            self._maybe_pick()
+
+    def _stall_locked(self):
+        # Abort mode: every parked thread is released with an exception and
+        # no further pick is made.
+        self._abort = True
+        self.stalled.set()
+        self._cond.notify_all()
+
+    def dump(self):
+        """Failure dump: seed, sched_seed, batch_no, trace tuples (+ stamps),
+        store state, token holder, parked/ended/neither."""
+        with self._cond:
+            lines = ["seed=%d sched_seed=%d batch_no=%d stalled=%s"
+                     % (self.seed, self.sched_seed, self.batch_no,
+                        self.stalled.is_set()),
+                     "holder=%s parked=%s ended=%s neither=%s"
+                     % (sorted(x for x in [self._holder] if x is not None),
+                        sorted(self._parked), sorted(self._ended),
+                        sorted(self._neither)),
+                     "trace=%s" % (self.trace,)]
+            if self.stamps:
+                t0 = self._t0
+                lines.append("stamps=%s"
+                             % [round(t - t0, 3) for t in self.stamps])
+            if self._store_state is not None:
+                try:
+                    lines.append("store=%s" % (self._store_state(),))
+                except Exception as exc:
+                    lines.append("store=<dump failed: %r>" % (exc,))
+            return "\n".join(lines)
