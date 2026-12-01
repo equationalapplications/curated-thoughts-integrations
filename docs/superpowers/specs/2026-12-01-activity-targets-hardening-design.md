@@ -188,7 +188,10 @@ that takes longer than 5 s fails the test. In isolation it passes.
   Today a flag path that keeps failing opens the shared breaker every five
   minutes and silences user-turn delivery too. After item 1, it costs one
   failed call per hour, and the breaker never opens from this cause alone.
-  A changed binary (`sig`) re-probes at once: "until something changes".
+  This assumes the positional form succeeds. If positional calls fail too,
+  CT itself is failing, and the breaker behaves as it does today for that
+  failure: it opens after three charges in a row (D1, "Call sites"). A
+  changed binary (`sig`) re-probes at once: "until something changes".
 - **Rule 1 (a fact appears at most once).** Item 6 makes the randomized
   exactly-once test reproducible per seed, as CONTRIBUTING step 4 requires
   ("exactly-once delivery across randomized sessions"). It also adds a way to
@@ -210,10 +213,10 @@ that takes longer than 5 s fails the test. In isolation it passes.
 
 | # | Item | Decision | Rejected |
 |---|---|---|---|
-| 1 | Flag-call loop | A time-limited **"flags failed" marker**: after a flag-form `exit`, record `targets: false` with a timestamp. Honour it for `TARGETS_FAIL_TTL = 3600` s, then re-probe. Python hosts. | (a) Drop and re-probe (today): the loop. (b) Stay positional for the record's whole life (up to 24 h): a single transient exit costs a day of unscoped matching. (c) Rate-limit the probe only: the probe is cheap; the failed call and its breaker charge are the cost. (d) Stop charging the breaker for a flag-form exit: a real CT failure must still count (rule 4's pause). |
+| 1 | Flag-call loop | A time-limited **"flags failed" marker**: after a flag-form `exit`, record a timestamp (`targets_failed_at`) that reads as "no flags". Honour it for `TARGETS_FAIL_TTL = 3600` s, then re-probe. Python hosts. | (a) Drop and re-probe (today): the loop. (b) Stay positional for the record's whole life (up to 24 h): a single transient exit costs a day of unscoped matching. (c) Rate-limit the probe only: the probe is cheap; the failed call and its breaker charge are the cost. (d) Stop charging the breaker for a flag-form exit: a real CT failure must still count (rule 4's pause). |
 | 2 | `forget_targets` name | **Remove it from the public interface.** Item 1 leaves no production caller. Its body becomes the private `_forget_probe_locked`, whose name and docstring say it drops the whole probe answer. | Rename to `forget_probe` and keep it public: a public function with no caller. Split into `forget_targets` (targets only) + `forget_capability`: a targets-only forget is a trap, because `has_match_capability` never re-probes while `_capability` holds, so the host would stay positional for the process's life. |
 | 3 | `match.ts` readability | **No code change.** PR #110's `sentFlagForm` is the named boolean the issue asks for. Close the bullet as done. | A second local `useFlagForm`: two names for one value. Renaming `sentFlagForm`: it is returned to three adapters; churn for no gain. |
-| 4 | `--path=` value | **Keep the processed query. Pin it with a test:** for every path vector, the query equals the raw target. Record the whitespace edge as a known limit. | Send the raw target: a second code path for one verb, and it changes the target-string contract that spec 2026-11-28 section 3 froze. A runtime assertion: a hook must never throw (CONTRIBUTING rule 5), and a trimmed path harms nothing worse than scope. |
+| 4 | `--path=` value | **Keep the processed query. Pin it with a test:** for every path vector, the query equals the raw target. Pin the whitespace edge as a known limit with one new vector. | Send the raw target: a second code path for one verb, and it changes the target-string contract that spec 2026-11-28 section 3 froze. A runtime assertion: a hook must never throw (CONTRIBUTING rule 5), and a trimmed path harms nothing worse than scope. |
 | 5 | Harness nits | Minimal, local fixes, specified line by line below. | Rewriting `scoping.sh`. |
 | 6 | #106 flake | **Make each seed replay exactly**: draw fact answers without the shared `rng`, and run each batch's threads under a seeded cooperative scheduler. Keep one free-running stress test. Use the scheduler to search for a real window. | Shrink the concurrency window (fewer threads): hides the race, still not reproducible. Retry-on-fail: masks a possible rule 1 bug. Run batches sequentially: loses the concurrency the test exists to check. |
 | 6b | `test_archive` 5 s | Give each `it` that spawns a child an explicit timeout equal to the child's own limit. | Raising `testTimeout` for the whole suite: hides slow tests elsewhere. |
@@ -288,26 +291,66 @@ same edit is made in each):
 
 - `drop_ct_targets` (`ct_wisdom_cc.py:787-813`, `ct_wisdom_da.py:422` [V]) is
   replaced by `mark_ct_targets_failed(wdir, view, path)`. It rewrites a
-  matching record (same `path` and `view`) with `targets: false` and
-  `targets_failed_at: time.time()`, keeping `at`, `capable` and `brief`.
-  The read-modify-write bounds in today's `drop_ct_targets` docstring still
-  hold and are kept. Never raises.
+  matching record (same `path` and `view`) **without** a `targets` field and
+  with `targets_failed_at: time.time()`, keeping `at`, `capable` and
+  `brief`. It does not write `targets: false` (see the older-CTI bullet
+  below). The read-modify-write bounds in today's `drop_ct_targets`
+  docstring still hold and are kept. Never raises.
 - `read_ct_cache` (`ct_wisdom_cc.py:737-752`, `ct_wisdom_da.py:374` [V];
   `write_ct_cache` is at `ct_wisdom_cc.py:755`, `ct_wisdom_da.py:389` [V])
-  reads the marker. When
-  `targets_failed_at` is a number and `0 <= now - targets_failed_at <
-  TARGETS_FAIL_TTL`, `targets` is `False`. When it is a number outside that
-  window, `targets` is `None` (unknown), so the activity path re-probes once.
-  A clock that moved backwards counts as expired, as in `read_ct_miss`
+  reads the marker. When `targets_failed_at` is a number, it decides
+  `targets` and any `targets` field is ignored. Inside the window
+  `0 <= now - targets_failed_at < TARGETS_FAIL_TTL`, `targets` is `False`.
+  Outside it, `targets` is `None` (unknown), so the activity path re-probes
+  once. A clock that moved backwards counts as expired, as in `read_ct_miss`
   (`:830` [V]).
 - `write_ct_cache` (`:755-784` [V]) carries `targets_failed_at` over in a
-  merge only when it also carries the old `targets` (the call passes
-  `targets=None`). A call that writes a new `targets` value drops the
-  marker. So a brief write cannot erase the marker, and a fresh probe
-  answer always replaces it.
-- A record written by this version and read by an older CTI shows
-  `targets: false`, which the older code honours as "no flags" until the
-  record expires. No schema version is needed.
+  merge only when the call passes `targets=None`. A call that writes a new
+  `targets` value drops the marker. So a brief write cannot erase the
+  marker, and a fresh probe answer always replaces it.
+- **Older CTI.** An older build reads the record with today's
+  `read_ct_cache`. It does not know `targets_failed_at`, sees no `targets`
+  field, and gets `targets: None`. So it re-probes and behaves exactly as
+  it does today: the drop-and-re-probe loop of P1, no worse. Its merge
+  copies only `capable`, `brief` and `targets` (`ct_wisdom_cc.py:772-774`,
+  `ct_wisdom_da.py:407-409` [V]), so its next write drops the marker. A
+  new build then sees the older build's probe answer and marks again on
+  the next failed flag call. Rejected form: writing `targets: false` with
+  the marker. An older build would honour that as "no flags" for the
+  record's whole life, up to `CT_CACHE_MAX_AGE = 86400` s (24 h), not one
+  hour. No schema version is needed for either form.
+
+**Which store answers, per host.** The two stores run on different clocks:
+the in-process memo on `time.monotonic`, `ct.json` on `time.time`. Each
+host has one authoritative store; the other is never consulted or is inert.
+
+- **Hermes** has no `ct.json` (no match in `integrations/hermes/scripts/`,
+  grep [V]). Its process is long-lived, so the in-process memo is the only
+  store and is authoritative. Call order is unchanged:
+  `has_match_capability` (`ct_wisdom_activity_delivery.py:311` [V]), then
+  `has_target_flags` (`:323` [V]). On the flag-call exit, the delivery
+  calls `mark_targets_failed` (`:338-339` [V]). When the mark expires,
+  `has_target_flags` forgets the probe answer and returns `None`, so that
+  call is positional and the next call's `has_match_capability`
+  re-probes.
+- **Claude Code and Docker Agent.** Each hook is its own short process, so
+  `ct.json` is authoritative across hooks. The hook calls **both**
+  `mark_ct_targets_failed` and `mark_targets_failed`. The in-process mark
+  only covers the rest of that one process, which keeps the shared module
+  consistent. Call order in `activity_targets` is unchanged
+  (`ct_wisdom_cc.py:890-895`, `ct_wisdom_da.py:490-495` [V]):
+  `has_target_flags` first, then `read_ct_cache`, then a probe. The memo
+  can only hold an answer written in the same process, by
+  `mark_targets_failed` or by a probe. A probe runs only when `ct.json` has
+  no usable answer, and its `write_ct_cache(targets=…)` drops any marker.
+  So when the two stores disagree, the outcome is still positional or
+  correct:
+  - memo mark expired, `ct.json` mark in window: `has_target_flags`
+    forgets and returns `None`, then `read_ct_cache` returns `False`. No
+    probe, positional.
+  - memo mark in window, `ct.json` mark expired: the memo answers `False`
+    for the rest of the process. The next hook process starts with an
+    empty memo, finds `targets: None` in `ct.json`, and re-probes once.
 
 **Call sites.** The reaction to `rclass == "exit" and flag_call` becomes:
 
@@ -318,9 +361,21 @@ same edit is made in each):
 | Hermes `ct_wisdom_activity_delivery.py:338-339` | `forget_targets` (charge via `outcome = "failure"`) | `mark_targets_failed` (charge unchanged) |
 
 Every other failure class keeps its path. The failing flag call is still
-charged once. The positional calls that follow succeed and call
-`record_success`, which resets the consecutive count, so three charges in a
-row cannot come from this cause.
+charged once.
+
+**Precondition: the positional form works.** The claim "the breaker never
+opens from this cause alone" holds only when the positional calls that
+follow succeed. Each one calls `record_success`, which resets the
+consecutive count (`ct_wisdom_live.py:267-269` [V]), so three charges in a
+row cannot come from the flag failure. If the positional calls also exit
+non-zero, CT itself is failing. Each such call is charged as today
+(`_after_ct_failure`, `ct_wisdom_cc.py:974-976` [V]; Hermes `outcome =
+"failure"`, `ct_wisdom_activity_delivery.py:333-334` [V]). One flag charge
+plus two positional charges reach `BREAKER_FAILS = 3`, and the breaker
+opens, as it does today for a CT whose every match fails. That is rule 4's
+intended pause, not a loop. The marker still holds through the pause, so
+the hooks after it stay positional: no extra probe and no extra flag call
+inside the TTL.
 
 **Downgrade case (spec 2026-11-28 6.1) still holds.** A `ct` replaced by a
 build without the flags fails one flag call, is marked, and goes
@@ -332,7 +387,21 @@ positional. After the TTL, the re-probe finds no flags and stores
 Covered by D1. The plan's Step 0 greps `forget_targets` and
 `drop_ct_targets` across `integrations/` and `tests/` and moves every
 reference: production callers to the `mark_*` functions, tests to the new
-names. The parity test (`tests/tools/test_shared_script_parity.py`) needs no
+names. Known test references today (grep [V]); Testing item 4 lists them
+too:
+
+- `integrations/hermes/tests/test_ct_wisdom_live.py:246-252`
+  (`test_forget_targets_pops_both`);
+- `integrations/docker-agent/tests/_support.py:74`, `:105-108` and
+  `:144-159`: the `FakeCT.forgotten` list, the fake `forget_targets`, and
+  the monkeypatch that installs it **and restores it** from `saved`;
+- `integrations/docker-agent/tests/test_fail_closed.py:447`, `:482`,
+  `:500`, which assert on `fake.forgotten`;
+- `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
+- `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`
+  (`drop_ct_targets` tests).
+
+The parity test (`tests/tools/test_shared_script_parity.py`) needs no
 edit: the three `ct_wisdom_live.py` copies stay byte-identical.
 
 ### D3. `match.ts` (item 3)
@@ -342,21 +411,55 @@ bullet, and quotes `match.ts:167-173`.
 
 ### D4. `--path=` value pin (item 4)
 
-Test-only. In both shared vector suites:
+Test-only, plus one new vector.
+
+**Which field is which.** A vector has no raw-target field; its fields are
+`name, tool, args, cwd, env, fs, expected_query, expected_line`
+(`tests/tools/test_activity_target_vectors.py:47` [V]). In the assertion
+below, `a` is **not** the vector. It is the `Activity` the builder returns
+for the vector (`a = built[0]`, `:184` [V]). `a.query` is the raw
+root-relative target the builder computed (`activity.ts:1032` [V]).
+`query_for(a)` / `activityQuery(a)` is the processed value that `--path=`
+sends. The existing check compares the processed value with the vector's
+`expected_query` (`:190` [V]; TS `activity_vectors.test.ts:205` [V]). The
+new check compares the processed value with the raw target, which is the
+edge P4 is about.
+
+In both shared vector suites:
 
 - Python `tests/tools/test_activity_target_vectors.py`: for each vector whose
-  activity verb is `read`, `write` or `edit`, assert
-  `query_for(a) == a.query`.
+  activity verb is `read`, `write` or `edit`, and that is not marked as the
+  known limit, assert `query_for(a) == a.query`.
 - TS `packages/ct-wisdom-core/tests/activity_vectors.test.ts`: the same, with
   `activityQuery(a) === a.query`.
 
 The assertion message says that a failure means the `--path=` value would
 differ from the computed target, and points to this section.
 
-The whitespace edge (P4) stays as it is. CT receives the trimmed path. CT
-resolves it under the same root, so the worst case is a different area band
-in the same checkout. The spec records it here. It is too rare for a README
-line.
+**The edge, pinned.** On the current vectors the check above passes, but it
+cannot see the trim edge, because no vector has one (P4). So one vector is
+added through the generator, `tests/fixtures/make_activity_targets.py`
+(the vector file is generated and checked, `:154-165` [V]):
+
+- name `"P4 known limit: a trailing space in a file name is trimmed"`;
+  `read_file` of `notes.md ` (trailing space) in a project root, with that
+  file in `fs`;
+- `expected_query: "notes.md"` (trimmed) and the matching
+  `expected_line`;
+- both suites assert, for this vector only, `a.query == "notes.md "` and
+  `query_for(a) == "notes.md"`: the raw target keeps the space, the sent
+  value drops it.
+
+If the builder changes how it treats edge whitespace, this vector fails, and
+the known limit has to be decided again on purpose. Step 0 checks that no
+step before `resolvePath` (`activity.ts:760-784` [V]) already trims or
+rejects `args.path`. If one does, the vector records that outcome instead,
+and the limit is reported as already closed.
+
+The behavior stays as it is. CT receives the trimmed path. CT resolves it
+under the same root, so the worst case is a different area band in the same
+checkout. The spec records it here and in the vector. It is too rare for a
+README line.
 
 ### D5. Harness and test nits (item 5)
 
@@ -417,11 +520,16 @@ line.
      # <table> is interpolated into SQL: callers pass a literal table name from
      # this script, never a value from outside. The pattern check enforces it.
      [[ "$2" =~ ^[a-z_]+$ ]] || { echo "fixture_count: bad table name: $2"; return 2; }
-     local n; n=$(sqlite3 "$1" "select count(*) from $2")
+     local n; n=$(sqlite3 "$1" "select count(*) from $2") || { echo "fixture_count: sqlite3 failed on $2"; return 2; }
      printf 'got %s, expected %s\n' "$n" "$3"
      [ "$n" -eq "$3" ]
    }
    ```
+
+   The `|| … return 2` matters: without it, a failed `sqlite3` leaves `n`
+   empty, and `[ "" -eq "$3" ]` prints a bash error ("integer expression
+   expected") instead of a clean FAIL. `local n` is declared on its own,
+   so `$?` is the status of `sqlite3`, not of `local`.
 
 `integrations/hermes/tests/test_ct_wisdom_live.py`, `TestMatchKindCwd`:
 
@@ -470,6 +578,18 @@ answer depends only on (seed, epoch, query), never on thread order. The main
 when the callable accepts a `kind` keyword. Existing one-argument callables
 keep working.
 
+**Coverage check (plan Step 0).** Today each `match` call draws fresh facts,
+so two calls with the same query in one batch can get different answers.
+After D6.1, repeated queries in one epoch always get the same facts. That
+could make a vacuity guard stop firing: the flag share, `from_recall`,
+`from_brief`, or `flag_facts & delivered` (Testing item 8). Step 0 runs the
+CI seed set before and after D6.1 and records, per guard, how many sessions
+satisfy it. Each guard must still fire on the CI seed set. If one no longer
+does, the key gets one more deterministic part: the calling thread's
+position in its batch, assigned on the main thread when the batch is built.
+That varies answers inside an epoch without depending on thread order. The
+counts go in the PR body.
+
 **D6.2 A seeded cooperative scheduler.** A test-only `SeededScheduler` in
 `_support.py` makes thread interleaving a function of the seed:
 
@@ -484,9 +604,24 @@ keep working.
 - The batch still uses real threads, real file locks and real store
   writes. Only the interleaving is chosen, at the boundaries where the
   at-most-once rules live (Phase A, Phase C, recall dedup).
-- A watchdog: a thread that waits more than 10 s for the token fails the
-  test with the trace (thread, lock entry or exit, store state), so a
-  scheduler bug can never hang CI.
+- A **progress watchdog**, not a wait timer. A waiting thread's wait time
+  says nothing on its own: the holder runs until its next lock boundary,
+  and a slow stretch of real file-lock and store I/O on `windows-latest`
+  (the runner where the flake was seen) is not a bug. So the watchdog
+  measures the **holder's** progress. Every yield appends a trace event
+  with a `time.monotonic()` stamp. The test fails only when the token
+  holder is runnable and has made no trace event for `SCHED_STALL = 120` s.
+  "Runnable" means the holder is not blocked on a scheduler hand-off; the
+  scheduler knows this, because it hands the token. A thread that ends,
+  normally or by an exception, yields at thread end from a `finally`, so a
+  crash passes the token on and never looks like a stall.
+- `SCHED_STALL` is set well above observed CI latency. Step 0 measures the
+  longest gap between two trace events of one holder, on all three
+  runners, and checks that `SCHED_STALL` is at least 10 times that gap. If
+  it is not, `SCHED_STALL` is raised; it is never lowered below 60 s.
+- On a stall, the failure dumps the full trace (thread, lock entry or
+  exit, timestamp, store state) and which thread holds the token, so a
+  scheduler bug can never hang CI and is diagnosable from the log.
 
 On a failure, the assertion message prints `seed`, `batch_no` and the
 schedule trace. That is enough to replay the run.
@@ -550,13 +685,23 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    - `forget_targets` no longer exists (`hasattr` is false).
 2. **`ct.json` marker (D1)** — `integrations/claude-code/tests/test_activity_cc.py`
    and `integrations/docker-agent/tests/test_activity.py`:
-   - `mark_ct_targets_failed` keeps `at`, `capable` and `brief`, and sets
-     `targets: false` plus `targets_failed_at`;
+   - `mark_ct_targets_failed` keeps `at`, `capable` and `brief`, removes
+     `targets`, and sets `targets_failed_at`; the raw record has no
+     `targets` key;
    - `read_ct_cache` returns `targets: False` inside the TTL, and `None` after
-     it, and `None` for a timestamp in the future;
+     it, and `None` for a timestamp in the future; a `targets: true` field
+     next to an in-window marker still reads `False`;
    - a brief write (`targets=None`) keeps the marker; a probe write with a
      new `targets` drops it;
-   - a `sig` change drops the whole record, as today.
+   - older-CTI form: a merge that copies only `capable`, `brief` and
+     `targets` (today's loop, run against the marked record) yields a record
+     with no marker and no `targets`, which reads as `targets: None`;
+   - a `sig` change drops the whole record, as today;
+   - **the two stores disagree** (`activity_targets`, injected clocks, the
+     probe patched to count calls): (a) in-process mark expired, `ct.json`
+     mark in window: returns `(False, None)`, no probe; (b) in-process mark
+     in window, `ct.json` mark expired: returns `(False, None)`, no probe;
+     then, with the memo reset (a new hook process), exactly one probe.
 3. **The loop is gone (D1)** — one test per Python host, the wrapper case of
    spec 2026-11-28 section 8 turned around: `--help` advertises the flags,
    every flag call exits 1, positional calls succeed, `sig` never changes.
@@ -566,12 +711,42 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
    - a user-turn match after the 10 hooks is not skipped as
      `breaker_open`;
    - after the TTL (clock moved), exactly one re-probe and one flag call.
-4. **Downgrade still works (D1)** — the existing in-place downgrade tests
-   stay green. They assert the new reaction names.
+
+   A second case per host, **positional calls fail too** (the D1
+   precondition does not hold): `--help` advertises the flags, every flag
+   call and every positional call exits 1, `sig` never changes. Expected:
+   - hook 1: one flag call, one charge, marked;
+   - hooks 2 and 3: one positional call each, one charge each; the breaker
+     opens after hook 3 (`BREAKER_FAILS = 3`), as today for a CT whose
+     every match fails;
+   - while it is open, no CT call, no probe;
+   - after `BREAKER_PAUSE` (clock moved, still inside the TTL): the next
+     hook makes a positional call, not a probe and not a flag call;
+   - over the whole run inside the TTL: exactly one flag call, zero
+     re-probes.
+4. **Downgrade still works, and every old reference moved (D1, D2)** — the
+   existing in-place downgrade tests stay green. They assert the new
+   reaction names. These references to `forget_targets` /
+   `drop_ct_targets` move to the new names:
+   - `integrations/hermes/tests/test_ct_wisdom_live.py:246-252`
+     (`test_forget_targets_pops_both` becomes a `_forget_probe_locked` /
+     expiry test under item 1);
+   - `integrations/docker-agent/tests/_support.py:74`, `:105-108`,
+     `:144-159`: the fake, the install **and the restore from `saved`**
+     all switch to `mark_targets_failed`, so a later test never sees a
+     leftover fake;
+   - `integrations/docker-agent/tests/test_fail_closed.py:447`, `:482`,
+     `:500` (`fake.forgotten` assertions);
+   - `integrations/claude-code/tests/test_activity_delivery_cc.py:619`;
+   - `integrations/claude-code/tests/test_wisdom_cc.py:528`, `:582-596`.
+   After the change, a grep for `forget_targets` and `drop_ct_targets`
+   over `integrations/` and `tests/` finds only CHANGELOG lines.
 5. **Parity (D2)** — `tests/tools/test_shared_script_parity.py` passes
    unchanged.
 6. **`--path=` pin (D4)** — the two vector assertions above. They pass on the
-   current 290 vectors.
+   current 290 vectors. The new known-limit vector (291 in all) passes in
+   both suites with its own assertion, and the generated-file check
+   (`test_vector_file_is_generated`) passes after regeneration.
 7. **Harness (D5)** — `scoping.sh` is opt-in (`CT_E2E_REAL_CT`). The PR
    records one run against a real `ct`, with the CT build. Each fix also
    gets a direct check in the PR body:
@@ -580,14 +755,21 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
      marker on the first line) passes 50 times in a row under `pipefail`;
    - an injected unbound variable after `$WORK` exists prints the kept path
      once;
-   - `fixture_count db "x; drop"` returns 2 without running `sqlite3`.
+   - `fixture_count db "x; drop"` returns 2 without running `sqlite3`;
+   - `fixture_count` on a missing table returns 2 with its own message and
+     no "integer expression expected" error.
    `TestMatchKindCwd` passes, and no `ct-live-*` folder is left in the temp
    directory after the class runs.
 8. **Exactly-once (D6)** — `test_exactly_once_da.py`:
    - running the same session seed twice gives the same schedule trace and
      the same `kinds` counter (a determinism self-test);
    - the existing vacuity guards stay (`from_brief`, `from_recall`, the
-     flag share, `flag_facts & delivered`);
+     flag share, `flag_facts & delivered`), and each still fires on the CI
+     seed set after D6.1 (the D6.1 coverage check; counts in the PR body);
+   - the watchdog: a holder that sleeps past a stubbed `SCHED_STALL`
+     between two yields fails with the trace; a holder that is slow but
+     keeps yielding, with total time above `SCHED_STALL`, does not fail;
+     a thread that raises passes the token on;
    - the free-running test passes;
    - the Step 0 search result goes in the PR body.
    CI must pass on all three runners, including `windows-latest`.
@@ -619,8 +801,8 @@ persistent one. Override if you prefer the other trade.
 
 **Out of scope:**
 
-- Any change to the target strings or the 290 vectors (item 4 only pins
-  them).
+- Any change to the target strings or the 290 existing vectors (item 4
+  only pins them and adds one known-limit vector).
 - The Hermes exactly-once test's scheduling (D6.2 is Docker Agent only),
   unless Step 0 finds the same shared-`rng` pattern (D6.1 then applies).
 - A product fix for an exactly-once window, if the D6.4 search finds one
