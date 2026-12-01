@@ -726,7 +726,8 @@ class TargetFlagTests(Base):
     def test_reaction_consumes_a_reported_false_form(self):
         """The reported form is False even though the pre-call recompute
         (root safe, kind path) would say True: no target drop, no memo
-        forget, no breaker charge — the report drives the reaction."""
+        forget, no EXTRA charge beyond the exit's normal single one — the
+        report drives the reaction."""
         self.seed()
         self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
         self.start()
