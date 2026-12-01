@@ -290,3 +290,35 @@ Docs and release files: per-integration `CHANGELOG.md` and manifest versions tou
   the TS vector runners skip on win32, so a fixture edit cannot carry the
   escaping cases. The openclaw TS twin (`integrations/openclaw/tests/test_activity_vectors.ts`)
   and the core vector runner get the same pins as opencode.
+
+### Clean-environment vitest re-run (2026-12-01, #107 item 2)
+
+Both suites re-run under a clean environment (`env -i HOME=$(mktemp -d)
+PATH="$PATH" npx vitest run`, node/npx from the host nvm dir on PATH — the only
+adjustment; no other dev-host env leaked) vs the dev-host baseline (task 2):
+
+| Suite | Baseline (dev host) | Clean env | Verdict |
+|---|---|---|---|
+| integrations/deepseek | 4 failed / 388 passed (400) | 4 failed / 390 passed, 6 skipped (400) | persists clean |
+| integrations/opencode | 12 failed / 400 passed (415) | 11 failed / 404 passed, 3 skipped (418) | shrinks by 1 clean |
+
+Failure-set detail:
+
+- **deepseek (4 → 4, persists, set shifted by 1):** clean env fails
+  `test_ct_doctor.ts` clean-machine, `test_ct_env.ts` findSidecar ×2, and
+  `test_status.ts` probe-degraded; the baseline's `test_build_output.ts`
+  skill-resolution failure passes clean while `test_status.ts` appears —
+  count identical, composition host-dependent.
+- **opencode (12 → 11, shrinks):** the baseline's `test_wisdom_hooks.ts`
+  verbose-mode toast failure passes clean (HOME-dependent); archive ×7,
+  doctor ×2, env ×2 persist byte-identical.
+
+**Verdict: pre-existing, persist clean, out of scope 2026-12-01.** No
+production or test code changes were made for this re-run.
+
+### Task 9 report runs (raw tails)
+
+- deepseek clean: `Test Files  3 failed | 15 passed (18)` —
+  `Tests  4 failed | 390 passed | 6 skipped (400)` (9.27s)
+- opencode clean: `Test Files  3 failed | 17 passed (20)` —
+  `Tests  11 failed | 404 passed | 3 skipped (418)` (14.17s)
