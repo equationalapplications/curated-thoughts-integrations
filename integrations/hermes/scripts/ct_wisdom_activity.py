@@ -965,8 +965,15 @@ def target_kind(activity):
 
 
 def query_for(activity):
-    """The text sent to CT: the bare target (A6), never the verb."""
-    return ct_ledger.strip_forged(activity.query).strip()[:ACTIVITY_QUERY_CHARS]
+    """The text sent to CT: the bare target (A6), never the verb. A path
+    target is sent exactly as the builder computed it, with no strip
+    (INTENT rule 9; spec 2026-12-01 D4). A whitespace-only target still
+    sends nothing."""
+    q = ct_ledger.strip_forged(activity.query)
+    if target_kind(activity) == "path":
+        q = q[:ACTIVITY_QUERY_CHARS]
+        return q if q.strip() else ""
+    return q.strip()[:ACTIVITY_QUERY_CHARS]
 
 
 # ---------------------------------------------------------------------------
