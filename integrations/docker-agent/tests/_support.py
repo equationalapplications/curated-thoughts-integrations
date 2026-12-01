@@ -142,6 +142,10 @@ def patched(fake):
              ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
              ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
              ct_wisdom_live.has_target_flags, ct_wisdom_live.forget_targets)
+    # Names the D1 change adds: absent before it lands, so save tolerantly and
+    # leave the module as it began. Fakes for them install in a later task.
+    saved_new = {n: getattr(ct_wisdom_live, n, None)
+                 for n in ("settle_flag_exit", "probe_match_help", "targets_failed")}
     ct_wisdom.has_brief_capability = fake.has_brief_capability
     ct_wisdom.run_brief = fake.run_brief
     ct_wisdom.discover_ct = fake.discover_ct
@@ -157,6 +161,11 @@ def patched(fake):
          ct_wisdom.recall_wiki, ct_wisdom_live.match_wisdom,
          ct_wisdom.has_brief_capability, ct_wisdom.run_brief,
          ct_wisdom_live.has_target_flags, ct_wisdom_live.forget_targets) = saved
+        for n, v in saved_new.items():
+            if v is not None:
+                setattr(ct_wisdom_live, n, v)
+            elif hasattr(ct_wisdom_live, n):
+                delattr(ct_wisdom_live, n)
 
 
 class Env:

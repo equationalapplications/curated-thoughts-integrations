@@ -32,6 +32,19 @@ import ct_wisdom_activity_delivery as dlv  # noqa: E402
 import ct_wisdom_live  # noqa: E402
 import ct_wisdom_verbose  # noqa: E402
 
+# The real has_match_capability, saved before any setUp replaces it.
+_REAL_HAS_MATCH_CAPABILITY = ct_wisdom_live.has_match_capability
+
+
+def _restore_or_delete(mod, name, orig):
+    """Put `orig` back, or delete `name` when it did not exist before."""
+    if orig is None:
+        if hasattr(mod, name):
+            delattr(mod, name)
+    else:
+        setattr(mod, name, orig)
+
+
 ORIGINAL_SEAM = dlv._record_activity_delivery
 
 # The fake ct path, absolute on the RUNNING platform (see test_ct_wisdom_live:

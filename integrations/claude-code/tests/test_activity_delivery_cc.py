@@ -33,6 +33,9 @@ import ct_wisdom  # noqa: E402
 import ct_wisdom_activity  # noqa: E402
 import ct_wisdom_live  # noqa: E402
 
+# The real has_target_flags, saved before Base patches it (seed() uses it).
+_REAL_HAS_TARGET_FLAGS = ct_wisdom_live.has_target_flags
+
 SID = "7d1c2a00-0000-4000-8000-00000000a001"
 RECALL = "mcp__curated-thoughts__curated_recall_context"
 HEADING = "## Curated Thoughts — relevant to this step"
@@ -100,9 +103,12 @@ class Base(unittest.TestCase):
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
 
     def _patch(self, mod, name, value):
-        orig = getattr(mod, name)
+        orig = getattr(mod, name, None)
         setattr(mod, name, value)
-        self.addCleanup(setattr, mod, name, orig)
+        if orig is None:
+            self.addCleanup(lambda: delattr(mod, name) if hasattr(mod, name) else None)
+        else:
+            self.addCleanup(setattr, mod, name, orig)
 
     def _discover(self, env=None):
         self.calls.append(("discover", None, None, None))
