@@ -716,5 +716,50 @@ describe('activity target flags with downgrade re-probe', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // Task 8 (#107 item 3): SpawnLike carries no env field — core consumes env
+  // for rootCwdOk only. cwd + the `--path=` argv tail together prove env
+  // reached the core safety check: rootCwdOk fails closed without it
+  // (root_cwd.ts:45) and a failed check downgrades the argv to the positional
+  // tail. OpenCode stores env as a PLAIN VALUE (`this.env = deps.env`), so
+  // the negative case injects `env: undefined` — a function would be truthy
+  // and defined and the negative would fail against correct code.
+  it('passes cwd to the spawn for a safe root (positive)', async () => {
+    const root = realRoot();
+    try {
+      const log: SpawnRecord[] = [];
+      const a = adapterWith(fakeCt({ help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null }, log));
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const spec = log.find((r) => r.args.at(-1) === '--path=q')!;
+      expect(spec.cwd).toBe(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fail-closed negative: env unavailable → no cwd, positional tail', async () => {
+    const root = realRoot();
+    try {
+      const log: SpawnRecord[] = [];
+      const fake = fakeCt({ help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null }, log);
+      // Plain-value env: `this.env = deps.env` stores exactly what is passed,
+      // so `env: undefined` (cast through the required AdapterDeps field)
+      // makes `this.env` undefined at check time. adapterWith always injects
+      // `{}`, so this negative builds its adapter directly.
+      const a = new OpenCodeWisdomAdapter({
+        env: undefined as unknown as NodeJS.ProcessEnv,
+        discover: () => ({ path: '/bin/ct', failure: null }),
+        spawnFn: fake,
+        fetchHistory: async () => [],
+        fetchSession: async () => ({}),
+      });
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => !isHelp(r))!;
+      expect(rec.cwd).toBeUndefined();
+      expect(rec.args.includes('--path=q')).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 

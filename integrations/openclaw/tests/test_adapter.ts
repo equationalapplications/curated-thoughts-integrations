@@ -195,7 +195,7 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
 
   interface Rec { args: string[]; cwd?: string }
 
-  function flagAdapter(help: string, opts: { env?: () => NodeJS.ProcessEnv; matchCode?: number } = {}, log: Rec[] = []): OpenClawWisdomAdapter {
+  function flagAdapter(help: string, opts: { env?: (() => NodeJS.ProcessEnv) | (() => undefined); matchCode?: number } = {}, log: Rec[] = []): OpenClawWisdomAdapter {
     const fn: SpawnFn = async (spec) => {
       log.push({ args: [...spec.args], ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}) });
       if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
@@ -203,7 +203,11 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
       return ok(JSON.stringify({ entries: [], corrections: [] }), opts.matchCode ?? 0);
     };
     const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
-    return new OpenClawWisdomAdapter({ spawnFn: fn, locator, ...(opts.env ? { env: opts.env } : {}) });
+    // An `() => undefined` env source is a legal runtime shape (the getter
+    // answers undefined) but not representable in AdapterDeps — cast it
+    // through so the fail-closed negative can inject it (r2 review 4).
+    const envOpt = opts.env as (() => NodeJS.ProcessEnv) | undefined;
+    return new OpenClawWisdomAdapter({ spawnFn: fn, locator, ...(envOpt ? { env: envOpt } : {}) });
   }
 
   const isHelp = (r: Rec) => r.args.at(-1) === '--help';
@@ -385,6 +389,39 @@ describe('activity target flags (spec 2026-11-28 §4)', () => {
       expect(rec?.args).not.toContain('--');
       expect((await a.wisdomMatch('--max 999', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
       expect(log.filter((r) => !isHelp(r))[1].args.at(-1)).toBe('--path=--max 999');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Task 8 (#107 item 3): SpawnLike carries no env field — core consumes env
+  // for rootCwdOk only. cwd + the `--path=` argv tail together prove env
+  // reached the core safety check: rootCwdOk fails closed without it
+  // (root_cwd.ts:45) and a failed check downgrades the argv to the positional
+  // tail. OpenClaw reads env through a GETTER (`this.deps.env?.()`), so the
+  // negative case injects `env: () => undefined`.
+  it('passes cwd to the spawn for a safe root (positive)', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-env-cwd-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => ({}) }, log);
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const spec = log.find((r) => r.args.at(-1) === '--path=q')!;
+      expect(spec.cwd).toBe(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fail-closed negative: env unavailable → no cwd, positional tail', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ocl-env-none-')));
+    try {
+      const log: Rec[] = [];
+      const a = flagAdapter(HELP_WITH_FLAGS, { env: () => undefined }, log);
+      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('ok');
+      const rec = log.find((r) => !isHelp(r))!;
+      expect(rec.cwd).toBeUndefined();
+      expect(rec.args.includes('--path=q')).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
