@@ -308,7 +308,14 @@ that takes longer than 5 s fails the test. In isolation it passes.
   the problem, so whether this bends rule 4 is the owner's call, not
   this spec's. AGENTS.md rule 2 asks for the owner's approval on anything
   that may bend INTENT.md, so Q4 is an approval gate, signed off with Q1
-  and Q3 before implementation starts.
+  and Q3 before implementation starts. The cheaper mark-drop option listed
+  under Q4 can end this loop at the breaker's own threshold instead of the
+  TTL, if you prefer it.
+- **Check-probe timeouts under load.** On Hermes a check probe that times
+  out answers nothing, so the provisional mark is dropped and the next
+  call re-probes: under sustained `--help` timeouts this returns to
+  today's drop-and-re-probe loop, bounded as today (the breaker opens
+  after three consecutive charges either way).
 - **Rule 1 (a fact appears at most once).** Item 6 makes the randomized
   exactly-once test reproducible per seed, as CONTRIBUTING step 4 requires
   ("exactly-once delivery across randomized sessions"). It also adds a way to
@@ -516,9 +523,13 @@ own `has_match_capability` probe (`ct_wisdom_cc.py:898-899`,
 **The mark holds `_capability`.** `settle_flag_exit` writes the probe's
 fresh `capable` beside every mark. `mark_targets_failed` (Hermes'
 provisional mark) sets `_capability[ct_path] = True` when the path is
-absent, and leaves a present value alone. This keeps one invariant: **a
-failed mark exists only while `_targets[ct_path]` is the `False` that
-`mark_targets_failed` wrote.** The probe writes `_targets` only inside its
+absent, and leaves a present value alone. (Unchanged from today: a Hermes
+memo `capable: False` from a half-done upgrade lives until the process
+restarts, since the memo has no `sig`; this design neither causes nor
+fixes that.) This keeps one invariant: **a
+failed mark exists only while `_targets[ct_path]` is the `False` written
+beside the mark** (by `mark_targets_failed`, or in the common path by
+`settle_flag_exit`). The probe writes `_targets` only inside its
 `if ct_path not in _capability:` block (`ct_wisdom_live.py:120-126` [V]).
 While a mark lives, `_capability` holds the path, so no probe can write
 `_targets` over it. The only code that removes the path from `_capability`
@@ -2162,6 +2173,12 @@ to an hour is the shape P1 calls the problem, so this is a ruling, signed
 off with Q1 and Q3 before implementation starts.
 *Recommendation:* approve. It needs two separate events inside one hour,
 and it ends at the TTL.
+*Cheaper option (listed for the ruling):* after `BREAKER_FAILS` positional
+exits while a mark is live, drop the mark. When CT is healthy this costs
+nothing (the exits charge the breaker today anyway); when the binary was
+downgraded it ends the charge loop at the breaker's own threshold instead
+of the TTL. It costs one extra re-probe after a healthy-but-failing
+streak.
 *Rejected:* the previous draft's per-exit capability recheck: it closed
 this gap, but it cost the downgrade two charges and cost a CT that fails
 positional calls one `--help` per failed call, a rule 4 departure. If you
