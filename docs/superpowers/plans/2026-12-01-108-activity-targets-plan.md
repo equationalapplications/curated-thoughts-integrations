@@ -613,10 +613,10 @@ git push origin impl/106-exactly-once-replay
 
 **Spec:** Step M; D6.1 coverage; D6.2 `SCHED_STALL` rule; D6.3 CI budget; D6.4 search, budget, outcomes; D8 PR B.
 
-- [ ] **Step 1: Coverage counts** from the draft PR's CI run (and locally): each guard fires on the CI seed set (Task 18 Step 4 rule if not).
-- [ ] **Step 2: `SCHED_STALL`** — longest gap between two trace events on all three runners; `SCHED_STALL` ≥ 10 × that gap, else raise it; never below 60 s. Change → follow-up commit, push.
-- [ ] **Step 3: CI budget** — new `test_exactly_once_da.py` wall time ≤ 4 × the Task 18 "before" time on the slowest runner; else `CI_SCHED_SEEDS = (0,)` and re-run the coverage check; still over → **stop, report times to the owner**. The free-running count is never cut.
-- [ ] **Step 4: D6.4 search** (developer machine, POSIX): time 40 sessions under one schedule seed → mean `t`; full search `test_no_fact_twice_with_a_target_capable_share` seeds `0-39` × schedule seeds `0-199` (8,000 sessions), sharded by session seed if needed, cap **2 h** wall (cut the schedule range to fit, never below `0-49`); `test_randomized_sessions` schedule seeds `0-19` inside the same cap. Example shard (cwd `integrations/docker-agent`): `CT_EO_SESSION_SEEDS=0-9 CT_EO_SCHED_SEEDS=0-199 TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest test_exactly_once_da.<Class>.test_no_fact_twice_with_a_target_capable_share` (class name per the file; run from `tests/` or with the right `-s`/path — CONTROLLER CHECK #11).
+- [x] **Step 1: Coverage counts** from the draft PR's CI run (and locally): each guard fires on the CI seed set (Task 18 Step 4 rule if not).
+- [x] **Step 2: `SCHED_STALL`** — longest gap between two trace events on all three runners; `SCHED_STALL` ≥ 10 × that gap, else raise it; never below 60 s. Change → follow-up commit, push.
+- [x] **Step 3: CI budget** — new `test_exactly_once_da.py` wall time ≤ 4 × the Task 18 "before" time on the slowest runner; else `CI_SCHED_SEEDS = (0,)` and re-run the coverage check; still over → **stop, report times to the owner**. The free-running count is never cut.
+- [x] **Step 4: D6.4 search** (developer machine, POSIX): time 40 sessions under one schedule seed → mean `t`; full search `test_no_fact_twice_with_a_target_capable_share` seeds `0-39` × schedule seeds `0-199` (8,000 sessions), sharded by session seed if needed, cap **2 h** wall (cut the schedule range to fit, never below `0-49`); `test_randomized_sessions` schedule seeds `0-19` inside the same cap. Example shard (cwd `integrations/docker-agent`): `CT_EO_SESSION_SEEDS=0-9 CT_EO_SCHED_SEEDS=0-199 TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest test_exactly_once_da.<Class>.test_no_fact_twice_with_a_target_capable_share` (class name per the file; run from `tests/` or with the right `-s`/path — CONTROLLER CHECK #11).
   - **Violation found** → it replays exactly; **stop D6.1-D6.4 work**, report to the owner (product fix lane is the owner's call). PR A is unaffected.
   - **None found** → PR body records "**no lock-boundary window found (POSIX)**", search size actually run, `t`, and the two classes it cannot cover (Windows lock path; true simultaneity — covered only by the free-running test).
 - [ ] **Step 5: Gate** — G-TMP; G-DA; G-POLICY (no bump expected); CI green on all three runners incl. `windows-latest`.
@@ -654,3 +654,18 @@ git push origin impl/106-exactly-once-replay
 10. **D6.1 coverage-count instrumentation** — the spec requires per-guard session counts "before and after D6.1" on the CI seed set but does not say how they are produced. Plan: a committed one-line `print` per randomized test (Task 18 Step 1). Also: the "before" run happens on PR B's base (post-PR-A `main`), which the spec calls "today's tree" — confirm that is the intended baseline.
 11. **Search shard command form** — exact `unittest` target (class name, discovery root) for single-test env-var runs in `integrations/docker-agent/tests` is not given by the spec; implementer resolves it and the PR body quotes the real lines.
 12. **Plan-time cite verification** — every file:line carried into Tasks 1-21 was read at `65f4065` and matched the spec, except the items listed as "not pre-verified" in Task 0 Step 1 (those are carried only into Task 0, plus `ct_wisdom_da.py:405-409` in Task 9, flagged there). No spec cite was found to disagree with the tree; the only wording gap is item 3 above.
+
+> **Task 21 progress note 2026-12-01 (controller-verified):** Steps 1-4 done.
+> Step 2: longest trace gap 0.172s (windows-3.13) -> 10x = 1.72s; SCHED_STALL=120
+> passes (no raise, no follow-up commit). Step 3: slowest before macos-3.9
+> 32.51s -> budget 130.04s; after 36.36s — every runner under 4x, no seed cut.
+> Step 4: D6.4 search NO_VIOLATION — 6/6 shards rc=0, 324s of the 2h cap, full
+> range 0-199 + 0-19 (no cut), capable-share 8000 sessions + randomized 800,
+> POSIX dev machine, head 606b258, log `.superpowers/sdd/106-exactly-once/
+> d64-search.log`. Shard form (CHECK #11 resolved empirically): bare
+> `python3 -m unittest test_exactly_once_da...` fails from the docker-agent
+> cwd — use `discover -s tests -p test_exactly_once_da.py -k <test>`.
+> CI-flake ledger: run 46757584377 (9bcd7fb) failed once, windows-3.9 only,
+> strict >3.0 elapsed on coarse timers -> fold `53c1f88` (>2.9 + comment);
+> the earlier stamps-read race was de-flaked in `40f2ac5`. Fold 1 maxgap
+> instrumentation `ad3ca04` (Step 2's CI input).
