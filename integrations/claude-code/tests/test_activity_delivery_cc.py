@@ -733,11 +733,11 @@ class TargetFlagTests(Base):
         self.start()
         self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
         self.assertIs(self.cache()["targets"], True)
-        self.ct_fail = "exit"
+        # match_wisdom is replaced wholesale below and its fake is the only
+        # reader; fixtures are fresh per test (Base.setUp), so no reset needed.
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", False)):
             self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
-        self.ct_fail = None  # reset: later tests in this class read ct_fail
         # The `exit` class itself still charges the breaker exactly once (via
         # _after_ct_failure); what the report gates is the drop + forget.
         self.assertEqual(self.breaker_count(), 1,
@@ -753,11 +753,11 @@ class TargetFlagTests(Base):
         self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
         self.start()
         self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
-        self.ct_fail = "exit"
+        # match_wisdom is replaced wholesale below and its fake is the only
+        # reader; fixtures are fresh per test (Base.setUp), so no reset needed.
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", True)):
             self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
-        self.ct_fail = None  # reset: later tests in this class read ct_fail
         self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
         self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
         with ct_wisdom_live._capability_lock:

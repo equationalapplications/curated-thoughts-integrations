@@ -113,8 +113,9 @@ export interface HostAdapter {
     signal?: AbortSignal,
     target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm?: boolean }>;
-  // sentFlagForm is optional HERE only so pre-existing core test fakes stay
-  // valid; the spec (rule 3) and all three adapters produce it required.
+  /** `sentFlagForm` is optional on the HOST interface only so pre-existing
+   * core test fakes stay valid; the spec (rule 3) and all three adapters
+   * produce it required. */
 
   /** True when a tool result is an agent-initiated CT recall (m4). */
   isCtRecallResult(result: unknown): boolean;

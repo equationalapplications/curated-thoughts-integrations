@@ -183,7 +183,7 @@ Expected: FAIL — current code resets on `opts !== undefined` regardless of for
 opencode (`adapter.ts:698`) and openclaw (`adapter.ts:445`) — replace the reset condition:
 
 ```ts
-if (opts !== undefined && res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
 ```
 
 Add `sentFlagForm: false` to **every early return** in all three adapters (openclaw 418/421/423; opencode 658/660/666/667/670; deepseek 327/329/341/352/356/361 — the final returns pass the core result through unchanged). Update each adapter's declared `wisdomMatch` return type to `Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }>` and the host interface in `types.ts:109-115` to add optional `sentFlagForm?: boolean`. Update the openclaw comment above line 445 (lines 436–444): the over-reset rationale is replaced by "reset only when the flag form was actually sent; a positional fallback timeout no longer implicates the flags (approved spec 2026-11-30 §Rule 3, r1 Addendum)". deepseek: leave line 381's condition untouched.

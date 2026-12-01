@@ -307,29 +307,38 @@ capture were not recorded; clean-run skips appear in the table.
 | integrations/opencode | 12 failed / 400 passed (415 total) | 11 failed / 404 passed / 3 skipped (418) | shrinks by 1 clean |
 
 The clean-run counts were measured at `2b8f7f2` — before seven later lane
-commits landed. Five of them are doc/test-only; THREE touch production code
-(`4385f2a`, `887c592`, `9121ee7`: integrations/openclaw/src/index.ts, see the
-scope entry below), so effects after `2b8f7f2` are not limited to docs/tests.
+commits landed (eight counting the fold commit itself). Per-commit account
+(`git log 2b8f7f2..HEAD`):
 
-### Addendum — scope departure: openclaw load-time version resolution (CI fallout, T3/T4 review phases)
+| Commit | Touches |
+|---|---|
+| `76b93bd` | docs: spec/plan fold of the branch-review findings; deepseek CHANGELOG wording |
+| `2cecc66` | release chores: six integrations' versions (integration.yaml + native manifests + package.json ×3), CHANGELOG entries, README rows |
+| `be922e3` | docs: plan only (CodeRabbit fold) |
+| `6234783` | test: docker-agent installer/doctor tests derive versions from `plugin.json` |
+| `4385f2a` | **prod:** openclaw `src/index.ts` version resolution (scope entry below) |
+| `887c592` | **prod:** openclaw `src/index.ts` hardening; da hook docstring; da shared test helper |
+| `9121ee7` | **prod:** openclaw `src/index.ts` ENOENT-only climb + corrupt-manifest test |
+| `1fad70e` | docs + **prod (behavior-preserving):** spec/CHANGELOG docs; the redundant `opts !== undefined` guard removed from the opencode and openclaw reset conditions; `types.ts` note |
 
-The version-bump CI fallout required a production change outside this spec's
-original "Scope — files touched": `integrations/openclaw/src/index.ts` replaces
-the stale `PLUGIN_VERSION` literal with `resolvePluginVersion(startDir)` — a
-bounded walk (max 5 levels) from the module directory to the nearest
-`package.json`. Semantics: the FIRST manifest found wins (a decoy parent is
-never read past it); a manifest that is missing (ENOENT/ENOTDIR climbs), has no
-version string, or is corrupt (invalid JSON) is a packaging bug that THROWS at
-module load — never a silent fall-through to a parent's version, which would
-enter the process-wide state key. Roots: the value feeds the state key, so a
-wrong version silently forks session state (T3 c2 M1, T3 c3 M1, T4 c1 M1
-progressively hardened it: decoy-parent tests, corrupt-manifest test,
-ENOENT-only climb). Also in scope: the test changes that keep the manifest,
-the reported version, and the state key in step
-(`integrations/openclaw/tests/test_review3.ts` §§8/8b; docker-agent
-`test_install.py`/`test_ct_doctor.py` now assert against `plugin.json` via the
-shared `_support.manifest_version()`), and the CHANGELOG bullet documenting the
-load-time behavior in openclaw 0.5.0.
+Production-code touches after `2b8f7f2` are therefore: openclaw
+`src/index.ts` (three commits), the opencode/openclaw reset-condition guard
+removal, and the docker-agent hook docstring — not limited to docs/tests.
+
+### Addendum — #105 ruling scope: the tclass-path divergence needs owner confirmation
+
+The #105 ruling text ("release the activity key … on the Phase B `find_ct` /
+`capability_missing` skip") is ambiguous about WHICH `capability_missing` skip
+it covers. The implementation narrowed it to the `find_ct` failure path only:
+DA releases there, but a `capability_missing` raised by the `activity_targets`
+probe (the tclass path) still keeps the key spent — where Claude Code releases
+on every Phase B miss. That narrowing was this agent's reading, disclosed
+in-thread on 2026-12-01, not a recorded owner decision. It is pinned by
+`integrations/docker-agent/tests/test_fail_closed.py` (the "key stays spent"
+test now carries the scope comment). **Owner confirmation is requested
+in-thread with the merge ask**; if the owner prefers CC-style parity on the
+tclass path too, that is a small follow-up change tracked in
+equationalapplications/curated-thoughts-integrations#111.
 
 Failure-set detail:
 
@@ -345,6 +354,35 @@ Failure-set detail:
 **Verdict: pre-existing, persist clean, out of scope (run date 2026-12-01 UTC;
 the release CHANGELOGs in this lane are dated 2026-11-30).** No
 production or test code changes were made for this re-run.
+
+### Addendum — scope departure: openclaw load-time version resolution (CI fallout, T3/T4 review phases)
+
+The version-bump CI fallout required a production change outside this spec's
+original "Scope — files touched": `integrations/openclaw/src/index.ts` replaces
+the stale `PLUGIN_VERSION` literal with `resolvePluginVersion(startDir)` — a
+bounded walk (max 5 levels) from the module directory to the nearest
+`package.json`. Semantics: the FIRST manifest found wins — a decoy parent is
+never read past it. A nearest manifest with no version string or corrupt JSON
+is a packaging bug that THROWS at module load; a manifest that is simply
+MISSING at a level climbs (ENOENT/ENOTDIR), and a walk that finds no manifest
+within five levels throws. The throw-on-broken guarantee therefore covers
+versionless and corrupt manifests; an ABSENT plugin manifest can still end at
+a parent's version (the packaging-bug throw covers only the no-manifest-
+anywhere case). Roots: the value feeds the state key, so a
+wrong version silently forks session state (hardened across T3 c2 —
+decoy-parent tests, `887c592`; T3 c3 — corrupt-manifest test and the
+ENOENT-only climb, `9121ee7`; T4 c1 — documentation of this departure,
+`1fad70e`). Also in scope: the test changes that keep the manifest,
+the reported version, and the state key in step
+(`integrations/openclaw/tests/test_review3.ts` §§8/8b; docker-agent
+`test_install.py`/`test_ct_doctor.py` now assert against `plugin.json` via the
+shared `_support.manifest_version()`), and the CHANGELOG bullet documenting the
+load-time behavior in openclaw 0.5.0.
+
+Approval record: this departure is documented post-hoc per AGENTS.md rule 2
+(CI broke on the release first); the owner was notified in-thread on
+2026-12-01 with the full finding.
+
 
 ### Raw vitest tails (spec Test plan item 8)
 

@@ -465,14 +465,14 @@ class TargetFlagTests(unittest.TestCase):
         self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
         self.assertIs(self.cache()["targets"], True)
         self.h(llm("s1", iteration=2))  # a new step: the next activity may run
-        self.fake.fail = "exit"
+        # match_wisdom is replaced wholesale below and _support's fake is the
+        # only reader; fixtures are fresh per test, so no reset needed.
         orig_match = self.fake.match_wisdom
         self.fake.match_wisdom = lambda *a, **k: (None, "exit", False)
         try:
             self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
         finally:
             self.fake.match_wisdom = orig_match
-        self.fake.fail = None  # reset: later tests in this class read fake.fail
         # The `exit` class itself still charges the breaker exactly once (via
         # _after_ct_failure); what the report gates is the drop + forget.
         self.assertEqual(self.breaker_count(), 1,
@@ -487,14 +487,14 @@ class TargetFlagTests(unittest.TestCase):
         self.h(llm("s1"))
         self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
         self.h(llm("s1", iteration=2))  # a new step: the next activity may run
-        self.fake.fail = "exit"
+        # match_wisdom is replaced wholesale below and _support's fake is the
+        # only reader; fixtures are fresh per test, so no reset needed.
         orig_match = self.fake.match_wisdom
         self.fake.match_wisdom = lambda *a, **k: (None, "exit", True)
         try:
             self.assertIsNone(self.h(tool("s1", args={"path": "src/b.py"})))
         finally:
             self.fake.match_wisdom = orig_match
-        self.fake.fail = None  # reset: later tests in this class read fake.fail
         self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
         self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
         self.assertEqual(self.fake.forgotten, [FakeCT.PATH], "the memo is forgotten")

@@ -237,4 +237,5 @@ def updated_response(out):
 def manifest_version():
     """The plugin manifest's version — the single source both installer and
     doctor tests assert against (T3 c2 m3: keep them in step)."""
-    return json.load(open(INTEGRATION / "plugin.json", encoding="utf-8"))["version"]
+    with open(INTEGRATION / "plugin.json", encoding="utf-8") as f:
+        return json.load(f)["version"]
