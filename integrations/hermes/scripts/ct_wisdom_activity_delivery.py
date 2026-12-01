@@ -301,6 +301,8 @@ def _run_prefetch(p):
     or a match timeout/exit is a failure, an answer a success, anything else
     nothing (a spawn error resets the discovery and capability caches)."""
     result, failure, outcome = None, None, None
+    check = False
+    path = None
     try:
         path, dclass = ct_wisdom.discover_ct()
         if path is None:
@@ -325,7 +327,8 @@ def _run_prefetch(p):
         # match_wisdom reports which form it actually sent (3-tuple): a
         # `--path=` match only ran the flags when the root passed the safety
         # check at spawn time; an exit from a positional fallback says nothing
-        # about the flags (forget only on an exit of a flag call). The
+        # about the flags (mark only on an exit of a flag call: the mark is
+        # provisional, and the check probe after _finish settles it). The
         # report, not a pre-call guess, drives the reaction below.
         answer, rclass, flag_call = ct_wisdom_live.match_wisdom(
             path, p.query, builder.ACTIVITY_MAX_PER_STEP, p.exclude, kind=kind, cwd=cwd)
@@ -336,7 +339,8 @@ def _run_prefetch(p):
                 ct_wisdom.reset_discovery_cache()
                 ct_wisdom_live.reset_capability_cache()
             if rclass == "exit" and flag_call:
-                ct_wisdom_live.forget_targets(path)
+                ct_wisdom_live.mark_targets_failed(path)
+                check = True
             failure = rclass
             return
         result, outcome = answer, "success"
@@ -345,6 +349,12 @@ def _run_prefetch(p):
         result, failure, outcome = None, "hook_failed", None
     finally:
         _finish(p, result, failure, outcome)
+        if check:
+            # After the query is settled: the probe never delays the answer.
+            try:
+                ct_wisdom_live.settle_flag_exit(path, ct_wisdom_live.probe_match_help(path))
+            except Exception:
+                logger.debug("wisdom-activity: check probe failed", exc_info=True)
 
 
 def _wait(p):
