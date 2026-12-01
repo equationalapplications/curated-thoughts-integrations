@@ -15,8 +15,10 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -35,6 +37,26 @@ import ct_wisdom_live  # noqa: E402
 
 # The real has_target_flags, saved before Base patches it (seed() uses it).
 _REAL_HAS_TARGET_FLAGS = ct_wisdom_live.has_target_flags
+# The real check probe (absent before spec 2026-12-01 D1) and the mark's window.
+_REAL_PROBE_MATCH_HELP = getattr(ct_wisdom_live, "probe_match_help", None)
+TARGETS_FAIL_TTL = getattr(ct_wisdom_live, "TARGETS_FAIL_TTL", 3600)
+
+
+def age_ct_marker(wdir):
+    """Move the ct.json `targets_failed_at` marker (if any) past its TTL."""
+    path = cc._ct_cache_path(wdir)
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "targets_failed_at" in data:
+        data["targets_failed_at"] -= TARGETS_FAIL_TTL + 1
+        Path(path).write_text(json.dumps(data), encoding="utf-8")
+
+
+def age_breaker(data_dir):
+    """Rewrite the breaker file's `open_until` to a time already past."""
+    path = cc.breaker_path(data_dir)
+    state = json.loads(Path(path).read_text(encoding="utf-8"))
+    state["open_until"] = time.time() - 1
+    Path(path).write_text(json.dumps(state), encoding="utf-8")
 
 SID = "7d1c2a00-0000-4000-8000-00000000a001"
 RECALL = "mcp__curated-thoughts__curated_recall_context"
@@ -96,6 +118,10 @@ class Base(unittest.TestCase):
         self._patch(ct_wisdom_live, "has_match_capability", self._probe)
         self._patch(ct_wisdom_live, "match_wisdom", self._match)
         self._patch(ct_wisdom_live, "has_target_flags", self._flags)
+        # The check probe after a failed flag call (spec 2026-12-01 D1): counted
+        # on its own, so the "probe" counts above do not move.
+        self.check_answer = (True, True)
+        self._patch(ct_wisdom_live, "probe_match_help", self._check)
         self._patch(ct_wisdom, "has_brief_capability", lambda path: False)  # seed-recall bootstrap
         self._patch(ct_wisdom, "recall_wiki",
                     lambda p, q: ([("T" + f, "body " + f, f) for f in self.boot], None))
@@ -126,6 +152,10 @@ class Base(unittest.TestCase):
 
     def _flags(self, path):
         return self.flags
+
+    def _check(self, path):
+        self.calls.append(("check", None, None, None))
+        return self.check_answer
 
     def _match(self, path, text, max_n, exclude, kind=None, cwd=None):
         self.calls.append(("match", text, max_n, list(exclude), kind, cwd))
@@ -608,10 +638,12 @@ class CtCacheTests(Base):
 
 class TargetFlagTests(Base):
     """Task 9: Phase B threads `kind`/`cwd` into the match when the target
-    flags are known; an exit on a TRUE flag call drops ct.json targets and
-    forgets the memo (breaker once; the next hook re-probes); a positional-
-    fallback exit keeps both; cwd_gone charges nothing and drops nothing.
-    Verbose records and debug logs carry no project root."""
+    flags are known; an exit on a TRUE flag call runs the check probe and,
+    when it answers "capable, flags", stores the failed-flags mark in ct.json
+    and the memo (breaker once; later hooks stay positional until the mark's
+    TTL ends); a positional-fallback exit keeps both answers; cwd_gone
+    charges nothing and changes nothing. Verbose records and debug logs carry
+    no project root."""
 
     def setUp(self):
         super().setUp()
@@ -622,17 +654,13 @@ class TargetFlagTests(Base):
         self.view = ct_env.merged_env(self.env)
 
     def seed(self, value=True):
-        """The REAL memo backs the flags, so `forget_targets` is observable
+        """The REAL memo and the real `has_target_flags` back the flags, so the
+        check probe's mark and its expiry are observable
         (capture-before-clean: the reset is registered first)."""
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
         with ct_wisdom_live._capability_lock:
             ct_wisdom_live._targets[self.ct] = value
-
-        def flags_of(path):
-            with ct_wisdom_live._capability_lock:
-                return ct_wisdom_live._targets.get(path)
-
-        self._patch(ct_wisdom_live, "has_target_flags", flags_of)
+        self._patch(ct_wisdom_live, "has_target_flags", _REAL_HAS_TARGET_FLAGS)
 
     def cache(self):
         return cc.read_ct_cache(self.wdir, self.view)
@@ -680,11 +708,13 @@ class TargetFlagTests(Base):
                 self.assertIsNone(self.calls[-1][4])
                 self.assertIsNone(self.calls[-1][5])
 
-    def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
+    def test_exit_on_a_flag_call_marks_targets_failed_and_goes_positional(self):
         # Also covers a wrapper whose binary sig does not change: the stored
-        # answer is stale all the same.
+        # answer is stale all the same. The check probe says "capable, flags":
+        # the flags stay off for TARGETS_FAIL_TTL (spec 2026-12-01 D1).
         self.seed()
-        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")],
+                      "README.md": [fact("r1")]}
         self.start()
         self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
         self.assertIs(self.cache()["targets"], True)
@@ -692,20 +722,35 @@ class TargetFlagTests(Base):
         self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
         self.ct_fail = None
         self.assertEqual(self.breaker_count(), 1, "exit is charged once")
+        self.assertEqual([c[0] for c in self.calls].count("check"), 1,
+                         "one check probe after the failed flag call")
         cached = self.cache()
-        self.assertIsNone(cached["targets"])
-        self.assertIs(cached["capable"], True, "only the targets answer is dropped")
+        self.assertIs(cached["targets"], False, "the mark: flags off")
+        self.assertIs(cached["capable"], True, "only the targets answer changes")
         with ct_wisdom_live._capability_lock:
-            self.assertNotIn(self.ct, ct_wisdom_live._targets)
-        probes_before = [c[0] for c in self.calls].count("probe")
+            self.assertIs(ct_wisdom_live._targets.get(self.ct), False)
+        # The next hook is a new process: an empty memo, so ct.json's marker
+        # answers. No re-probe, no check, a positional match that delivers.
+        ct_wisdom_live.reset_capability_cache()
+        counts = [c[0] for c in self.calls]
+        probes_before, checks_before = counts.count("probe"), counts.count("check")
         self.assertIn("ct-fact:b1",
                       self.block(self.batch([call(args={"file_path": "src/b.py"})])))
-        # The next batch must re-probe (the honest fake fills the memo the
-        # way the real probe does), persist the re-learned answer to ct.json,
-        # and thread kind/cwd again on the call after the probe.
+        counts = [c[0] for c in self.calls]
+        self.assertEqual(counts.count("probe"), probes_before, "no re-probe inside the TTL")
+        self.assertEqual(counts.count("check"), checks_before)
+        self.assertIsNone(self.calls[-1][4], "positional: no kind")
+        self.assertIsNone(self.calls[-1][5], "positional: no cwd")
+        # After the TTL (the marker aged, a fresh memo): exactly one re-probe,
+        # the flag form again, and the re-learned answer persisted.
+        age_ct_marker(self.wdir)
+        ct_wisdom_live.reset_capability_cache()
+        probes_before = counts.count("probe")
+        self.assertIn("ct-fact:r1",
+                      self.block(self.batch([call(args={"file_path": "README.md"})])))
         counts = [c[0] for c in self.calls]
         self.assertEqual(counts.count("probe"), probes_before + 1,
-                         "the next hook re-probes")
+                         "one re-probe once the mark expires")
         self.assertEqual(counts[-2:], ["probe", "match"])
         self.assertIs(self.cache()["targets"], True, "the re-probe persists its answer")
         self.assertEqual(self.calls[-1][4], "path")
@@ -766,9 +811,11 @@ class TargetFlagTests(Base):
                                return_value=(None, "exit", True)):
             self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
         self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
-        self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
+        self.assertEqual([c[0] for c in self.calls].count("check"), 1)
+        self.assertIs(self.cache()["targets"], False, "the failed-flags mark is stored")
         with ct_wisdom_live._capability_lock:
-            self.assertNotIn(self.ct, ct_wisdom_live._targets, "the memo is forgotten")
+            self.assertIs(ct_wisdom_live._targets.get(self.ct), False,
+                          "the memo holds the mark's False")
 
     def test_cwd_gone_records_a_skip_without_a_charge_or_a_drop(self):
         self.seed()
@@ -1026,6 +1073,352 @@ class ReviewFixTests(Base):
         self.batch([call()], agent_id="   ")  # blank agent_id = main thread
         self.assertIn("", self.store()["agents"])
         self.assertNotIn("   ", self.store()["agents"])
+
+
+class _CtBinary(Base):
+    """A real `ct` file on disk (so ct.json has a sig), the real memo reads,
+    and a match fake that tells a flag call (a `kind`) from a positional one.
+    Each simulated hook starts with an empty memo, as every hook process does
+    in production (spec 2026-12-01 Testing item 3). No tests of its own."""
+
+    N_FILES = 12
+
+    def setUp(self):
+        super().setUp()
+        self.wdir = os.path.join(self.data, "wisdom")
+        self.ct = os.path.join(self.data, "ct-bin")
+        Path(self.ct).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.discovered = (self.ct, None)
+        self.view = ct_env.merged_env(self.env)
+        self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        self._patch(ct_wisdom_live, "has_target_flags", _REAL_HAS_TARGET_FLAGS)
+        self._patch(ct_wisdom_live, "match_wisdom", self._loop_match)
+        self.flag_exits = True       # every flag call exits 1
+        self.positional_exits = False  # every positional call exits 1 when True
+        self.now = 0.0               # the hook clock, once a test patches cc._clock
+        self.advance = 0.0           # time one match call takes on that clock
+        self.hooks = 0
+        for i in range(self.N_FILES):
+            open(os.path.join(PROJECT, "src", "loop%d.py" % i), "a").close()
+        patcher = mock.patch.object(cc.PersistedBreaker, "record_failure", autospec=True,
+                                    side_effect=cc.PersistedBreaker.record_failure)
+        self.charges = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _loop_match(self, path, text, max_n, exclude, kind=None, cwd=None):
+        self.calls.append(("match", text, max_n, list(exclude), kind, cwd))
+        self.now += self.advance
+        flag = kind is not None
+        if (flag and self.flag_exits) or (not flag and self.positional_exits):
+            return None, "exit", flag
+        return ({"entries": [fact("m%d" % len(self.calls))], "corrections": [],
+                 "gate": "semantic-v1:test"}, None, flag)
+
+    def fake_clock(self):
+        self._patch(cc, "_clock", lambda: self.now)
+
+    def hook(self, **kw):
+        """One simulated hook process: an empty memo, a new file, a batch."""
+        ct_wisdom_live.reset_capability_cache()
+        self.now = 0.0
+        name = "src/loop%d.py" % self.hooks
+        self.hooks += 1
+        return self.batch([call(args={"file_path": name})], **kw)
+
+    def seed_record(self, **kw):
+        cc.write_ct_cache(self.wdir, self.view, self.ct, sig=cc._file_sig(self.ct), **kw)
+
+    def n(self, kind):
+        return [c[0] for c in self.calls].count(kind)
+
+    def flag_calls(self):
+        return len([c for c in self.calls if c[0] == "match" and c[4] is not None])
+
+    def positional_calls(self):
+        return len([c for c in self.calls if c[0] == "match" and c[4] is None])
+
+    def cache(self):
+        return cc.read_ct_cache(self.wdir, self.view)
+
+    def raw(self):
+        return json.loads(Path(cc._ct_cache_path(self.wdir)).read_text(encoding="utf-8"))
+
+    def raw_bytes(self):
+        return Path(cc._ct_cache_path(self.wdir)).read_bytes()
+
+    def breaker_open(self):
+        return cc.PersistedBreaker(cc.breaker_path(self.data)).is_open()
+
+    def memo_has_targets(self):
+        with ct_wisdom_live._capability_lock:
+            return self.ct in ct_wisdom_live._targets
+
+    def swap_binary(self):
+        Path(self.ct).write_text("#!/bin/sh\n# swapped in place\nexit 0\n", encoding="utf-8")
+
+
+class FlagExitReturnTests(_CtBinary):
+    """Spec 2026-12-01 Testing item 2, through the hook: the returns that carry
+    no probe answer keep today's path, and the hook hands the check probe the
+    pre-probe sig."""
+
+    def test_activity_targets_budget_return_keeps_the_positional_exit_path(self):
+        self.positional_exits = True
+        self.start()
+        self.seed_record(capable=True)  # the flags are unknown: activity_targets must decide
+        before = self.raw_bytes()
+        stamps = []
+
+        def clock():  # the first read sets the deadline; later reads see 4 s gone
+            stamps.append(1)
+            return 0.0 if len(stamps) == 1 else 4.0
+
+        self._patch(cc, "_clock", clock)
+        self.hook()
+        self.assertEqual((self.flag_calls(), self.positional_calls()), (0, 1))
+        self.assertEqual(self.n("check"), 0)
+        self.assertEqual(self.n("probe"), 0, "the budget return spawns no probe")
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual(self.raw_bytes(), before, "ct.json is byte-for-byte unchanged")
+
+    def test_a_probe_that_says_nothing_keeps_the_positional_exit_path(self):
+        self.positional_exits = True
+        self.probe_answer = None  # the capability probe times out
+        self.start()
+        self.seed_record(capable=True)
+        before = self.raw_bytes()
+        self.hook()
+        self.assertEqual((self.flag_calls(), self.positional_calls()), (0, 1))
+        self.assertEqual(self.n("probe"), 1)
+        self.assertEqual(self.n("check"), 0)
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual(self.raw_bytes(), before, "ct.json is byte-for-byte unchanged")
+
+    def test_a_flag_exit_with_less_than_probe_timeout_left_skips_the_check_and_drops(self):
+        self.fake_clock()
+        self.advance = ct_wisdom.PROBE_TIMEOUT * 2 + 1  # the match leaves < PROBE_TIMEOUT
+        self.start()
+        self.seed_record(capable=True, targets=True)
+        with mock.patch.object(cc, "settle_ct_flag_exit",
+                               wraps=cc.settle_ct_flag_exit) as settle_ct, \
+                mock.patch.object(ct_wisdom_live, "settle_flag_exit",
+                                  wraps=ct_wisdom_live.settle_flag_exit) as settle_mem:
+            self.hook()
+        settle_ct.assert_called_once_with(self.wdir, mock.ANY, self.ct, None, None)
+        settle_mem.assert_called_once_with(self.ct, None)
+        self.assertEqual(self.flag_calls(), 1)
+        self.assertEqual(self.n("check"), 0, "no time for the check probe")
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertIsNone(self.cache()["targets"], "today's drop")
+        self.assertIs(self.cache()["capable"], True)
+        self.assertNotIn("targets_failed_at", self.raw())
+        self.assertFalse(self.memo_has_targets(), "the memo forgets the path")
+
+    def _check_that_fails(self, failure):
+        """The real probe_match_help with a spawn that times out or raises."""
+        self.assertIsNotNone(_REAL_PROBE_MATCH_HELP, "ct_wisdom_live.probe_match_help is absent")
+        self._patch(ct_wisdom_live, "probe_match_help", _REAL_PROBE_MATCH_HELP)
+        self.start()
+        self.seed_record(capable=True, targets=True)
+        with mock.patch.object(subprocess, "run", side_effect=failure):
+            self.hook()
+        self.assertEqual(self.flag_calls(), 1)
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertIsNone(self.cache()["targets"], "today's drop")
+        self.assertIs(self.cache()["capable"], True)
+        self.assertNotIn("targets_failed_at", self.raw())
+        self.assertFalse(self.memo_has_targets(), "the memo forgets the path")
+        probes = self.n("probe")
+        self.flag_exits = False
+        self.hook()  # the next hook, a fresh memo: one probe
+        self.assertEqual(self.n("probe"), probes + 1)
+
+    def test_a_check_probe_that_times_out_drops_and_the_next_hook_probes_once(self):
+        self._check_that_fails(subprocess.TimeoutExpired(cmd="ct", timeout=ct_wisdom.PROBE_TIMEOUT))
+
+    def test_a_check_probe_that_raises_oserror_drops_and_the_next_hook_probes_once(self):
+        self._check_that_fails(OSError("spawn failed"))
+
+    def test_a_swap_inside_the_check_probe_stores_nothing(self):
+        self.start()
+        self.seed_record(capable=True, targets=True)
+        before = self.raw_bytes()
+
+        def swapping_check(path):
+            self.swap_binary()
+            return self._check(path)  # answers (True, True) about the NEW binary
+
+        self._patch(ct_wisdom_live, "probe_match_help", swapping_check)
+        self.hook()
+        self.assertEqual(self.n("check"), 1)
+        self.assertEqual(self.raw_bytes(), before, "nothing is written under the new sig")
+        self.assertIsNone(self.cache(), "no capable: true for the new binary; it re-discovers")
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual(self.flag_calls(), 1)
+
+    def test_a_swap_inside_match_wisdom_stores_the_answer_under_the_new_sig(self):
+        self.start()
+        self.seed_record(capable=True, targets=True)
+        self.check_answer = (False, False)
+
+        def swapping_match(path, text, max_n, exclude, kind=None, cwd=None):
+            self.swap_binary()
+            return self._loop_match(path, text, max_n, exclude, kind=kind, cwd=cwd)
+
+        self._patch(ct_wisdom_live, "match_wisdom", swapping_match)
+        self.hook()
+        cached = self.cache()
+        self.assertIsNotNone(cached, "a record for the new binary")
+        self.assertIs(cached["capable"], False)
+        self.assertIs(cached["targets"], False)
+        self.assertNotIn("targets_failed_at", self.raw())
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual(self.flag_calls(), 1)
+
+    def test_control_without_a_swap_writes_the_mark(self):
+        self.start()
+        self.seed_record(capable=True, targets=True)
+        self.hook()
+        self.assertIs(self.cache()["targets"], False)
+        self.assertIn("targets_failed_at", self.raw())
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual(self.flag_calls(), 1)
+
+
+class FlagLoopTests(_CtBinary):
+    """Spec 2026-12-01 Testing item 3, Claude Code: `--help` advertises the
+    flags, every flag call exits 1, `sig` never changes. The loop is gone."""
+
+    def test_case_1_one_flag_call_and_one_charge_inside_the_ttl(self):
+        self.start()
+        for _ in range(10):
+            self.hook()
+            self.assertFalse(self.breaker_open(), "the breaker never opens")
+        self.assertEqual(self.flag_calls(), 1)
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual(self.positional_calls(), 9)
+        out = cc.user_prompt_submit({"session_id": SID, "prompt_id": "p1", "prompt": "deploy?",
+                                     "hook_event_name": "UserPromptSubmit"}, env=self.env)
+        self.assertIn("ct-fact:", out["hookSpecificOutput"]["additionalContext"],
+                      "a user-turn match is not skipped as breaker_open")
+        # After the TTL (the ct.json marker aged; every hook has a fresh memo):
+        # exactly one re-probe and one flag call.
+        probes, flags = self.n("probe"), self.flag_calls()
+        age_ct_marker(self.wdir)
+        self.hook()
+        self.assertEqual(self.n("probe"), probes + 1)
+        self.assertEqual(self.flag_calls(), flags + 1)
+
+    def test_case_1_control_without_the_marker_write_fails_the_one_flag_call_check(self):
+        self.start()
+        with mock.patch.object(cc, "mark_ct_targets_failed", lambda *args, **kw: None):
+            for _ in range(10):
+                self.hook()
+        self.assertNotEqual(self.flag_calls(), 1, "the test reads the marker")
+        self.assertGreater(self.flag_calls(), 1)
+
+    def test_case_2_positional_calls_fail_too_the_breaker_opens_as_today(self):
+        self.positional_exits = True
+        self.start()
+        self.hook()
+        self.assertEqual((self.flag_calls(), self.n("check"), self.charges.call_count), (1, 1, 1))
+        self.assertIs(self.cache()["targets"], False)
+        self.hook()
+        self.hook()
+        self.assertEqual(self.positional_calls(), 2)
+        self.assertEqual(self.charges.call_count, 3)
+        self.assertEqual((self.n("probe"), self.n("check")), (1, 1), "no probe in hooks 2 and 3")
+        self.assertTrue(self.breaker_open(), "BREAKER_FAILS reached after hook 3")
+        matches = self.n("match")
+        self.hook()
+        self.assertEqual(self.n("match"), matches, "no CT call while the breaker is open")
+        self.assertEqual((self.n("probe"), self.n("check")), (1, 1))
+        age_breaker(self.data)  # the pause ends; the mark is still inside its TTL
+        self.hook()
+        self.assertEqual(self.positional_calls(), 3, "a positional call, not a flag call")
+        self.assertEqual(self.flag_calls(), 1)
+        self.assertEqual((self.n("probe"), self.n("check")), (1, 1))
+
+    def test_case_3_downgrade_to_a_build_with_no_wisdom_match_before_the_flag_call(self):
+        self.check_answer = (False, False)  # `--help` now exits 2
+        self.positional_exits = True
+        self.start()
+        for _ in range(10):
+            self.hook()
+        self.assertEqual(self.flag_calls(), 1)
+        self.assertEqual(self.positional_calls(), 0, "hooks 2 to 10 make no CT call")
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual((self.n("probe"), self.n("check")), (1, 1), "discovery and check only")
+        self.assertFalse(self.breaker_open())
+        raw = self.raw()
+        self.assertIs(raw["capable"], False)
+        self.assertIs(raw["targets"], False)
+        self.assertNotIn("targets_failed_at", raw)
+
+    def test_case_4_downgrade_to_a_build_without_the_flags(self):
+        self.check_answer = (True, False)
+        self.start()
+        self.hook()
+        for _ in range(9):
+            self.assertIsNotNone(self.block(self.hook()), "positional, delivered")
+        self.assertEqual(self.flag_calls(), 1)
+        self.assertEqual(self.positional_calls(), 9)
+        self.assertEqual(self.charges.call_count, 1)
+        self.assertEqual((self.n("probe"), self.n("check")), (1, 1), "no probe after the check")
+        raw = self.raw()
+        self.assertIs(raw["targets"], False)
+        self.assertNotIn("targets_failed_at", raw)
+
+    def test_case_5_a_check_probe_that_says_nothing_falls_back_to_today(self):
+        self.check_answer = None
+        self.start()
+        self.hook()
+        self.assertEqual((self.flag_calls(), self.charges.call_count), (1, 1))
+        self.assertNotIn("targets", self.raw())
+        self.assertNotIn("targets_failed_at", self.raw())
+        self.assertFalse(self.memo_has_targets(), "the memo forgets")
+        self.hook()
+        self.assertEqual(self.n("probe"), 2, "hook 2 re-probes once")
+        self.assertEqual(self.flag_calls(), 2, "and makes one flag call, as today")
+
+    def test_case_5b_out_of_time_for_the_check_probe_falls_back_to_today(self):
+        self.fake_clock()
+        self.advance = ct_wisdom.PROBE_TIMEOUT * 2 + 1  # hook 1's match leaves < PROBE_TIMEOUT
+        self.start()
+        self.hook()
+        self.assertEqual((self.flag_calls(), self.charges.call_count), (1, 1))
+        self.assertEqual(self.n("check"), 0, "no check probe")
+        self.assertNotIn("targets", self.raw())
+        self.assertNotIn("targets_failed_at", self.raw())
+        self.advance = 0.0
+        self.check_answer = None
+        self.hook()
+        self.assertEqual(self.n("probe"), 2, "hook 2 re-probes once")
+        self.assertEqual(self.flag_calls(), 2)
+
+    def test_case_6_a_downgrade_after_the_mark_costs_three_charges_until_the_ttl(self):
+        self.start()
+        self.hook()
+        self.assertEqual((self.flag_calls(), self.charges.call_count), (1, 1))
+        self.assertIs(self.cache()["targets"], False)
+        self.positional_exits = True  # `--help` now exits 2, every match call exits 1
+        self.capable = False
+        probes = self.n("probe")
+        self.hook()
+        self.hook()
+        self.assertEqual(self.positional_calls(), 2)
+        self.assertEqual(self.charges.call_count, 3)
+        self.assertEqual(self.n("probe"), probes, "no probe inside the TTL")
+        self.assertTrue(self.breaker_open())
+        age_breaker(self.data)  # after the TTL: the mark and the breaker both aged
+        age_ct_marker(self.wdir)
+        matches = self.n("match")
+        self.hook()
+        self.assertEqual(self.n("probe"), probes + 1, "one re-probe")
+        self.assertEqual(self.n("match"), matches, "skipped as capability_missing")
+        self.assertEqual(self.charges.call_count, 3, "no further charge")
+        self.assertIs(self.raw()["capable"], False)
+        self.assertFalse(self.breaker_open())
 
 
 if __name__ == "__main__":
