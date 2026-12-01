@@ -183,13 +183,15 @@ class ExactlyOnceTests(unittest.TestCase):
         # stays byte-identical to the pre-Task-10 sessions, so past seed
         # failures stay reproducible even where share is 0.0.
         share_rng = random.Random(seed ^ 0xA11CE)
+        epoch = [0]
         e = Env()
         try:
-            def match(query):
-                facts = [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
-                if flag_facts is not None and fake.kinds and fake.kinds[-1] != (None, None):
-                    # match_wisdom appended THIS call's (kind, cwd) just before
-                    # invoking the callable: the match was flag-form.
+            def match(query, kind=None):
+                r = random.Random("%d:%d:%s" % (seed, epoch[0], query))
+                facts = [fact(x) for x in r.sample(UNIVERSE, r.randint(0, 3))]
+                if flag_facts is not None and kind is not None:
+                    # D6.1: match_wisdom passes the real call's `kind` through;
+                    # a non-None kind means the match was flag-form.
                     flag_facts.update(f["id"] for f in facts)
                 return facts
 
@@ -219,12 +221,14 @@ class ExactlyOnceTests(unittest.TestCase):
                         new = "b%d-%d" % (seed, turn)
                         sessions[new] = [dict(m) for m in history[:cut]]
                         sid, history = new, sessions[new]
+                    epoch[0] += 1  # main-thread: bump per user turn (D6.1 key)
                     da.handle({"hook_event_name": "user_prompt_submit", "session_id": sid,
                                "prompt": "question %d" % turn}, e.env)
                     history.append({"role": "user", "content": "question %d" % turn})
                     for step in range(1, rng.randint(1, 5) + 1):
                         host.request(sid, history, step)
                         if rng.random() < 0.8:
+                            epoch[0] += 1  # main-thread: bump per batch (D6.1 key)
                             batch_msgs = host.batch(sid, rng.randint(1, 4))
                             if delivered is not None:
                                 for m in batch_msgs:

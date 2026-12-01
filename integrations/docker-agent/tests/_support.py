@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import inspect
 import json
 import os
 import shutil
@@ -146,12 +147,21 @@ class FakeCT:
             kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
         if self.fail:
             return None, self.fail, sent
-        facts = self.match(text) if callable(self.match) else self.match.get(text, [])
+        facts = self._call_match(text, kind) if callable(self.match) else self.match.get(text, [])
         if self.honor_exclude:
             facts = [f for f in facts if f["id"] not in exclude]
         corr = self.corrections.get(text, []) if isinstance(self.corrections, dict) else []
         return {"entries": [dict(f) for f in facts][:max_n],
                 "corrections": [dict(c) for c in corr], "gate": "semantic-v1:test"}, None, sent
+
+    def _call_match(self, text, kind):
+        # D6.1: pass kind= only when the callable accepts it (inspect.signature);
+        # one-argument callables keep working unchanged.
+        try:
+            accepts_kind = "kind" in inspect.signature(self.match).parameters
+        except (TypeError, ValueError):
+            accepts_kind = False
+        return self.match(text, kind=kind) if accepts_kind else self.match(text)
 
     def queries(self, kind="match"):
         return [c[1] for c in self.calls if c[0] == kind]
