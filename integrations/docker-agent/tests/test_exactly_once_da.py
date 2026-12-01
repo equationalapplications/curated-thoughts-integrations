@@ -502,7 +502,8 @@ class SeededSchedulerTests(unittest.TestCase):
                             time.sleep(1.0)
                 t0 = time.monotonic()
                 sched2.run_batch(slow, 1)
-                self.assertGreater(time.monotonic() - t0, 3.0)
+                # 3 sleeps x ~1 s; strict > 3.0 flakes on Windows' coarse timers
+                self.assertGreater(time.monotonic() - t0, 2.9)
                 events = [ev for (_t, ev, _l) in sched2.trace_tuples() if ev == "enter"]
                 self.assertEqual(len(events), 3)
                 self.assertFalse(sched2.stalled.is_set())
