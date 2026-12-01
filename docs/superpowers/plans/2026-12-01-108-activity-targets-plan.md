@@ -582,17 +582,30 @@ git push origin impl/106-exactly-once-replay
 
 **Files:** `integrations/docker-agent/tests/test_exactly_once_da.py`
 
-- [ ] **Step 1:** `CI_SCHED_SEEDS = (0, 1)` class attribute; both randomized tests run session seeds `range(SESSIONS)` (`SESSIONS = 40`, `:117`, unchanged) × schedule seeds under the scheduler. `CT_EO_SCHED_SEEDS` / `CT_EO_SESSION_SEEDS` (inclusive `a-b`) read once at class setup; unset → `CI_SCHED_SEEDS` / `range(SESSIONS)`; an unparsable value fails at once.
-- [ ] **Step 2:** new `test_free_running_batches_exactly_once`: today's free threads (D6.1 answers), session seeds `0-39` in each of the two session shapes = 80 sessions, every runner; failure prints the seed and each batch's completion order. Its count is never cut.
-- [ ] **Step 3:** each measured test prints its wall time as one log line (`print`).
-- [ ] **Step 4: Gate** — G-TMP; G-DA green; one env-var parse check: cwd `integrations/docker-agent`: `CT_EO_SCHED_SEEDS=x TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → fails at class setup with a parse error.
-- [ ] **Step 5: Commit + push**
+- [x] **Step 1:** `CI_SCHED_SEEDS = (0, 1)` class attribute; both randomized tests run session seeds `range(SESSIONS)` (`SESSIONS = 40`, `:117`, unchanged) × schedule seeds under the scheduler. `CT_EO_SCHED_SEEDS` / `CT_EO_SESSION_SEEDS` (inclusive `a-b`) read once at class setup; unset → `CI_SCHED_SEEDS` / `range(SESSIONS)`; an unparsable value fails at once.
+- [x] **Step 2:** new `test_free_running_batches_exactly_once`: today's free threads (D6.1 answers), session seeds `0-39` in each of the two session shapes = 80 sessions, every runner; failure prints the seed and each batch's completion order. Its count is never cut.
+- [x] **Step 3:** each measured test prints its wall time as one log line (`print`).
+- [x] **Step 4: Gate** — G-TMP; G-DA green; one env-var parse check: cwd `integrations/docker-agent`: `CT_EO_SCHED_SEEDS=x TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → fails at class setup with a parse error.
+- [x] **Step 5: Commit + push**
 
 ```bash
 git add integrations/docker-agent/tests/test_exactly_once_da.py
 git commit -m "test(exactly-once): CI schedule seeds, free-running stress test, env seed ranges for the search (#106, spec 2026-12-01 D6.3/D6.4)"
 git push origin impl/106-exactly-once-replay
 ```
+
+> **DONE 2026-12-01 (controller-verified):** commit `e691809` (1 file
+> +143/-33, byte-exact msg, ls-remote == HEAD). Controller re-runs: G-DA
+> **236 OK** exit 0; scheduled-lane determinism BYTE-EQUAL across two
+> controller runs (sched_seed 0/1 → 77/75·14·23 and 114/112; aggregates
+> 152/226 identical); free-running lane wobbles as designed (285/282).
+> Env-parse gate: `CT_EO_SCHED_SEEDS=x` → ValueError at setUpClass.
+> **Fold (Task 19 de-flake) `40f2ac5`:** watchdog stall assertion read
+> `stamps` raw while a still-recording holder raced it — root-caused
+> controller-side (NOT a scheduler defect; `_record` appends paired under
+> `_cond`); fix = cond-guarded `stamps_snapshot()`. G-DA 236 OK + 15/15 and
+> 10/10 watchdog bursts clean (child + controller). Acceptance granted after
+> the fold: new-flake bar held acceptance until it landed.
 
 ---
 
