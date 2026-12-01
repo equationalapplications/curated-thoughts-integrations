@@ -619,8 +619,20 @@ git push origin impl/106-exactly-once-replay
 - [x] **Step 4: D6.4 search** (developer machine, POSIX): time 40 sessions under one schedule seed → mean `t`; full search `test_no_fact_twice_with_a_target_capable_share` seeds `0-39` × schedule seeds `0-199` (8,000 sessions), sharded by session seed if needed, cap **2 h** wall (cut the schedule range to fit, never below `0-49`); `test_randomized_sessions` schedule seeds `0-19` inside the same cap. Example shard (cwd `integrations/docker-agent`): `CT_EO_SESSION_SEEDS=0-9 CT_EO_SCHED_SEEDS=0-199 TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest test_exactly_once_da.<Class>.test_no_fact_twice_with_a_target_capable_share` (class name per the file; run from `tests/` or with the right `-s`/path — CONTROLLER CHECK #11).
   - **Violation found** → it replays exactly; **stop D6.1-D6.4 work**, report to the owner (product fix lane is the owner's call). PR A is unaffected.
   - **None found** → PR body records "**no lock-boundary window found (POSIX)**", search size actually run, `t`, and the two classes it cannot cover (Windows lock path; true simultaneity — covered only by the free-running test).
-- [ ] **Step 5: Gate** — G-TMP; G-DA; G-POLICY (no bump expected); CI green on all three runners incl. `windows-latest`.
-- [ ] **Step 6: PR B body:** `Refs #106` (**not** `Closes`); D6.1 seed-shift statement (#106's seed 3 no longer names its family; the search replaces it); coverage before/after counts; `SCHED_STALL` gap; CI before/after wall times per runner; every search shard's full command line incl. env vars; outcome wording per D6.4; does not call #106 a test-determinism flake. Reviews per CONTRIBUTING step 6; ready only on owner ask.
+- [x] **Step 5: Gate** — G-TMP; G-DA; G-POLICY (no bump expected); CI green on all three runners incl. `windows-latest`.
+- [x] **Step 6: PR B body:** `Refs #106` (**not** `Closes`); D6.1 seed-shift statement (#106's seed 3 no longer names its family; the search replaces it); coverage before/after counts; `SCHED_STALL` gap; CI before/after wall times per runner; every search shard's full command line incl. env vars; outcome wording per D6.4; does not call #106 a test-determinism flake. Reviews per CONTRIBUTING step 6; ready only on owner ask.
+
+> **DONE 2026-12-01 (controller-verified):** Step 4 search NO_VIOLATION (6/6
+> shards rc=0, 324 s, full 0-199 + 0-19, log `d64-search.log`). Step 5:
+> G-TMP/G-DA green; G-POLICY ok (no bump); **CI green on 5e46820 — 15/15
+> checks completed, 0 failures, all three runners incl. windows-latest**
+> (watcher-script crash in the background shell was a broken snap PATH, not
+> CI). Step 6: PR body applied via REST (5,173 chars) and read back — carries
+> Refs-not-Closes, seed-shift statement, before/after coverage, SCHED_STALL
+> gap + 10× rule result, per-runner budget table, verbatim shard commands,
+> "no lock-boundary window found (POSIX)" + the two uncovered classes,
+> honesty ledger (both CI flakes + fixes). TASK 21 COMPLETE → PR B ready for
+> its review ladder (ready-flip stays with the owner).
 
 ---
 
