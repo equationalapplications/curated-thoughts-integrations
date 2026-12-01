@@ -242,10 +242,12 @@ def test_match_wisdom_reports_sent_flag_form(self):
         _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
     self.assertEqual(cls, "exit")
     self.assertTrue(sent)
-    # vanishing root: honest report is True (the argv carried --path=)
-    gone = self.root
-    os.rmdir(gone)
-    _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=gone)
+    # vanishing root (r2 review): the root exists at check time so the argv
+    # carries --path=, and is removed INSIDE the run handler before the child
+    # spawns — removing it before the call would fail root_cwd_ok at check
+    # and report False with the positional form instead.
+    with self._patch_run(remove_cwd_before_spawn=True):  # adapt to the file's helper
+        _, cls, sent = ct_wisdom_live.match_wisdom(CT, "q", 2, [], kind="path", cwd=self.root)
     self.assertEqual(cls, "cwd_gone")
     self.assertTrue(sent)
 ```
@@ -718,7 +720,7 @@ Read real output; quote pass/fail counts in the PR. Known pre-existing 4+4 envir
 - [ ] **Step 4: Bump versions + CHANGELOG entries + README row**, commit with explicit adds (no `git add -A`):
 
 ```bash
-git add CHANGELOG.md integrations/*/integration.yaml integrations/*/package.json README.md
+git add integrations/*/CHANGELOG.md integrations/*/integration.yaml integrations/*/package.json README.md
 git commit -m "chore(release): version bumps, changelog entries, README row for the sent-form lane"
 ```
 
