@@ -322,12 +322,12 @@ def _run_prefetch(p):
             return
         kind = builder.target_kind(p.activity) if ct_wisdom_live.has_target_flags(path) else None
         cwd = p.activity.root if kind == "path" else None
-        # A true flag call: a path-kind match only ran the flags when
-        # root_cwd_ok allowed it — otherwise match_wisdom silently fell back
-        # to the positional form, and an exit from THAT call says nothing
-        # about the flags (forget only on an exit of a flag call).
-        flag_call = kind is not None and (kind != "path" or ct_wisdom.root_cwd_ok(cwd, path, os.environ))
-        answer, rclass, _sent = ct_wisdom_live.match_wisdom(
+        # match_wisdom reports which form it actually sent (3-tuple): a
+        # `--path=` match only ran the flags when the root passed the safety
+        # check at spawn time; an exit from a positional fallback says nothing
+        # about the flags (forget only on an exit of a flag call). The
+        # report, not a pre-call guess, drives the reaction below.
+        answer, rclass, flag_call = ct_wisdom_live.match_wisdom(
             path, p.query, builder.ACTIVITY_MAX_PER_STEP, p.exclude, kind=kind, cwd=cwd)
         if rclass is not None:
             if rclass in ("timeout", "exit"):

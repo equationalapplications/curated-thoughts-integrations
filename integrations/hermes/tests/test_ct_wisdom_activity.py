@@ -2494,6 +2494,30 @@ class TestActivityTargetFlags(Harness):
         self.assertNotIn(FAKE_CT, ct_wisdom_live._targets,
                          "a true flag call's exit still forgets")
 
+    def test_reaction_consumes_a_reported_false_form(self):
+        """The reported form is False even though the pre-call recompute
+        (root safe, kind path) would say True: no memo forget — the report
+        drives the reaction (the exit itself still charges once)."""
+        breaker = self.count_breaker()
+        self.seed_targets()
+        self.match_result = (None, "exit")
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", False)):
+            self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1, "the exit still charges once")
+        self.assertEqual(ct_wisdom_live._targets.get(FAKE_CT), True,
+                         "a reported positional fallback forgets no memo")
+
+    def test_reaction_consumes_a_reported_true_form(self):
+        breaker = self.count_breaker()
+        self.seed_targets()
+        self.match_result = (None, "exit")
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", True)):
+            self.assertIsNone(self.post(READ_RESULT))
+        self.assertEqual(breaker.failures, 1, "a true flag call charges once")
+        self.assertNotIn(FAKE_CT, ct_wisdom_live._targets, "the memo is forgotten")
+
     def test_timeout_on_a_flag_call_does_not_forget(self):
         breaker = self.count_breaker()
         self.seed_targets()

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 INTEGRATION = HERE.parent
@@ -721,6 +722,45 @@ class TargetFlagTests(Base):
         self.assertIn("ct-fact:b1",
                       self.block(self.batch([call(args={"file_path": "src/b.py"})])))
         self.assertIs(self.calls[-1][4], "path", "still flag-capable")
+
+    def test_reaction_consumes_a_reported_false_form(self):
+        """The reported form is False even though the pre-call recompute
+        (root safe, kind path) would say True: no target drop, no memo
+        forget, no breaker charge — the report drives the reaction."""
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.assertIs(self.cache()["targets"], True)
+        self.ct_fail = "exit"
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", False)):
+            self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
+        self.ct_fail = None
+        # The `exit` class itself still charges the breaker exactly once (via
+        # _after_ct_failure); what the report gates is the drop + forget.
+        self.assertEqual(self.breaker_count(), 1,
+                         "the exit charges once; the reported fallback adds no reaction charge")
+        self.assertIs(self.cache()["targets"], True,
+                      "a reported positional fallback drops no ct.json targets")
+        with ct_wisdom_live._capability_lock:
+            self.assertIs(ct_wisdom_live._targets.get(self.ct), True,
+                          "a reported positional fallback forgets no memo")
+
+    def test_reaction_consumes_a_reported_true_form(self):
+        self.seed()
+        self.match = {"src/a.py": [fact("a1")], "src/b.py": [fact("b1")]}
+        self.start()
+        self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
+        self.ct_fail = "exit"
+        with mock.patch.object(ct_wisdom_live, "match_wisdom",
+                               return_value=(None, "exit", True)):
+            self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))
+        self.ct_fail = None
+        self.assertEqual(self.breaker_count(), 1, "a true flag call charges once")
+        self.assertIsNone(self.cache()["targets"], "the targets answer is dropped")
+        with ct_wisdom_live._capability_lock:
+            self.assertNotIn(self.ct, ct_wisdom_live._targets, "the memo is forgotten")
 
     def test_cwd_gone_records_a_skip_without_a_charge_or_a_drop(self):
         self.seed()
