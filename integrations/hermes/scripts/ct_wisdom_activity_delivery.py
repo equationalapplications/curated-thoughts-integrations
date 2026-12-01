@@ -223,15 +223,20 @@ def _release_probe():
         _probe_busy.clear()
 
 
-def _ct_warm():
+def _ct_warm(clock=time.monotonic):
     """True when discovery and the capability probe are both cached, so the
     whole budget goes to `ct wisdom match` (finding 1: on a cold process the
     3 s wait also covers `ct --help` and `ct wisdom match --help`). Reads the
-    two caches only; runs nothing."""
+    two caches only; runs nothing. A failed-flag mark older than
+    TARGETS_FAIL_TTL is not warm: has_match_capability will drop it and
+    re-probe, so that query is cold and must go through the probe slot (PR
+    #118 T3 M1; same expiry rule as has_match_capability)."""
     path = ct_wisdom._accepted_ct_path
     if path is None:
         return False
     with ct_wisdom_live._capability_lock:
+        if ct_wisdom_live._mark_expired_locked(path, clock):
+            return False
         return ct_wisdom_live._capability.get(path) is True
 
 

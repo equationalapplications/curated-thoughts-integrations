@@ -327,6 +327,30 @@ class TestFlagFailureMark(unittest.TestCase, RunPatch):
         self.assertIs(ct_wisdom_live.has_match_capability(CT, clock=at), True)
         self.assertEqual(len(self.spawns), 1, "the fresh answer is memoized")
 
+    def test_query_after_the_ttl_is_cold_and_takes_the_probe_slot(self):
+        """PR #118 T3 M1: once the mark has expired the next query re-probes,
+        so it is COLD: it takes the one cold-probe slot and, being cold,
+        records no budget failure when its wait runs out."""
+        import ct_wisdom_activity_delivery as dlv
+
+        orig_path = ct_wisdom._accepted_ct_path
+        self.addCleanup(setattr, ct_wisdom, "_accepted_ct_path", orig_path)
+        self.addCleanup(dlv._release_probe)
+        dlv._release_probe()
+        ct_wisdom._accepted_ct_path = CT
+        self._marked()
+        before = lambda: self.T0 + ct_wisdom_live.TARGETS_FAIL_TTL - 1
+        after = lambda: self.T0 + ct_wisdom_live.TARGETS_FAIL_TTL
+        self.assertTrue(dlv._ct_warm(clock=before), "a live mark keeps the query warm")
+        self.assertFalse(dlv._ct_warm(clock=after), "an expired mark makes it cold")
+        self.assertIs(ct_wisdom_live._capability[CT], True, "the check reads only")
+        self.assertTrue(dlv._take_probe(), "the cold query takes the slot")
+        self.assertFalse(dlv._take_probe(), "a second cold query is refused")
+        p = dlv._Prefetch("s", "r", "read_file", mock.Mock(key="k", query="q"), [], False)
+        with mock.patch.object(dlv, "_record_breaker") as record:
+            self.assertTrue(dlv._budget_ran_out(p))
+        record.assert_called_once_with(None)
+
     def test_mark_holds_capability_when_empty(self):
         ct_wisdom_live.mark_targets_failed(CT, clock=lambda: self.T0)
         self.assertIs(ct_wisdom_live._capability[CT], True)
