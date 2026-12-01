@@ -1,7 +1,7 @@
 # Activity targets: hardening batch (flag-failure backoff, probe-forget naming, readability, harness nits, the exactly-once flake) — design
 
 **Date:** 2026-12-01
-**Status:** Draft
+**Status:** Reviewed (owner rulings Q1/Q3/Q4 signed 2026-12-01 — PR #116 comment: verbatim ruling record)
 **Branch:** spec/108-activity-targets-hardening
 **Priority:** normal
 **Issue:** #108 (carries #106)
@@ -2095,8 +2095,16 @@ suite's conventions (stdlib `unittest` for Python, vitest for TS).
 
 ## Out of scope / Open questions for Kurt
 
+> **RULINGS RECORDED 2026-12-01 (owner, in-chat; verbatim record: PR #116
+> comment 7316185358). Q1 APPROVED — Python-only scope, TS follow-up #117.
+> Q3 APPROVED — D4 ships now, untrimmed path targets; argument trim stays as
+> residual. Q4 APPROVED — mark keeps full 3600 s TTL, bounded double-event
+> window accepted; cheaper mark-drop option not taken. All three settled;
+> do not reopen in this lane.**
+
 **Q1. TypeScript hosts and the flag-failure marker (needs approval: a
-departure from spec 2026-11-28's "one rule on six hosts").**
+departure from spec 2026-11-28's "one rule on six hosts").
+→ APPROVED 2026-12-01: Python-only; TS follow-up #117.**
 DeepSeek, OpenCode and OpenClaw can loop the same way inside one process:
 a flag-form `timeout_or_exit` resets the probe, the re-probe says "flags",
 and the next flag call fails again (spec 2026-11-30, Rule 3). This lane
@@ -2129,7 +2137,8 @@ new root or kind. This is my inference from the keying, not a reproduced
 run. Weigh it with the TTL.
 
 **Q3. Untrimmed `--path=` values (needs approval: a departure from spec
-2026-11-28's frozen target strings).** D4 sends a path target exactly as
+2026-11-28's frozen target strings).
+→ APPROVED 2026-12-01: D4 ships now; argument trim stays as residual.** D4 sends a path target exactly as
 the builder computed it, so a target with edge whitespace is no longer
 trimmed into another path. No existing vector changes.
 *Recommendation:* approve. The frozen form sends a path the agent never
@@ -2155,7 +2164,10 @@ equality check stops the query trim from coming back. Pick deferral if
 the releases weigh more.
 
 **Q4. The residual cost of a mark (needs approval: it may bend INTENT
-rule 4; AGENTS.md rule 2).**
+rule 4; AGENTS.md rule 2).
+→ APPROVED 2026-12-01: mark keeps full 3600 s TTL; the bounded
+~36-charge/hour double-event window accepted; cheaper mark-drop option
+NOT taken.**
 The check probe (D1) keeps every downgrade that lands **before** the
 failed flag call at one charge, as today, so no INTENT rule 4 departure
 is left. One case costs more: a downgrade to a build with no `wisdom
