@@ -733,8 +733,9 @@ class TargetFlagTests(Base):
         self.start()
         self.assertIn("ct-fact:a1", self.block(self.batch([call()])))
         self.assertIs(self.cache()["targets"], True)
-        # match_wisdom is replaced wholesale below and its fake is the only
-        # reader; fixtures are fresh per test (Base.setUp), so no reset needed.
+        # match_wisdom is replaced wholesale below; the fake's ct_fail field
+        # (test_activity_delivery_cc.py:129) is the only reader, and
+        # Base.setUp rebuilds the fixture per test — no reset needed.
         with mock.patch.object(ct_wisdom_live, "match_wisdom",
                                return_value=(None, "exit", False)):
             self.assertIsNone(self.batch([call(args={"file_path": "src/b.py"})]))

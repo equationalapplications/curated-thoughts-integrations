@@ -424,11 +424,10 @@ class TargetFlagTests(unittest.TestCase):
         # covers the per-run project path).
         self.assertEqual(len(store["recent_keys"]), 1, "the key stays spent")
         self.assertTrue(store["recent_keys"][0].startswith('["file", '))
-        # RULING SCOPE (#105, 2026-11-30): the release covers the find_ct
-        # failure path only. This pin (a capability_missing from the
-        # activity_targets probe) documents the paths that still keep the key
-        # spent; Claude Code releases there — extending the release is an
-        # owner call, tracked with the #105 follow-ups.
+        # IMPLEMENTED SCOPE, PENDING OWNER CONFIRMATION (#111): the release
+        # covers the find_ct failure path only. This pin (a capability_missing
+        # from the activity_targets probe) documents the paths that still keep
+        # the key spent; Claude Code releases there.
 
     def test_exit_on_a_flag_call_drops_targets_forgets_and_reprobes(self):
         # Also covers a wrapper whose binary sig does not change: the stored
@@ -465,8 +464,9 @@ class TargetFlagTests(unittest.TestCase):
         self.assertIn("ct-fact:a1", updated_response(self.h(tool("s1", args={"path": "src/a.py"}))))
         self.assertIs(self.cache()["targets"], True)
         self.h(llm("s1", iteration=2))  # a new step: the next activity may run
-        # match_wisdom is replaced wholesale below and _support's fake is the
-        # only reader; fixtures are fresh per test, so no reset needed.
+        # match_wisdom is replaced wholesale below; the fake's fail field
+        # (_support.py fake_match) is the only reader, and the fixture is
+        # rebuilt per test — no reset needed.
         orig_match = self.fake.match_wisdom
         self.fake.match_wisdom = lambda *a, **k: (None, "exit", False)
         try:
