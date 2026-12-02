@@ -184,13 +184,14 @@ class ExactlyOnceTests(unittest.TestCase):
         env_val = os.environ.get("CT_EO_SESSION_SEEDS")
         if env_val is not None:
             cls.session_seeds = _parse_seed_range(env_val, "CT_EO_SESSION_SEEDS")
-        # Minor 2: when either env range narrows the default set, the
-        # vacuity guards in the callers are skipped — a single-seed replay
-        # (`CT_EO_SESSION_SEEDS=3-3`) runs only one boot source, so a
-        # "both sources rendered" guard could never go green. The guards
-        # apply only on the default/unset set.
-        cls.env_narrowed = (os.environ.get("CT_EO_SCHED_SEEDS") is not None
-                            or os.environ.get("CT_EO_SESSION_SEEDS") is not None)
+        # Minor 2 (T4 N1): the vacuity guards in the callers are skipped
+        # ONLY when the session-seed set is narrowed to a strict subset of
+        # `range(SESSIONS)` — a single-seed replay (`CT_EO_SESSION_SEEDS=3-3`)
+        # runs only one boot source, so a "both sources rendered" guard could
+        # never go green. A full session-seed set keeps its guards regardless
+        # of `CT_EO_SCHED_SEEDS` (a sched-seed-only shard still renders both
+        # sources across sessions).
+        cls.env_narrowed = list(cls.session_seeds) != list(range(cls.SESSIONS))
 
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
@@ -227,10 +228,9 @@ class ExactlyOnceTests(unittest.TestCase):
         """Task 10: a randomized share of sessions run flag-capable (the
         fake's target-flag memo is flipped per session): flag calls thread
         `kind`/`cwd`, and exactly-once still holds across every channel.
-        The vacuity guards apply only on the default seed set: with an
-        env-narrowed range (minor 2) a single-seed replay can run only one
-        boot source and no flag-capable session, so the guards are
-        skipped."""
+        The vacuity guards apply only on the default session-seed set: when
+        the session seeds are a strict subset (minor 2, T4 N1) a single-seed
+        replay can run only one boot source, so the guards are skipped."""
         total_kinds = self._run_scheduled_lanes(
             share=0.5,
             lane="test_no_fact_twice_with_a_target_capable_share",
@@ -258,9 +258,10 @@ class ExactlyOnceTests(unittest.TestCase):
         printed so Step M can compute the CI budget. Scope of the replay
         claim: (seed, sched_seed) replays exactly within the same sweep
         order; module caches carry across sessions by design (resetting
-        per session would change baseline counts). With an env-narrowed
-        range (minor 2) the sweep replays a shard of the CI set and the
-        callers skip their vacuity guards; CI runs the full defaults.
+        per session would change baseline counts). When the session seeds
+        are a strict subset (minor 2, T4 N1) the sweep replays a shard of
+        the CI set and the callers skip their vacuity guards; CI runs the
+        full defaults.
         Per-failure messages carry `sched.dump()` and the active ranges
         (minor 3). A stall re-raises after its subTest (minor 5): batch
         threads survive a stall into later sessions (production `handle`
@@ -288,17 +289,18 @@ class ExactlyOnceTests(unittest.TestCase):
                                              delivered=self.delivered if track else None)
                         except AssertionError as exc:
                             # Minor 3: property failures carry the dump and
-                            # the active ranges (a shard-vs-CI note: an
-                            # env-narrowed range replays a subset; CI runs
-                            # the full default set).
+                            # the active ranges. The shard note (N2) is
+                            # conditional: only an env-narrowed (strict
+                            # subset) session-seed set is a shard of CI.
+                            note = (" (env-narrowed shard; CI runs the "
+                                    "full defaults)" if self.env_narrowed
+                                    else "")
                             raise AssertionError(
                                 "%s\nsched.dump():\n%s\n[ranges] "
-                                "session_seeds=%s sched_seeds=%s "
-                                "(env-narrowed shard; CI runs the full "
-                                "defaults)"
+                                "session_seeds=%s sched_seeds=%s%s"
                                 % (exc, sched.dump(),
                                    list(self.session_seeds),
-                                   list(self.sched_seeds))) from exc
+                                   list(self.sched_seeds), note)) from exc
                 finally:
                     sched.uninstall()
                     _SCHEDULER = old
