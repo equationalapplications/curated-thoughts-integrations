@@ -172,16 +172,19 @@ class FakeCT:
         # and are never caught here. The binding trial is inspected once per
         # callable, keyed on the callable currently installed: a test
         # reassigning `fake.match` after the first call gets a fresh
-        # trial, never a stale answer.
-        key = id(self.match)
-        cached_key, accepts = self._match_sig_cache
-        if cached_key != key:
+        # trial, never a stale answer. The cache stores the CALLABLE ITSELF,
+        # not its id(): a stored id() could be recycled after the old
+        # callable is freed (CR 4770559947), while the stored strong
+        # reference pins the object and makes an identity collision
+        # impossible for the cache's lifetime.
+        cached_fn, accepts = self._match_sig_cache
+        if cached_fn is not self.match:
             try:
                 inspect.signature(self.match).bind(text, kind=kind)
                 accepts = True
             except (TypeError, ValueError):
                 accepts = False
-            self._match_sig_cache = (key, accepts)
+            self._match_sig_cache = (self.match, accepts)
         return (self.match(text, kind=kind) if accepts
                 else self.match(text))
 
