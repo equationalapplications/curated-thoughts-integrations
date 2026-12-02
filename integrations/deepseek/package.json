@@ -1,6 +1,6 @@
 {
   "name": "@equational-applications/dsh-curated-thoughts",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "dependencies": {
     "@equational-applications/ct-wisdom-core": "file:../../packages/ct-wisdom-core"
   },
@@ -44,7 +44,12 @@
     "esbuild": "^0.25.12",
     "node-gyp": "^12.4.0",
     "typescript": "^5.9.3",
-    "vite": "6.4.4",
+    "vite": "6.4.5",
     "vitest": "4.1.12"
+  },
+  "pnpm": {
+    "overrides": {
+      "tar": "8.0.0"
+    }
   }
 }

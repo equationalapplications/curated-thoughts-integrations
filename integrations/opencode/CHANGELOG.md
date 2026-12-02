@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.6.3 — 2026-12-02
+
+- Security: `vite` bumped 6.4.4 → 6.4.5 (exact pin), clearing Dependabot alerts #39 (manifest) and #40 (lockfile) (medium; vite 6.4.5 published 2026-10-21, 42 days — past the 14-day gate). Supersedes Dependabot PR #120.
+- Security: transitive `effect` pinned via `pnpm.overrides` to 4.0.0-beta.103, clearing Dependabot alert #42 (medium). `effect@4.0.0-beta.83` is a transitive of `@opencode-ai/plugin@1.18.35`; development scope only (harness tooling; no runtime exposure in shipped integrations). `effect@4.0.0-beta.103` published 2026-08-04, ~4 months — past the 14-day gate.
+- Security: transitive `tar` pinned via `pnpm.overrides` to 8.0.0, clearing Dependabot alert #46 (high). Dev/tooling reach only (transitive of `node-gyp` for native `better-sqlite3` builds). 14-DAY GATE: `tar@8.0.0` published 2026-11-28T03:49:45Z — SUB-GATE; do not merge this release before 2026-12-12T03:49:45Z (not CRITICAL-severity, so the critical-security exemption does not apply). Lockfile regenerated; manifest+lockfile-only change.
+
 ## 0.6.2 — 2026-12-01
 
 - Fixed: path targets are sent untrimmed through `ct-wisdom-core` — the `--path=` value is the computed target. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
