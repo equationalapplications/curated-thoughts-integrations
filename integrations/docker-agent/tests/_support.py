@@ -11,6 +11,7 @@ import atexit
 import contextlib
 import inspect
 import json
+import logging
 import os
 import random
 import shutil
@@ -94,9 +95,10 @@ class FakeCT:
         self.brief = brief
         self.brief_capable = (brief is not None) if brief_capable is None else brief_capable
         self.brief_fail = brief_fail   # failure class returned by run_brief
-        # Cached once per instance by `_call_match`: does the match callable
-        # accept a kind= argument? None = not inspected yet.
-        self._match_accepts_kind = None
+        # `_call_match` caches the signature answer per callable, keyed on
+        # the callable currently installed (minor 8: a test reassigning
+        # `fake.match` after the first call must not get a stale answer).
+        self._match_sig_cache = (None, None)
 
     def has_brief_capability(self, path):
         self.calls.append(("brief_probe", None, None, None))
@@ -163,21 +165,59 @@ class FakeCT:
     def _call_match(self, text, kind):
         # D6.1: pass kind= only when the callable accepts it — a named `kind`
         # parameter OR a catch-all **kwargs. The signature is inspected once
-        # per instance, not per match.
-        if self._match_accepts_kind is None:
+        # per callable, keyed on the callable currently installed: a test
+        # reassigning `fake.match` after the first call gets a fresh
+        # inspection, never a stale answer.
+        key = id(self.match)
+        cached_key, accepts = self._match_sig_cache
+        if cached_key != key:
             try:
                 params = inspect.signature(self.match).parameters
-                self._match_accepts_kind = (
+                accepts = (
                     "kind" in params
                     or any(p.kind is inspect.Parameter.VAR_KEYWORD
                            for p in params.values()))
             except (TypeError, ValueError):
-                self._match_accepts_kind = False
-        return (self.match(text, kind=kind) if self._match_accepts_kind
+                accepts = False
+            self._match_sig_cache = (key, accepts)
+        return (self.match(text, kind=kind) if accepts
                 else self.match(text))
 
     def queries(self, kind="match"):
         return [c[1] for c in self.calls if c[0] == kind]
+
+
+@contextlib.contextmanager
+def captured_hook_failures():
+    """T4-fold MAJOR: capture the adapter's swallowed hook failures.
+
+    Production `da.handle` NEVER raises: its `except Exception` logs
+    `"wisdom-da: hook failed"` and returns None (ct_wisdom_da.py). A caller
+    that only reads the return value therefore sees a crashed hook call as a
+    clean None (which falls back to the raw tool_response). This attaches a
+    temporary DEBUG-level handler to `da.logger` for the session under test
+    and yields the list of captured "hook failed" records; the lane asserts
+    it stays empty. A hook call that logs `hook failed` fails the lane; a
+    None return without a logged failure still falls back to the raw tool
+    response.
+    """
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            if "wisdom-da: hook failed" in record.getMessage():
+                records.append(record)
+
+    logger = ct_wisdom_da.logger
+    handler = _Capture(level=logging.DEBUG)
+    old_level = logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
 
 
 @contextlib.contextmanager

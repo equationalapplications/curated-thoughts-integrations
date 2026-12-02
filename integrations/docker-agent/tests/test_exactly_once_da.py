@@ -24,7 +24,8 @@ import time
 import unittest
 from collections import Counter
 
-from _support import BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched
+from _support import (BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched,
+                      captured_hook_failures)
 
 import ct_wisdom
 import ct_wisdom_da as da
@@ -117,7 +118,11 @@ class Host:
                 t.join()
         if errors:
             # A dead batch thread must fail the batch loudly, never fall
-            # back to the raw tool_response (rung-3 MAJOR).
+            # back to the raw tool_response. Scope note: production
+            # `da.handle` never raises (it swallows into a logged `hook
+            # failed`), so escapes only come from a replacement stub in a
+            # test; the swallowed case is caught by the lane-level logger
+            # guard (`captured_hook_failures`, checked in `run_session`).
             detail = "; ".join("thread (index %d): %r" % (i, exc)
                                for i, exc in sorted(errors.items()))
             raise AssertionError(
@@ -179,6 +184,13 @@ class ExactlyOnceTests(unittest.TestCase):
         env_val = os.environ.get("CT_EO_SESSION_SEEDS")
         if env_val is not None:
             cls.session_seeds = _parse_seed_range(env_val, "CT_EO_SESSION_SEEDS")
+        # Minor 2: when either env range narrows the default set, the
+        # vacuity guards in the callers are skipped — a single-seed replay
+        # (`CT_EO_SESSION_SEEDS=3-3`) runs only one boot source, so a
+        # "both sources rendered" guard could never go green. The guards
+        # apply only on the default/unset set.
+        cls.env_narrowed = (os.environ.get("CT_EO_SCHED_SEEDS") is not None
+                            or os.environ.get("CT_EO_SESSION_SEEDS") is not None)
 
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
@@ -195,12 +207,15 @@ class ExactlyOnceTests(unittest.TestCase):
         total_kinds = self._run_scheduled_lanes(
             share=0.0,
             lane="test_randomized_sessions")
-        # Guard: the property is vacuous unless both sources actually rendered.
-        self.assertGreater(self.from_brief, 0)
-        self.assertGreater(self.from_recall, 0)
-        self.assertEqual(sum(count for k, count in total_kinds.items() if k[0] is not None), 0,
-                         "this lane never seeds the flags: all matches positional")
-        self.assertGreater(total_kinds[(None, None)], 0)
+        # Guard: the property is vacuous unless both sources actually
+        # rendered — only on the default/unset set; an env-narrowed range
+        # (minor 2) skips the vacuity guards so a single-seed replay works.
+        if not self.env_narrowed:
+            self.assertGreater(self.from_brief, 0)
+            self.assertGreater(self.from_recall, 0)
+            self.assertEqual(sum(count for k, count in total_kinds.items() if k[0] is not None), 0,
+                             "this lane never seeds the flags: all matches positional")
+            self.assertGreater(total_kinds[(None, None)], 0)
         print("[coverage] test_randomized_sessions: sessions=%d sched_seeds=%s "
               "from_brief=%d from_recall=%d flag_share=0 positional=%d "
               "kinds=%s"
@@ -211,17 +226,22 @@ class ExactlyOnceTests(unittest.TestCase):
     def test_no_fact_twice_with_a_target_capable_share(self):
         """Task 10: a randomized share of sessions run flag-capable (the
         fake's target-flag memo is flipped per session): flag calls thread
-        `kind`/`cwd`, and exactly-once still holds across every channel."""
+        `kind`/`cwd`, and exactly-once still holds across every channel.
+        The vacuity guards apply only on the default seed set: with an
+        env-narrowed range (minor 2) a single-seed replay can run only one
+        boot source and no flag-capable session, so the guards are
+        skipped."""
         total_kinds = self._run_scheduled_lanes(
             share=0.5,
             lane="test_no_fact_twice_with_a_target_capable_share",
             track=True)
-        self.assertGreater(sum(count for k, count in total_kinds.items() if k[0] is not None),
-                           0, "the flag-capable share actually exercised the flags")
-        self.assertGreater(total_kinds[(None, None)], 0, "the positional share was exercised too")
-        self.assertGreater(len(self.flag_facts & self.delivered), 0,
-                           "at least one fact from a flag-form match reached the "
-                           "model in a tool response")
+        if not self.env_narrowed:
+            self.assertGreater(sum(count for k, count in total_kinds.items() if k[0] is not None),
+                               0, "the flag-capable share actually exercised the flags")
+            self.assertGreater(total_kinds[(None, None)], 0, "the positional share was exercised too")
+            self.assertGreater(len(self.flag_facts & self.delivered), 0,
+                               "at least one fact from a flag-form match reached the "
+                               "model in a tool response")
         print("[coverage] test_no_fact_twice_with_a_target_capable_share: "
               "sessions=%d sched_seeds=%s flag_share=%d positional=%d "
               "from_brief=%d from_recall=%d flag_facts&delivered=%d kinds=%s"
@@ -238,7 +258,13 @@ class ExactlyOnceTests(unittest.TestCase):
         printed so Step M can compute the CI budget. Scope of the replay
         claim: (seed, sched_seed) replays exactly within the same sweep
         order; module caches carry across sessions by design (resetting
-        per session would change baseline counts)."""
+        per session would change baseline counts). With an env-narrowed
+        range (minor 2) the sweep replays a shard of the CI set and the
+        callers skip their vacuity guards; CI runs the full defaults.
+        Per-failure messages carry `sched.dump()` and the active ranges
+        (minor 3). A stall re-raises after its subTest (minor 5): batch
+        threads survive a stall into later sessions (production `handle`
+        swallows `_Stalled`), so continuing would pollute them."""
         from _support import SeededScheduler
         global _SCHEDULER
         self.flag_facts, self.delivered = set(), set()
@@ -256,12 +282,34 @@ class ExactlyOnceTests(unittest.TestCase):
                 sched.install()
                 try:
                     with self.subTest(sched_seed=sched_seed, seed=seed):
-                        self.run_session(seed, kinds, share=share,
-                                         flag_facts=self.flag_facts if track else None,
-                                         delivered=self.delivered if track else None)
+                        try:
+                            self.run_session(seed, kinds, share=share,
+                                             flag_facts=self.flag_facts if track else None,
+                                             delivered=self.delivered if track else None)
+                        except AssertionError as exc:
+                            # Minor 3: property failures carry the dump and
+                            # the active ranges (a shard-vs-CI note: an
+                            # env-narrowed range replays a subset; CI runs
+                            # the full default set).
+                            raise AssertionError(
+                                "%s\nsched.dump():\n%s\n[ranges] "
+                                "session_seeds=%s sched_seeds=%s "
+                                "(env-narrowed shard; CI runs the full "
+                                "defaults)"
+                                % (exc, sched.dump(),
+                                   list(self.session_seeds),
+                                   list(self.sched_seeds))) from exc
                 finally:
                     sched.uninstall()
                     _SCHEDULER = old
+                # Minor 5: a stall-triggered subTest failure stops the sweep
+                # here (re-raise) instead of continuing into polluted later
+                # sessions.
+                if sched.stalled.is_set():
+                    raise AssertionError(
+                        "scheduler stalled — stopping the sweep (batch "
+                        "threads survive a stall into later sessions, "
+                        "polluting them):\n%s" % sched.dump())
                 stamps = sorted(sched.stamps_snapshot())
                 if len(stamps) >= 2:
                     gap = max(b - a for a, b in zip(stamps, stamps[1:]))
@@ -330,9 +378,10 @@ class ExactlyOnceTests(unittest.TestCase):
                     delivered=None, order_sink=None):
         kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
-        # A separate generator for the share draw: the main `rng` sequence
-        # stays byte-identical to the pre-Task-10 sessions, so past seed
-        # failures stay reproducible even where share is 0.0.
+        # A separate generator for the share draw: `share_rng` keeps its own
+        # generator so the share draw doesn't consume the main `rng`
+        # sequence; fact answers are keyed by `(seed, epoch, query)` per
+        # D6.1, not by the rng stream.
         share_rng = random.Random(seed ^ 0xA11CE)
         epoch = [0]
         e = Env()
@@ -361,7 +410,12 @@ class ExactlyOnceTests(unittest.TestCase):
             host = Host(self, e.env, rng)
             host.order_sink = order_sink
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
-            with patched(fake):
+            # MAJOR (T4 fold): a hook call that logs `wisdom-da: hook
+            # failed` fails the lane (production `da.handle` swallows every
+            # Exception into that log line and returns None); a None return
+            # without a logged failure still falls back to the raw tool
+            # response. Both lane types run through here.
+            with patched(fake), captured_hook_failures() as hook_failures:
                 for turn in range(rng.randint(2, 6)):
                     sid = rng.choice(sorted(sessions))
                     history = sessions[sid]
@@ -392,6 +446,13 @@ class ExactlyOnceTests(unittest.TestCase):
                     self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
+            if hook_failures:
+                raise AssertionError(
+                    "lane failed: %d hook call(s) logged 'wisdom-da: hook "
+                    "failed' (a swallowed hook failure is a failure, never "
+                    "a clean session): %s"
+                    % (len(hook_failures),
+                       [r.getMessage() for r in hook_failures]))
             kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
             if flag_facts is not None and any(k[0] is not None for k in fake.kinds):
                 self.flag_share += 1
@@ -432,6 +493,49 @@ class ExactlyOnceTests(unittest.TestCase):
             self.assertIn("hook exploded", msg, "the thread's exception text")
             self.assertIn("index 0", msg, "the failing batch index")
             self.assertIn("completion order", msg, "the batch completion order")
+        finally:
+            e.cleanup()
+
+    def test_swallowed_hook_failure_fails_the_lane(self):
+        """T4-fold MAJOR, red-first: a production-style swallowed hook
+        failure must fail the lane. Production `da.handle` never raises —
+        its `except Exception` logs `"wisdom-da: hook failed"` and returns
+        None (ct_wisdom_da.py), so a crashing hook call used to pass the
+        lanes silently via the raw `tool_response` fallback. The lane guard
+        (`captured_hook_failures`, checked in `run_session`) turns any
+        logged `hook failed` into a lane failure with the failure count;
+        a None return without a logged failure still falls back to the raw
+        tool response."""
+        fresh_process()
+        e = Env()
+        try:
+            fake = FakeCT(recall=[fact("f00")],
+                          match=lambda query, kind=None: [fact("f01")])
+            with patched(fake):
+                # Force a hook failure the way production produces it: the
+                # handler raises INSIDE `da.handle`, whose internal
+                # `except Exception` swallows it, logs `wisdom-da: hook
+                # failed`, and returns None.
+                real_handler = da._HANDLERS["before_llm_call"]
+                crashed = []
+
+                def crashing(payload, view):
+                    if not crashed:
+                        crashed.append(payload["hook_event_name"])
+                        raise RuntimeError("hook crashed inside handle")
+                    return real_handler(payload, view)
+
+                da._HANDLERS["before_llm_call"] = crashing
+                try:
+                    self.from_brief = self.from_recall = 0
+                    with self.assertRaises(AssertionError) as cm:
+                        self.run_session(1, share=0.0)
+                finally:
+                    da._HANDLERS["before_llm_call"] = real_handler
+            msg = str(cm.exception)
+            self.assertIn("hook failed", msg, "the swallowed failure")
+            self.assertIn("hook call(s)", msg, "the failure count")
+            self.assertTrue(crashed, "the handler actually raised")
         finally:
             e.cleanup()
 
@@ -563,12 +667,15 @@ class SeededSchedulerTests(unittest.TestCase):
             finally:
                 sched.uninstall()
             # (b) slow but yielding: gaps < stall, total > stall → no stall.
-            # Own lock file: part (a)'s holder can still hold `s0.lock`
-            # (its 6 s sleep outlives the 2 s stall detection), and the real
+            # stall=5 with the 1.0 s sleeps: each ~1 s gap sits well under
+            # the 5 s detection bound (the 2 s margin flaked twice), and
+            # the ~3 s total stays well under any watchdog timeout. Own
+            # lock file: part (a)'s holder can still hold `s0.lock` (its
+            # 6 s sleep outlives the 2 s stall detection), and the real
             # flock wait sits after the enter yield, so a contended file
             # would read as a stall here.
             path_b = os.path.join(e.wdir, "s1")
-            sched2 = self._sched(1, 0, stall=2)
+            sched2 = self._sched(1, 0, stall=5)
             sched2.install()
             try:
                 def slow(i):
