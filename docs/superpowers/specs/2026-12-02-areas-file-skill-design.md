@@ -1,15 +1,18 @@
 # The areas-file skill: teach each integration's agent to create and maintain a repo's `.ct-areas.yaml` — design
 
 **Date:** 2026-12-02
-**Status:** Draft — pending owner review
+**Status:** Approved — 2026-12-02 (owner ruling: approve with amendments; Discord msg 1577834403454001287)
 **Branch:** spec/97-areas-file-skill
 **Priority:** normal
 **Issue:** #97
 
 Evidence marks: `[V]` = read on disk in this worktree at `3721d46`
 (branch base, `origin/main`, PR #119 merged). Citations into
-curated-thoughts are read at that repo's `origin/main` @ `99713606` on
-2026-12-02 and are marked `[CT]`. The plan's Step 0 re-verifies each one
+curated-thoughts are marked `[CT]` and were verified live at that repo's
+`origin/main` @ `d0886cdc` (v3.26.1) on 2026-12-02 — the areas walk/set
+rules are identical back through v3.25.0 (no commit between v3.25.0 and
+main touches an areas source file), so the owner-cited v3.25.0 behavior
+and current main agree. The plan's Step 0 re-verifies each citation
 before code is written.
 
 **Scope note (owner ruling, 2026-12-02, Discord thread
@@ -54,21 +57,48 @@ skill, never reimplemented:
   [CT]). The agent never edits CT's config by hand.
 - **The registration command** is `ct wisdom areas set --hub <id>
   --file <path> [--yes]`: it resolves the hub first, validates the full
-  candidate through the same parser, writes the areas file atomically,
-  registers `wisdom.areas_paths[<hub>] = <abs path>`, and stores the area
-  names in the brain (`src-tauri/src/db/areas_set.rs:1-58` [CT]). This is
-  CT's own write path; the agent running it is the same situation as an
-  agent depositing through CT's tools (INTENT rule 7's exception).
+  candidate through the same parser, writes the areas file atomically
+  (write-to-temp + rename), and — on a first registration — records
+  `wisdom.areas_paths[<hub>] = <abs path>` through `BrainConfig::write`
+  (`src-tauri/src/db/areas_set.rs:1-58, 340-400` [CT]). It writes **no
+  brain DB state** — no db write, no audit row, no stored area names; the
+  connection stays read-only (collision/dead-hub guards only)
+  (`areas_set.rs:35-38` [CT]; an earlier draft of this spec said set
+  "stores the area names in the brain" — wrong, superseded: check's
+  finding (c) reads stored values from `llm_wiki_entries.area`, i.e.
+  deposited statements, never from `set`, `areas_check.rs:269-311` [CT]).
+  Refusals that shape the skill's workflow: an EMPTY pattern list refuses
+  at authoring time (`areas_set.rs:300-305` [CT]); an existing target
+  refuses without `--force` — whole-file replace, never merge
+  (`areas_set.rs:349-352` [CT]); a registered hub is never re-pointed —
+  `--file` must match the configured path or set refuses
+  (`areas_set.rs:210-224` [CT]); a symlinked target is replaced by a
+  regular file (rename does not follow links, `areas_set.rs:529` [CT]).
+  This is CT's own write path; the agent running it is the same situation
+  as an agent depositing through CT's tools (INTENT rule 7's exception).
 - **The check command** is `ct wisdom areas check --hub <id> [--json]`,
   read-only (SQLITE_OPEN_READ_ONLY, never migrates, no `--yes`). It
   reports: (a) files matching no area pattern, (b) patterns matching
   nothing on disk, (c) stored area names the file does not define
   (`tools/src/cmds.rs:2913-2926`, `src-tauri/src/db/areas_check.rs:1-75`
   [CT]). Exit codes: clean → 0, findings → 3, refusal → 1 (§5.3 contract,
-  `cmds.rs:2919-2934` [CT]). The walk honors `.gitignore`, always skips
-  `.git/`, `node_modules/`, `target/`, `.cargo-shared-target/` and the
-  areas file itself, and caps at 50,000 files with `truncated: true`
-  (`areas_check.rs:27-51` [CT]).
+  `cmds.rs:2919-2934` [CT]). The walk honors `.gitignore`, hard-skips
+  `.git/`, `node_modules/`, `target/`, `.cargo-shared-target/` subtrees
+  and the areas file itself, and caps at 50,000 files with `truncated:
+  true` (`areas_check.rs:27-51, 45` [CT]). What the walk does NOT see —
+  a pattern covering only these reports dead (exit 3): symlinked files
+  are never enumerated and symlinked directories are not descended
+  (`follow_links(false)`, `areas_check.rs:129-131`, pinned by test at
+  `areas_check.rs:712+` [CT]). What the walk DOES see, pinned: dot-files
+  AND dot-directories — `.hidden(false)` walks everything git tracks, and
+  a pattern targeting e.g. `.github/workflows/**` is LIVE, not dead
+  (`areas_check.rs:121`; test `dot_dir_pattern_live_not_dead`,
+  `areas_check.rs:687-707` [CT]). CT's earlier dot-invisibility ruling
+  was REVERTED at the T5 delta review precisely because pruning any file
+  class the matcher still routes makes patterns report dead while
+  `match_area` routes them (`areas_check.rs:13-14, 40-43`; CT areas-cli
+  spec §13) — an earlier draft of this spec repeated the reverted
+  behavior; corrected here and reported to the owner.
 - **Refusal posture.** With `wisdom.areas_paths` empty or absent, check
   refuses with "no hub to check against" (`cmds.rs:2988-2999` [CT]) — the
   file is not registered yet; `areas set` is the registration step.
@@ -93,10 +123,14 @@ already called `curated-thoughts`; a prefixed name would namespace to
 `/curated-thoughts:curated-thoughts-areas` (same reason as the existing
 three, `integrations/claude-code/tests/test_skills_content.py:48-53` [V]).
 
+The names are owner-confirmed (approve-with-amendments ruling,
+2026-12-02): `curated-thoughts-areas`, claude-code `areas`.
+
 **docker-agent ships no skill** (D6). The four prefixed integrations
 register the fourth skill the same way they register the existing three
-(deepseek `apply()` registration [V], openclaw `manifest.skills`
-directories [V], hermes and opencode on-disk `skills/` discovery [V]).
+(deepseek `apply()` registration in `integrations/deepseek/src/index.ts`
+[V], openclaw via its `manifest.skills` parent-directory declaration
+[V], hermes and opencode on-disk `skills/` discovery [V]).
 
 ### D2. The skill body: instructions only, CT-anchored
 
@@ -106,19 +140,53 @@ the existing byte-parity regime (D5). Sections:
 1. **What the areas file is.** `.ct-areas.yaml` at the checkout root;
    `areas:` mapping; ordered name → glob patterns; first match wins;
    patterns relative to the checkout root. An example block with 3-4
-   areas (source / tests / docs / CI) sized to a small repo.
+   areas (source / tests / docs / CI) sized to a small repo, followed by
+   a warning the skill carries verbatim: `areas check`'s walk does not
+   see symlinked files or symlinked directories, the hard-skipped
+   subtrees (`.git/`, `node_modules/`, `target/`,
+   `.cargo-shared-target/`), gitignored paths, or files past the
+   50,000-file cap — a pattern matching only skipped paths reports dead
+   (exit 3). Dot-entries ARE walked (`.github/` included), so a CI area
+   over `.github/workflows/**` is safe. Never give an area a pattern
+   whose only targets could be symlinks, and never an empty pattern
+   list (`areas set` refuses it at authoring time).
 2. **Writing the first file.** Derive candidate areas from the repo's
-   actual layout (top-level structure, where tests and docs live), write
-   the file, then **ask the developer to confirm before treating it as
-   final** — the owner ruling's "ask the developer to confirm it", verbatim
-   in behavior.
+   actual layout (top-level structure, where tests and docs live), draft
+   the candidate file and SHOW it, then **ask the developer to confirm
+   BOTH the candidate areas AND the hub id BEFORE any
+   `areas set --yes` runs** — the owner ruling's "ask the developer to
+   confirm it", made ordering-explicit (owner amendment 3,
+   2026-12-02): `areas set --yes` writes the developer's file and, on a
+   first registration, mutates brain-side `config.json`, so unconfirmed
+   area names must never reach that write. Fixed order: draft and show →
+   developer confirms areas + hub id → `areas set --yes` →
+   `areas check`.
 3. **Registering it.** Through CT's own command:
    `ct wisdom areas set --hub <id> --file <abs path> --yes`. The hub id is
    a brain-side entity id from the developer's CT setup — the skill says
    to ask the developer when it is not known, and never to guess one.
+   `--file` semantics the skill states exactly (owner amendment 3,
+   2026-12-02): the path must be ABSOLUTE and is both the file's
+   destination and — on a first registration — the registered location,
+   so staging the file anywhere else is wrong (that staged path would
+   become the registration); for an already-registered hub, `--file`
+   must equal the configured path or set refuses (set never re-points);
+   and because a target that already exists refuses without `--force`,
+   re-running `set` over an existing file always means `--force --yes` —
+   a whole-file replacement, never a merge.
 4. **Keeping it current.** When a change moves, adds or renames files that
    area patterns cover, update `.ct-areas.yaml` **in the same pull
-   request** — the file is part of the change, not a follow-up.
+   request** — the file is part of the change, not a follow-up. Two
+   maintenance paths, stated so the agent never runs `set` when a plain
+   edit suffices (owner amendment 3, 2026-12-02; mechanics per ground
+   truth): (i) pattern edits — tightening, widening, adding or renaming
+   areas in an already-registered file — are a direct `.ct-areas.yaml`
+   edit plus `areas check`; no `set` re-run is needed, because CT reads
+   the file fresh at match/check time and `set` stores nothing to
+   refresh; (ii) `ct wisdom areas set --file <abs> --force --yes` is for
+   replacing the whole file through CT's validated authoring path —
+   restructurings, or redoing a failed registration per set's own
+   recovery text.
 5. **Checking.** Run `ct wisdom areas check --hub <id>` and interpret:
    uncovered files, dead patterns, stored-area mismatches; exit 0/3/1.
    Run it after writing or editing the file, and before claiming an
@@ -170,6 +238,12 @@ invocation name). The parity tests then extend by list membership only:
   gains `("areas", "curated-thoughts-areas")` [V:48-53].
 - `integrations/deepseek/tests/test_skills_content.ts` — same extension of
   its skills list (ported from the same contract [V]).
+- **All five copies, not two** (owner amendment 4, 2026-12-02): the
+  opencode and openclaw suites currently assert only that the fourth
+  SKILL.md EXISTS; they gain a byte-parity assertion reading the hermes
+  canonical copy (same empty normalization), so every one of the five
+  shipped bodies is verified identical to the hermes copy and none can
+  drift silently. Mechanics in the plan.
 
 ### D6. Version mechanics: five minor bumps, one PR
 
@@ -211,13 +285,20 @@ records the placement for when packs land.
 - NEW `integrations/claude-code/skills/areas/SKILL.md`
 - MOD `integrations/claude-code/tests/test_skills_content.py` (D5)
 - MOD `integrations/deepseek/tests/test_skills_content.ts` (D5)
+- MOD `integrations/deepseek/src/index.ts` — the `apply()` skill
+  registration array gains the fourth name (D1's "deepseek `apply()`
+  registration" is a src touch, not test-only [V])
 - MOD `integrations/deepseek/tests/test_index.ts` — the
   `registers three skills` pin becomes four [V:332-344]
 - MOD `integrations/openclaw/tests/test_manifest.ts` — its `SKILLS` list
-  gains the fourth name [V:17-27]
+  gains the fourth name [V:17-27], plus the D5 byte-parity assertion.
+  `openclaw.plugin.json` needs NO edit: its `manifest.skills` is the
+  single parent `skills` directory, which the fourth skill joins
+  automatically.
 - MOD `integrations/opencode/tests/install_sandbox.ts` (`SKILLS` [V:33])
   and `integrations/opencode/tests/test_archive.ts` (the shipped-tree
-  list [V:173-175])
+  list [V:173-175]); their suites gain the D5 byte-parity assertion vs
+  the hermes copy
 - MOD `integrations/hermes/tests/test_install.py` — one more shipped-skill
   assertion beside the usage-skill one [V:129-130]
 - MOD five integrations' manifests/changelogs + `README.md` (D6)
@@ -229,10 +310,11 @@ names each file).
 
 ## Test plan
 
-1. **Parity gate (D5).** Both skills-content parity suites pass with the
+1. **Parity gate (D5).** The skills-content parity suites pass with the
    fourth skill in the tuple/list — byte-identical bodies after the (now
    empty) normalization regions; frontmatter parses; each copy's `name`
-   equals its directory name.
+   equals its directory name; and the opencode/openclaw byte-parity
+   assertions (D5) verify all five copies against the hermes canonical.
 2. **Registration pins.** deepseek registers exactly the four names
    (`test_index.ts`), openclaw's declared skill directories contain all
    four SKILL.md files, opencode's install sandbox and archive lists
@@ -242,9 +324,14 @@ names each file).
    parity suites).
 4. **Full per-integration suites** (each `integration.yaml` `checks.test`
    command) pass on all three CI runners via the draft PR matrix.
-5. **No code deltas.** `git diff --stat` shows no changes outside
-   `skills/`, `tests/`, manifests, changelogs and `README.md` — the skill
-   is instructions only, so the PR carries no runtime code.
+5. **No runtime code.** `git diff --stat` shows no changes outside
+   `skills/`, `tests/`, manifests, changelogs and `README.md` EXCEPT the
+   one host registration touch point:
+   `integrations/deepseek/src/index.ts`, where the `apply()`
+   skill-registration array gains the fourth name — a list entry, no
+   logic. The PR still carries no runtime code. (Supersedes the earlier
+   "no code deltas" wording, which contradicted D1 — owner amendment 4,
+   2026-12-02.)
 
 ## Alignment with INTENT.md
 
@@ -267,9 +354,45 @@ names each file).
   areas *matching* in this repo; and per the scope note, #98's usage-skill
   changes are not touched here.
 
+## Addendum — owner amendments (2026-12-02, approve-with-amendments ruling)
+
+Four amendments folded; two of the owner's cited mechanisms were verified
+against CT `origin/main` @ `d0886cdc` (v3.26.1) and found to differ from
+the cited behavior. The spec follows the code; the corrections were
+reported to the owner with this revision and are called out inline.
+
+1. **Naming confirmed** (D1) — `curated-thoughts-areas` / claude-code
+   `areas` approved.
+2. **Walk rules** (Ground truth, D2 §1) — the cited "dot-directories like
+   `.github/` are invisible to `areas check`'s walk" is REVERSED on the
+   shipped code: CT's dot-invisibility ruling was reverted at the T5
+   delta review and `dot_dir_pattern_live_not_dead` pins dot-dir patterns
+   as LIVE (identical at v3.25.0 and main). The CI example stays in D2
+   §1; the warning now names what IS skipped (symlinks, hard-skip
+   subtrees, gitignored paths, past-cap files). The `areas set` empty-list
+   refusal and symlinked-target replacement fold exactly as cited.
+3. **Confirmation ordering + `--file`/maintenance workflow** (D2 §2–4) —
+   the confirm-before-`set --yes` ordering folds as directed. Two
+   mechanism corrections: (a) `set --yes` mutates the developer's file
+   and, on first registration, brain `config.json`, but writes NO brain
+   DB state and registers no area names — the spec's own earlier "stores
+   the area names in the brain" line was wrong and is corrected;
+   (b) adding a NEW area name does NOT require a `set` re-run — all
+   pattern edits on a registered file are direct edits + `areas check`;
+   `set --force --yes` is the whole-file replacement path. The
+   confirm-first ordering protects against the real mutation surface
+   (the developer's file + config.json registration).
+4. **Files changed / parity** (D1, D5, Files changed, Test plan 5) —
+   `integrations/deepseek/src/index.ts` joins Files changed; Test plan 5
+   is narrowed from "no code deltas" to "no runtime code" (the
+   registration-array entry is the one allowed exception); D5 parity now
+   verifies all five copies against the hermes canonical — opencode and
+   openclaw gain byte-parity assertions, not just existence checks.
+   OpenClaw's `openclaw.plugin.json` needs no edit (its `manifest.skills`
+   is the parent `skills` directory).
+
 ## Open questions for the owner
 
-None blocking. One default to flag for review: the skill name
-(`curated-thoughts-areas` / claude-code `areas`, D1) follows the existing
-family naming; renaming later is a five-directory move, so a different
-name is cheap to apply at review.
+None. The skill name (`curated-thoughts-areas` / claude-code `areas`, D1)
+was confirmed by the owner in the approve-with-amendments ruling
+(2026-12-02).
