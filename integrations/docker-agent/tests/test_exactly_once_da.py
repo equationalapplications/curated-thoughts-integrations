@@ -650,6 +650,38 @@ class SeededSchedulerTests(unittest.TestCase):
         finally:
             e.cleanup()
 
+    def test_never_entered_locked_leaves_depth(self):
+        """A `da.locked(...)` CM that is created but never entered must not
+        raise the scheduler depth: the increment lives inside the CM body,
+        paired with the finally decrement. Afterward a real enter/exit still
+        yields exactly one pair and depth returns to 0."""
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s0")
+            base = os.path.basename(path)
+            sched = self._sched(3, 0, stall=10)
+            sched.install()
+            try:
+                def body(i):
+                    orphan = da.locked(path)      # created, never entered
+                    self.assertEqual(getattr(sched.local, "depth", 0), 0,
+                                     "never-entered locked raised depth")
+                    with da.locked(path):
+                        pass
+                    self.assertEqual(getattr(sched.local, "depth", 0), 0)
+                    del orphan
+
+                sched.run_batch(body, 1)
+                evs = [ev for (t, ev, l) in sched.trace_tuples()
+                       if t == 0 and l == base and ev in ("enter", "exit")]
+                self.assertEqual(evs, ["enter", "exit"],
+                                 "exactly one enter/exit pair: %r"
+                                 % (sched.trace_tuples(),))
+            finally:
+                sched.uninstall()
+        finally:
+            e.cleanup()
+
     def test_holder_that_never_returns(self):
         """A holder blocked forever inside the real lock fails with the dump
         within a stubbed SCHED_STALL plus seconds — no hang."""
@@ -702,10 +734,17 @@ class SeededSchedulerTests(unittest.TestCase):
         fake = FakeCT(recall=[fact(x) for x in ("f00", "f01", "f02")], match=match)
         host = Host(self, e.env, random.Random(seed))
         sched = self._sched(seed, sched_seed, pre_start=pre_start)
-        # Determinism guard (scheduled lanes only): da._clock becomes a
-        # per-call counter, so a wall-time budget branch can never fire
-        # mid-replay (every budget compares a counter-valued deadline against
-        # later counter reads; the real clock stays in the free-running lane).
+        # Determinism guard (self-tests only): da._clock becomes a per-call
+        # counter here so a wall-time budget branch can never fire mid-replay
+        # in THESE tests (every budget compares a counter-valued deadline
+        # against later counter reads). The real scheduled lanes (CI + the
+        # D6.4 search) run the real wall clock BY DESIGN — a counter _clock
+        # makes every remaining-budget check trivially pass (tried in
+        # rung-1/rung-2 and reverted after 30 duplicate-fact violations) — so
+        # (seed, sched_seed) replay-exactness there is CONDITIONAL on no
+        # wall-clock budget branch firing (worst observed trace gap 0.172 s
+        # vs SCHED_STALL 120 s; carrier: PR body residual + target-contract
+        # follow-up).
         clock_reads = []
         real_clock = da._clock
 

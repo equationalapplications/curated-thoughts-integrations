@@ -360,22 +360,30 @@ class SeededScheduler:
             # lock, no token, no yield, no trace event, no stamp.
             return self._real_locked(path, *a, **kw)
         base = os.path.basename(path) if path else None
-        depth = getattr(self.local, "depth", 0)
-        self.local.depth = depth + 1
         real = self._real_locked(path, *a, **kw)
         sched = self
 
         @contextlib.contextmanager
         def wrap():
+            # The depth increment lives INSIDE the CM: a `locked(p)` call
+            # whose context manager is never entered must leave depth
+            # unchanged (increment and finally-decrement are paired within
+            # the CM lifecycle, not at call time).
+            entered = False
+            depth = 0
             try:
+                depth = getattr(sched.local, "depth", 0)
+                sched.local.depth = depth + 1
+                entered = True
                 if depth == 0:
                     sched._yield_token(idx, "enter", base)  # before outermost entry
                 with real:
                     yield
             finally:
-                sched.local.depth -= 1
-                if depth == 0:
-                    sched._yield_token(idx, "exit", base)   # after outermost exit
+                if entered:
+                    sched.local.depth -= 1
+                    if depth == 0:
+                        sched._yield_token(idx, "exit", base)   # after outermost exit
         return wrap()
 
     # -- batch driving ---------------------------------------------------
