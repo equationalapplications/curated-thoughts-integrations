@@ -5,7 +5,7 @@
 ## 0.8.2 — 2026-12-02
 
 - Security: `vite` bumped 6.4.4 → 6.4.5 (exact pin), clearing Dependabot alerts #36 (manifest) and #37 (lockfile) (medium; vite 6.4.5 published 2026-10-21, 42 days — past the 14-day gate).
-- Security: transitive `tar` pinned via `pnpm.overrides` to 8.0.0, clearing Dependabot alert #44 (high). `tar@7.5.22` (in range) is dev/tooling reach only — a transitive of `node-gyp` used for native `better-sqlite3` builds; no runtime exposure in shipped integrations. 14-DAY GATE: `tar@8.0.0` published 2026-11-28T03:49:45Z — SUB-GATE; do not merge this release before 2026-12-12T03:49:45Z (not CRITICAL-severity, so the critical-security exemption does not apply). Lockfile regenerated; manifest+lockfile-only change.
+- Note: Dependabot alert #44 (`tar` high, vulnerable ≥ 7.5.22 < 8.0.0) stays OPEN by necessity: `tar@8.0.0` — the only fixed version — breaks `node-gyp@12` native builds ("TypeError: extract needs input or file" while extracting node headers), CI-proven on this lane; `better-sqlite3` cannot compile with it. Revisit when node-gyp ships tar@8 compatibility. Lockfile regenerated; manifest+lockfile-only change.
 
 ## 0.8.1 — 2026-12-01
 
