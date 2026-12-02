@@ -2607,6 +2607,12 @@ class TestFlagFailureLoop(Harness):
         super().setUp()
         ct_wisdom_live.reset_capability_cache()
         self.addCleanup(ct_wisdom_live.reset_capability_cache)
+        # Isolate the brain-path env (see the flag-failure-loop fake's
+        # `root_cwd_ok` gate): pop every inherited entry, restore in cleanup.
+        saved_brain_env = {v: os.environ.pop(v)
+                           for v in ct_wisdom.BRAIN_PATH_VARS if v in os.environ}
+        self.addCleanup(lambda: [os.environ.setdefault(v, saved_brain_env[v])
+                                 for v in saved_brain_env])
         ct_ledger.LEDGER_CACHE.put("s1", set())
         self.breaker = CountingBreaker()
         ct_wisdom_live._BREAKER = self.breaker
@@ -2668,9 +2674,10 @@ class TestFlagFailureLoop(Harness):
         self.assertEqual(len(self.pos_calls), 9)
         self.assertEqual(len(self.probes), 2, "cold probe and check probe only")
         self.answers += [(True, True)]               # the TTL re-probe
+        self.answers += [(True, True)]               # the check probe after that flag call
         _age_mark(FAKE_CT)
         self.hook()
-        self.assertEqual(len(self.probes), 3, "exactly one re-probe after the TTL")
+        self.assertEqual(len(self.probes), 4, "the re-probe and its own check probe")
         self.assertEqual(len(self.flag_calls), 2, "and one flag call")
 
     def test_case2_positional_calls_fail_too(self):
@@ -2786,15 +2793,20 @@ class TestFlagFailureLoop(Harness):
         ct_wisdom_live.probe_match_help = blocking_probe
         self.addCleanup(_restore_or_delete, ct_wisdom_live, "probe_match_help", orig_probe)
         self.assertIsNone(self.hook())
-        self.assertEqual(self.skips[-1:], ["exit"], "the class is exit, not budget")
-        self.assertTrue(started.wait(5), "the check probe never started")
-        self.assertFalse(self.release.is_set())
-        self.assertIs(ct_wisdom_live.has_target_flags(FAKE_CT), False,
-                      "the provisional mark holds while the probe runs")
-        self.release.set()
-        for t in threads:
-            t.join(5)
-            self.assertFalse(t.is_alive())
+        try:
+            self.assertEqual(self.skips[-1:], ["exit"], "the class is exit, not budget")
+            self.assertTrue(started.wait(5), "the check probe never started")
+            self.assertFalse(self.release.is_set())
+            self.assertIs(ct_wisdom_live.has_target_flags(FAKE_CT), False,
+                          "the provisional mark holds while the probe runs")
+        finally:
+            # Even on a mid-test failure, release the probe and join the
+            # worker before the patch restores (cleanups run LIFO, so the
+            # patch restores would otherwise run while the thread is live).
+            self.release.set()
+            for t in threads:
+                t.join(5)
+                self.assertFalse(t.is_alive())
         self.assertIs(ct_wisdom_live._capability[FAKE_CT], False)
         self.assertNotIn(FAKE_CT, ct_wisdom_live._targets_failed)
 

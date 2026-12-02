@@ -371,7 +371,8 @@ class TestFlagFailureMark(unittest.TestCase, RunPatch):
 
         def blocked(cmd, *a, **k):
             started.set()
-            release.wait(10)
+            if not release.wait(10):
+                raise AssertionError("the release wait timed out")
             return subprocess.CompletedProcess(cmd, 0, CLAP_FLAGS.encode(), b"")
 
         self._patch_run(blocked)
@@ -379,6 +380,9 @@ class TestFlagFailureMark(unittest.TestCase, RunPatch):
         out = []
         b = threading.Thread(target=lambda: out.append(ct_wisdom_live.has_match_capability(CT)))
         b.start()
+        # Join the worker before the subprocess patch restores (cleanups run
+        # LIFO: `release.set` first, then this join, then the patch stop).
+        self.addCleanup(b.join, 5)
         self.assertTrue(started.wait(5), "thread B never reached the spawn")
         ct_wisdom_live.mark_targets_failed(CT)
         release.set()

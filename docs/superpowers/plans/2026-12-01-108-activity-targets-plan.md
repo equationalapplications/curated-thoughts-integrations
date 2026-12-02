@@ -211,7 +211,7 @@ git push origin impl/108-activity-targets-hardening
 **Depends on:** Tasks 1-4 committed. **No production file changed yet** (`git diff --stat main -- integrations/*/hooks integrations/*/scripts` is empty).
 
 - [ ] **Step 1:** G-TMP; G-HERMES; G-CC; G-DA. Save each output to `/tmp/cti108-red-<host>.txt`.
-- [ ] **Step 2: Adjudicate.** Expected red = (a) every new item 1/2/3 test, (b) every item-4 rewrite listed in Tasks 2-4 (each failing **on an assertion**, not on `AttributeError` at patch entry). Any other red test = **missed reference**: add it to the relevant Task 2-4 list with its new expected value (never loosen), commit on top, re-run this task.
+- [ ] **Step 2: Adjudicate.** Expected red = (a) every new item 1/2/3 test, (b) every item-4 rewrite listed in Tasks 2-4 (each failing **on an assertion**, not on `AttributeError` at patch entry) **except** `test_reaction_consumes_a_reported_false_form`, which Task 4 Step 2 expected to stay green (only two of the item-4 rewrites were expected to fail). Any other red test = **missed reference**: add it to the relevant Task 2-4 list with its new expected value (never loosen), commit on top, re-run this task.
 - [ ] **Step 3:** paste the per-host red list into the PR A body draft ("fails before" record). No commit.
 
 **Gate:** the red list equals the expected list exactly.
@@ -512,11 +512,11 @@ Branch: `git fetch origin main` then `git switch -c impl/106-exactly-once-replay
 **Files:** `integrations/docker-agent/tests/test_exactly_once_da.py`, `integrations/docker-agent/tests/_support.py`
 
 - [x] **Step 1: Coverage instrumentation (first commit, before D6.1).** Each randomized test (`test_randomized_sessions`, `test_no_fact_twice_with_a_target_capable_share`; at base `:128`, `:142`) prints one log line at its end with, per vacuity guard (flag share, `from_recall`, `from_brief`, `flag_facts & delivered`), how many sessions satisfied it, plus the test's wall time. Mechanism is a plan choice (CONTROLLER CHECK #10).
-- [x] **Step 2: "Before" run on today's tree** (no D6.1): cwd `integrations/docker-agent`: `TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → record the counts and wall time (developer machine); push and open the draft PR B (`gh pr create --draft --base main --head impl/106-exactly-once-replay --title "Exactly-once: reproducible seeded sessions and a lock-boundary search (#106)"`), so CI records the per-runner "before" wall time (D6.3 budget baseline).
+- [x] **Step 2: "Before" run on today's tree** (no D6.1): Step 1's instrumentation commit is committed and pushed **before** this step (it precedes the "before" run and the PR B open, so CI runs on the instrumented baseline). cwd `integrations/docker-agent`: `TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → record the counts and wall time (developer machine); push and open the draft PR B (`gh pr create --draft --base main --head impl/106-exactly-once-replay --title "Exactly-once: reproducible seeded sessions and a lock-boundary search (#106)"`), so CI records the per-runner "before" wall time (D6.3 budget baseline).
 - [x] **Step 3: D6.1.** In `run_session` (`:164`): `epoch = [0]`, bumped on the main thread before each user turn and each batch; `match(query, kind=None)` uses `r = random.Random("%d:%d:%s" % (seed, epoch[0], query))` and never touches `rng` (today `:175`); the F4 guard uses the `kind` argument, not `fake.kinds[-1]` (`:176`). `FakeCT.match_wisdom` (`_support.py`) passes `kind=` to the callable only when it accepts a `kind` keyword (`inspect.signature`); one-argument callables keep working. Rewrite the comment at `:168-170` (D6.1 changed the `rng` sequence; pre-D6.1 seeds, #106's seed 3 among them, name different sessions now; with D6.2 a `(seed, sched_seed)` pair replays one run exactly). `share_rng` (`:171`) stays.
 - [x] **Step 4: "After" counts** — same command as Step 2; each guard must still fire on the CI seed set. If one does not: add the main-thread-assigned batch position to the key (D6.1), re-run. Record both count sets.
 - [x] **Step 5: Gate** — G-TMP; G-DA green.
-- [x] **Step 6: Commit + push** (two commits: instrumentation, then D6.1)
+- [x] **Step 6: Commit + push** (only the D6.1 changes — `test_exactly_once_da.py` + `_support.py`; the instrumentation commit was already committed and pushed in Steps 1-2, before the "before" run)
 
 > **DONE 2026-12-01 (controller-verified):** instrumentation `65a3c71`, D6.1
 > `37cf805` (2 files +20/-6), messages byte-exact, tree clean, ls-remote ==
@@ -533,8 +533,6 @@ Branch: `git fetch origin main` then `git switch -c impl/106-exactly-once-replay
 > scheduled replay must be count-stable; this wobble is the contrast baseline.
 
 ```bash
-git add integrations/docker-agent/tests/test_exactly_once_da.py
-git commit -m "test(exactly-once): print per-guard coverage counts and wall time (#106, spec 2026-12-01 D6.1 Step M)"
 git add integrations/docker-agent/tests/test_exactly_once_da.py integrations/docker-agent/tests/_support.py
 git commit -m "test(exactly-once): fact answers keyed by (seed, epoch, query), never the shared rng (#106, spec 2026-12-01 D6.1)"
 git push origin impl/106-exactly-once-replay
