@@ -511,12 +511,26 @@ Branch: `git fetch origin main` then `git switch -c impl/106-exactly-once-replay
 
 **Files:** `integrations/docker-agent/tests/test_exactly_once_da.py`, `integrations/docker-agent/tests/_support.py`
 
-- [ ] **Step 1: Coverage instrumentation (first commit, before D6.1).** Each randomized test (`test_randomized_sessions`, `test_no_fact_twice_with_a_target_capable_share`; at base `:128`, `:142`) prints one log line at its end with, per vacuity guard (flag share, `from_recall`, `from_brief`, `flag_facts & delivered`), how many sessions satisfied it, plus the test's wall time. Mechanism is a plan choice (CONTROLLER CHECK #10).
-- [ ] **Step 2: "Before" run on today's tree** (no D6.1): Step 1's instrumentation commit is committed and pushed **before** this step (it precedes the "before" run and the PR B open, so CI runs on the instrumented baseline). cwd `integrations/docker-agent`: `TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → record the counts and wall time (developer machine); push and open the draft PR B (`gh pr create --draft --base main --head impl/106-exactly-once-replay --title "Exactly-once: reproducible seeded sessions and a lock-boundary search (#106)"`), so CI records the per-runner "before" wall time (D6.3 budget baseline).
-- [ ] **Step 3: D6.1.** In `run_session` (`:164`): `epoch = [0]`, bumped on the main thread before each user turn and each batch; `match(query, kind=None)` uses `r = random.Random("%d:%d:%s" % (seed, epoch[0], query))` and never touches `rng` (today `:175`); the F4 guard uses the `kind` argument, not `fake.kinds[-1]` (`:176`). `FakeCT.match_wisdom` (`_support.py`) passes `kind=` to the callable only when it accepts a `kind` keyword (`inspect.signature`); one-argument callables keep working. Rewrite the comment at `:168-170` (D6.1 changed the `rng` sequence; pre-D6.1 seeds, #106's seed 3 among them, name different sessions now; with D6.2 a `(seed, sched_seed)` pair replays one run exactly). `share_rng` (`:171`) stays.
-- [ ] **Step 4: "After" counts** — same command as Step 2; each guard must still fire on the CI seed set. If one does not: add the main-thread-assigned batch position to the key (D6.1), re-run. Record both count sets.
-- [ ] **Step 5: Gate** — G-TMP; G-DA green.
-- [ ] **Step 6: Commit + push** (only the D6.1 changes — `test_exactly_once_da.py` + `_support.py`; the instrumentation commit was already committed and pushed in Steps 1-2, before the "before" run)
+- [x] **Step 1: Coverage instrumentation (first commit, before D6.1).** Each randomized test (`test_randomized_sessions`, `test_no_fact_twice_with_a_target_capable_share`; at base `:128`, `:142`) prints one log line at its end with, per vacuity guard (flag share, `from_recall`, `from_brief`, `flag_facts & delivered`), how many sessions satisfied it, plus the test's wall time. Mechanism is a plan choice (CONTROLLER CHECK #10).
+- [x] **Step 2: "Before" run on today's tree** (no D6.1): Step 1's instrumentation commit is committed and pushed **before** this step (it precedes the "before" run and the PR B open, so CI runs on the instrumented baseline). cwd `integrations/docker-agent`: `TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → record the counts and wall time (developer machine); push and open the draft PR B (`gh pr create --draft --base main --head impl/106-exactly-once-replay --title "Exactly-once: reproducible seeded sessions and a lock-boundary search (#106)"`), so CI records the per-runner "before" wall time (D6.3 budget baseline).
+- [x] **Step 3: D6.1.** In `run_session` (`:164`): `epoch = [0]`, bumped on the main thread before each user turn and each batch; `match(query, kind=None)` uses `r = random.Random("%d:%d:%s" % (seed, epoch[0], query))` and never touches `rng` (today `:175`); the F4 guard uses the `kind` argument, not `fake.kinds[-1]` (`:176`). `FakeCT.match_wisdom` (`_support.py`) passes `kind=` to the callable only when it accepts a `kind` keyword (`inspect.signature`); one-argument callables keep working. Rewrite the comment at `:168-170` (D6.1 changed the `rng` sequence; pre-D6.1 seeds, #106's seed 3 among them, name different sessions now; with D6.2 a `(seed, sched_seed)` pair replays one run exactly *while neither the wall-clock budget branch nor the stall watchdog (`SCHED_STALL`) fires* — the conditional-exactness bound, documented in the PR body's D6.2 section). `share_rng` (`:171`) stays.
+- [x] **Step 4: "After" counts** — same command as Step 2; each guard must still fire on the CI seed set. If one does not: add the main-thread-assigned batch position to the key (D6.1), re-run. Record both count sets.
+- [x] **Step 5: Gate** — G-TMP; G-DA green.
+- [x] **Step 6: Commit + push** (only the D6.1 changes — `test_exactly_once_da.py` + `_support.py`; the instrumentation commit was already committed and pushed in Steps 1-2, before the "before" run)
+
+> **DONE 2026-12-01 (controller-verified):** instrumentation `65a3c71`, D6.1
+> `37cf805` (2 files +20/-6), messages byte-exact, tree clean, ls-remote ==
+> HEAD. Before counts: randomized_sessions sessions=40 from_brief=80
+> from_recall=75 flag_share=0 positional=435 wall=5.57s; capable_share
+> sessions=40 flag_share=22 positional=278 from_brief=80 from_recall=75
+> flag_facts&delivered=14 wall=5.32s. After (controller re-run): 82 / 75 /
+> flag_share=22 / flag_facts&delivered=14 — every fired guard still fires; no
+> fallback (batch position in key) needed. G-DA 230 tests OK exit 0 at
+> `37cf805`. NOTE: the informational `positional` count (a `fake.kinds`
+> call-tally, not a guard) wobbles run-to-run in the free-running harness
+> (448–452 / 283–286 observed across 5 controller runs) — async-delivery call
+> timing, expected pre-D6.2; guards and decisions are run-stable. D6.2's
+> scheduled replay must be count-stable; this wobble is the contrast baseline.
 
 ```bash
 git add integrations/docker-agent/tests/test_exactly_once_da.py integrations/docker-agent/tests/_support.py
@@ -532,16 +546,50 @@ git push origin impl/106-exactly-once-replay
 
 **Files:** `integrations/docker-agent/tests/_support.py` (new `SeededScheduler`, `SCHED_STALL = 120`), `integrations/docker-agent/tests/test_exactly_once_da.py` (`Host.batch`, `:89-100`; new self-tests)
 
-- [ ] **Step 1: Self-tests first (red).** Main-thread pass-through (no `batch_index` → real lock, no token, no trace event; a full session's user-turn requests run with no stall); determinism (same `(seed, sched_seed)` twice → equal `(thread, event, lock)` traces and `kinds`); determinism under injected 0-50 ms unseeded sleeps before the start yield (3 runs equal); watchdog (holder sleeping past a stubbed `SCHED_STALL` between yields fails with the trace; slow-but-yielding holder over `SCHED_STALL` in total does not; a raising thread passes the token on); holder that never returns (blocks on an unset `Event` while holding the real lock; stubbed `SCHED_STALL = 2` s; fails with the dump in < 10 s, no hang). Run → red (no scheduler yet).
-- [ ] **Step 2: Implement** per D6.2: patch `da.locked` (`ct_wisdom_da.py:298`) with the wrapper; yields at start / outermost enter / outermost exit / end (nested `locked` does not yield); batch index assigned on the main thread before any start; `threading.local()` `batch_index` set as `run(i)`'s first statement (`:93-96`) and cleared in the `finally` that yields at end; pass-through for non-batch callers; pick only when `parked + ended == n`, candidates sorted by index, `rng = random.Random("%d:%d:sched:%d" % (seed, sched_seed, batch_no))`, one draw per pick; trace tuples + separate `time.monotonic()` stamps; lock = base name of the locked path; daemon watchdog per batch checking every 1 s for progress (time since last event) ≥ `SCHED_STALL` → `stalled` + abort mode; batch threads `daemon=True`; main thread loops `join(timeout=1.0)` checking `stalled` and watchdog liveness; failure message prints `seed`, `sched_seed`, `batch_no`, trace tuples; stall dump adds stamps, store state, token holder, parked/ended/neither.
-- [ ] **Step 3: Gate** — G-TMP; G-DA green.
-- [ ] **Step 4: Commit + push**
+- [x] **Step 1: Self-tests first (red).** Main-thread pass-through (no `batch_index` → real lock, no token, no trace event; a full session's user-turn requests run with no stall); determinism (same `(seed, sched_seed)` twice → equal `(thread, event, lock)` traces and `kinds`); determinism under injected 0-50 ms unseeded sleeps before the start yield (3 runs equal); watchdog (holder sleeping past a stubbed `SCHED_STALL` between yields fails with the trace; slow-but-yielding holder over `SCHED_STALL` in total does not; a raising thread passes the token on); holder that never returns (blocks on an unset `Event` while holding the real lock; stubbed `SCHED_STALL = 2` s; fails with the dump in < 10 s, no hang). Run → red (no scheduler yet).
+- [x] **Step 2: Implement** per D6.2: patch `da.locked` (`ct_wisdom_da.py:298`) with the wrapper; yields at start / outermost enter / outermost exit / end (nested `locked` does not yield); batch index assigned on the main thread before any start; `threading.local()` `batch_index` set as `run(i)`'s first statement (`:93-96`) and cleared in the `finally` that yields at end; pass-through for non-batch callers; pick only when `parked + ended == n`, candidates sorted by index, `rng = random.Random("%d:%d:sched:%d" % (seed, sched_seed, batch_no))`, one draw per pick; trace tuples + separate `time.monotonic()` stamps; lock = base name of the locked path; daemon watchdog per batch checking every 1 s for progress (time since last event) ≥ `SCHED_STALL` → `stalled` + abort mode; batch threads `daemon=True`; main thread loops `join(timeout=1.0)` checking `stalled` and watchdog liveness; failure message prints `seed`, `sched_seed`, `batch_no`, trace tuples; stall dump adds stamps, store state, token holder, parked/ended/neither.
+- [x] **Step 3: Gate** — G-TMP; G-DA green.
+- [x] **Step 4: Commit + push**
 
 ```bash
 git add integrations/docker-agent/tests/_support.py integrations/docker-agent/tests/test_exactly_once_da.py
 git commit -m "test(exactly-once): seeded cooperative scheduler at lock boundaries, progress watchdog, bounded joins (#106, spec 2026-12-01 D6.2)"
 git push origin impl/106-exactly-once-replay
 ```
+
+> **DONE 2026-12-01 (controller-verified):** commit `c0edae7` (2 files
+> +479/-5, message byte-exact, tree clean, ls-remote == HEAD). RED first:
+> 5 SeededSchedulerTests failed with ImportError (no `SeededScheduler` in
+> `_support`), pre-existing randomized tests stayed green (7 tests, 5
+> errors, exit 1). Green: G-DA **235 OK** exit 0 (230 baseline + 5 new;
+> controller re-run 30.7s). Controller conformance sweep: scheduler `run(i)`
+> sets `threading.local().batch_index` as first statement; rng key
+> `%d:%d:sched:%d` per batch_no; picks gated on parked+ended==n, candidates
+> index-sorted, one draw per pick; trace tuples + monotonic stamps; watchdog
+> 1 s tick on stamp staleness vs SCHED_STALL; daemon threads; bounded
+> `join(timeout=1.0)` loop checking `stalled` + watchdog liveness; dump
+> carries seed/sched_seed/batch_no/stalled; free-running pass-through lane
+> unchanged (`_SCHEDULER = None` default). Scheduler self-tests green twice
+> consecutively (5 tests × 2 runs, 7.5s each).
+>
+> **Fold notes (rungs 1-3):** rung 1 added the raising-thread self-test
+> (`test_lock_body_exception_keeps_yields` → 6 SeededSchedulerTests) and
+> de-flaked the watchdog stall assertion; rung 2 folded 5-of-6 review
+> fixes (per-shape vacuity guards, `locked` pass-through signature,
+> `_uninstall` restore, `FakeCT._call_match` signature inspection; the
+> deterministic-clock-in-real-lanes minor was adjudicated dropped —
+> behavior-breaking). Rung 3 fold: free-running `Host.batch` error
+> propagation (per-thread exceptions re-raised with index + completion
+> order; new focused test in `ExactlyOnceTests`), `gate.set()` in the
+> holder test's `finally`, `store_state` at the real-lane
+> `sched.run_batch` call site, non-vacuous `clock_reads` assertion,
+> thread-1 end assertion relaxed to ran-and-ended, watchdog + thread
+> starts moved inside `run_batch`'s `try`. G-DA now **238 tests OK**
+> (237 + the rung-3 red-first test); SeededSchedulerTests = 6.
+> **Fold note (T3c 2026-12-01, counts current):** SeededSchedulerTests is
+> now **7** (rung 1 added the lock-body-exception test; T3b added the
+> never-entered test) and G-DA is **239 OK** (235 at Task 19, 236 at
+> Task 20, 237 at rung-1, 238 at rung-3, 239 at T3b).
 
 ---
 
@@ -551,11 +599,11 @@ git push origin impl/106-exactly-once-replay
 
 **Files:** `integrations/docker-agent/tests/test_exactly_once_da.py`
 
-- [ ] **Step 1:** `CI_SCHED_SEEDS = (0, 1)` class attribute; both randomized tests run session seeds `range(SESSIONS)` (`SESSIONS = 40`, `:117`, unchanged) × schedule seeds under the scheduler. `CT_EO_SCHED_SEEDS` / `CT_EO_SESSION_SEEDS` (inclusive `a-b`) read once at class setup; unset → `CI_SCHED_SEEDS` / `range(SESSIONS)`; an unparsable value fails at once.
-- [ ] **Step 2:** new `test_free_running_batches_exactly_once`: today's free threads (D6.1 answers), session seeds `0-39` in each of the two session shapes = 80 sessions, every runner; failure prints the seed and each batch's completion order. Its count is never cut.
-- [ ] **Step 3:** each measured test prints its wall time as one log line (`print`).
-- [ ] **Step 4: Gate** — G-TMP; G-DA green; one env-var parse check: cwd `integrations/docker-agent`: `CT_EO_SCHED_SEEDS=x TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → fails at class setup with a parse error.
-- [ ] **Step 5: Commit + push**
+- [x] **Step 1:** `CI_SCHED_SEEDS = (0, 1)` class attribute; both randomized tests run session seeds `range(SESSIONS)` (`SESSIONS = 40`, `:117`, unchanged) × schedule seeds under the scheduler. `CT_EO_SCHED_SEEDS` / `CT_EO_SESSION_SEEDS` (inclusive `a-b`) read once at class setup; unset → `CI_SCHED_SEEDS` / `range(SESSIONS)`; an unparsable value fails at once.
+- [x] **Step 2:** new `test_free_running_batches_exactly_once`: today's free threads (D6.1 answers), session seeds `0-39` in each of the two session shapes = 80 sessions, every runner; failure prints the seed and each batch's completion order. Its count is never cut.
+- [x] **Step 3:** each measured test prints its wall time as one log line (`print`).
+- [x] **Step 4: Gate** — G-TMP; G-DA green; one env-var parse check: cwd `integrations/docker-agent`: `CT_EO_SCHED_SEEDS=x TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py` → fails at class setup with a parse error.
+- [x] **Step 5: Commit + push**
 
 ```bash
 git add integrations/docker-agent/tests/test_exactly_once_da.py
@@ -563,20 +611,46 @@ git commit -m "test(exactly-once): CI schedule seeds, free-running stress test, 
 git push origin impl/106-exactly-once-replay
 ```
 
+> **DONE 2026-12-01 (controller-verified):** commit `e691809` (1 file
+> +143/-33, byte-exact msg, ls-remote == HEAD). Controller re-runs: G-DA
+> **236 OK** exit 0 (239 as of the T3c fold 2026-12-01); scheduled-lane
+> determinism BYTE-EQUAL across two
+> controller runs (sched_seed 0/1 → 77/75·14·23 and 114/112; aggregates
+> 152/226 identical); free-running lane wobbles as designed (285/282).
+> Env-parse gate: `CT_EO_SCHED_SEEDS=x` → ValueError at setUpClass.
+> **Fold (Task 19 de-flake) `40f2ac5`:** watchdog stall assertion read
+> `stamps` raw while a still-recording holder raced it — root-caused
+> controller-side (NOT a scheduler defect; `_record` appends paired under
+> `_cond`); fix = cond-guarded `stamps_snapshot()`. G-DA 236 OK + 15/15 and
+> 10/10 watchdog bursts clean (child + controller). Acceptance granted after
+> the fold: new-flake bar held acceptance until it landed.
+
 ---
 
 ### Task 21: PR B — Step M (coverage, `SCHED_STALL` gap, CI budget, search), body
 
 **Spec:** Step M; D6.1 coverage; D6.2 `SCHED_STALL` rule; D6.3 CI budget; D6.4 search, budget, outcomes; D8 PR B.
 
-- [ ] **Step 1: Coverage counts** from the draft PR's CI run (and locally): each guard fires on the CI seed set (Task 18 Step 4 rule if not).
-- [ ] **Step 2: `SCHED_STALL`** — longest gap between two trace events on all three runners; `SCHED_STALL` ≥ 10 × that gap, else raise it; never below 60 s. Change → follow-up commit, push.
-- [ ] **Step 3: CI budget** — new `test_exactly_once_da.py` wall time ≤ 4 × the Task 18 "before" time on the slowest runner; else `CI_SCHED_SEEDS = (0,)` and re-run the coverage check; still over → **stop, report times to the owner**. The free-running count is never cut.
-- [ ] **Step 4: D6.4 search** (developer machine, POSIX): time 40 sessions under one schedule seed → mean `t`; full search `test_no_fact_twice_with_a_target_capable_share` seeds `0-39` × schedule seeds `0-199` (8,000 sessions), sharded by session seed if needed, cap **2 h** wall (cut the schedule range to fit, never below `0-49`); `test_randomized_sessions` schedule seeds `0-19` inside the same cap. Example shard (cwd `integrations/docker-agent`): `CT_EO_SESSION_SEEDS=0-9 CT_EO_SCHED_SEEDS=0-199 TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest test_exactly_once_da.<Class>.test_no_fact_twice_with_a_target_capable_share` (class name per the file; run from `tests/` or with the right `-s`/path — CONTROLLER CHECK #11).
+- [x] **Step 1: Coverage counts** from the draft PR's CI run (and locally): each guard fires on the CI seed set (Task 18 Step 4 rule if not).
+- [x] **Step 2: `SCHED_STALL`** — longest gap between two trace events on all three runners; `SCHED_STALL` ≥ 10 × that gap, else raise it; never below 60 s. Change → follow-up commit, push.
+- [x] **Step 3: CI budget** — new `test_exactly_once_da.py` wall time ≤ 4 × the Task 18 "before" time on the slowest runner; else `CI_SCHED_SEEDS = (0,)` and re-run the coverage check; still over → **stop, report times to the owner**. The free-running count is never cut.
+- [x] **Step 4: D6.4 search** (developer machine, POSIX): time 40 sessions under one schedule seed → mean `t`; full search `test_no_fact_twice_with_a_target_capable_share` seeds `0-39` × schedule seeds `0-199` (8,000 sessions), sharded by session seed if needed, cap **2 h** wall (cut the schedule range to fit, never below `0-49`); `test_randomized_sessions` schedule seeds `0-19` inside the same cap. Example shard (cwd `integrations/docker-agent`): `CT_EO_SESSION_SEEDS=0-9 CT_EO_SCHED_SEEDS=0-199 TMPDIR=/tmp/t9tmp env -u CT_WISDOM_VERBOSE -u CT_WISDOM_VERBOSE_LOG python3 -m unittest discover -s tests -p test_exactly_once_da.py -k test_no_fact_twice_with_a_target_capable_share` (bare `python3 -m unittest test_exactly_once_da...` fails from the docker-agent cwd — CHECK #11 resolution, verified empirically).
   - **Violation found** → it replays exactly; **stop D6.1-D6.4 work**, report to the owner (product fix lane is the owner's call). PR A is unaffected.
   - **None found** → PR body records "**no lock-boundary window found (POSIX)**", search size actually run, `t`, and the two classes it cannot cover (Windows lock path; true simultaneity — covered only by the free-running test).
-- [ ] **Step 5: Gate** — G-TMP; G-DA; G-POLICY (no bump expected); CI green on all three runners incl. `windows-latest`.
-- [ ] **Step 6: PR B body:** `Refs #106` (**not** `Closes`); D6.1 seed-shift statement (#106's seed 3 no longer names its family; the search replaces it); coverage before/after counts; `SCHED_STALL` gap; CI before/after wall times per runner; every search shard's full command line incl. env vars; outcome wording per D6.4; does not call #106 a test-determinism flake. Reviews per CONTRIBUTING step 6; ready only on owner ask.
+- [x] **Step 5: Gate** — G-TMP; G-DA; G-POLICY (no bump expected); CI green on all three runners incl. `windows-latest`.
+- [x] **Step 6: PR B body:** `Refs #106` (**not** `Closes`); D6.1 seed-shift statement (#106's seed 3 no longer names its family; the search replaces it); coverage before/after counts; `SCHED_STALL` gap; CI before/after wall times per runner; every search shard's full command line incl. env vars; outcome wording per D6.4; does not call #106 a test-determinism flake. Reviews per CONTRIBUTING step 6; ready only on owner ask.
+
+> **DONE 2026-12-01 (controller-verified):** Step 4 search NO_VIOLATION (6/6
+> shards rc=0, 324 s, full 0-199 + 0-19, log `d64-search.log`). Step 5:
+> G-TMP/G-DA green; G-POLICY ok (no bump); **CI green on 5e46820 — 15/15
+> checks completed, 0 failures, all three runners incl. windows-latest**
+> (watcher-script crash in the background shell was a broken snap PATH, not
+> CI). Step 6: PR body applied via REST (5,173 chars) and read back — carries
+> Refs-not-Closes, seed-shift statement, before/after coverage, SCHED_STALL
+> gap + 10× rule result, per-runner budget table, verbatim shard commands,
+> "no lock-boundary window found (POSIX)" + the two uncovered classes,
+> honesty ledger (both CI flakes + fixes). TASK 21 COMPLETE → PR B ready for
+> its review ladder (ready-flip stays with the owner).
 
 ---
 
@@ -610,3 +684,40 @@ git push origin impl/106-exactly-once-replay
 10. **D6.1 coverage-count instrumentation** — the spec requires per-guard session counts "before and after D6.1" on the CI seed set but does not say how they are produced. Plan: a committed one-line `print` per randomized test (Task 18 Step 1). Also: the "before" run happens on PR B's base (post-PR-A `main`), which the spec calls "today's tree" — confirm that is the intended baseline.
 11. **Search shard command form** — exact `unittest` target (class name, discovery root) for single-test env-var runs in `integrations/docker-agent/tests` is not given by the spec; implementer resolves it and the PR body quotes the real lines.
 12. **Plan-time cite verification** — every file:line carried into Tasks 1-21 was read at `65f4065` and matched the spec, except the items listed as "not pre-verified" in Task 0 Step 1 (those are carried only into Task 0, plus `ct_wisdom_da.py:405-409` in Task 9, flagged there). No spec cite was found to disagree with the tree; the only wording gap is item 3 above.
+
+> **Task 21 progress note 2026-12-01 (controller-verified):** Steps 1-4 done.
+> **T3c fold:** the final D6.4 search was re-run at `9390700` — 6/6 shards
+> rc=0, 370 s, NO_VIOLATION, counts byte-identical to the `606b258`
+> pre-hardening run (the scheduler fixes are non-path-changing at search
+> scale); log `.superpowers/sdd/106-exactly-once/d64-search.log`.
+> Step 2: longest trace gap 0.172s (windows-3.13) -> 10x = 1.72s; SCHED_STALL=120
+> passes (no raise, no follow-up commit). Step 3: slowest before macos-3.9
+> 32.51s -> budget 130.04s; after 36.36s — every runner under 4x, no seed cut.
+> Step 4: D6.4 search NO_VIOLATION — 6/6 shards rc=0, 324s of the 2h cap, full
+> range 0-199 + 0-19 (no cut), capable-share 8000 sessions + randomized 800,
+> POSIX dev machine, head 606b258, log `.superpowers/sdd/106-exactly-once/
+> d64-search.log`. Shard form (CHECK #11 resolved empirically): bare
+> `python3 -m unittest test_exactly_once_da...` fails from the docker-agent
+> cwd — use `discover -s tests -p test_exactly_once_da.py -k <test>`.
+> CI-flake ledger: run 46757584377 (9bcd7fb) failed once, windows-3.9 only,
+> strict >3.0 elapsed on coarse timers -> fold `53c1f88` (>2.9 + comment);
+> the earlier stamps-read race was de-flaked in `40f2ac5`. Fold 1 maxgap
+> instrumentation `ad3ca04` (Step 2's CI input).
+
+> **PR B LADDER COMPLETE 2026-12-02 (controller-verified):** T1.5 ×3 (haiku-high
+> / sonnet-xhigh / haiku-max) → T3 Opus → T4 Fable cycle 1 → delta cycle 2 →
+> **delta cycle 3: CONVERGED** (fable session resumed; $3.05 — over cap,
+> ledgered). Folds: rung-1 `3ab95b8`+`f781ae0` (scheduler exit-yield finally +
+> 8 minors), rung-2 `cdffa41` (per-shape guards + watchdog baseline + tolerant
+> signature; minor 2 dropped per ruling), rung-3 `2ed84e0` (Host.batch error
+> propagation red-first + 6 minors), T3b `9390700` (depth-CM pairing +
+> determinism-guard comment scope), T3c `ceadca5` (by-construction stall
+> check + claim scoping + cites/counts), T4 `7093b93` (lane-level
+> hook-failure logger guard red-first + narrowed-range replay + 5 minors),
+> N1/N2 `5a12c7f` (guards keyed to session-seed set + conditional suffix).
+> G-DA now **240 OK**; SeededSchedulerTests **8**. DEFINITIVE D6.4 search at
+> `7093b93`: NO_VIOLATION, 6/6 shards, 518 s, counts byte-identical to the
+> pre-hardening run — with the lane-level hook-failure logger guard active
+> (zero search sessions logged a hook failure). Delta cycle 3 explicitly
+> leaves CI-at-final-head and the plan-note refresh to the controller; both
+> done in the same close-out.

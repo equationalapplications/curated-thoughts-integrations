@@ -16,13 +16,16 @@ or a non-stub entry of a recall result).
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import threading
+import time
 import unittest
 from collections import Counter
 
-from _support import BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched
+from _support import (BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched,
+                      captured_hook_failures)
 
 import ct_wisdom
 import ct_wisdom_da as da
@@ -58,6 +61,7 @@ def visible_ids(messages):
 class Host:
     def __init__(self, test, env, rng):
         self.t, self.env, self.rng = test, env, rng
+        self.order_sink = None
 
     def request(self, sid, history, iteration):
         out = da.handle({"hook_event_name": "before_llm_call", "session_id": sid,
@@ -89,15 +93,43 @@ class Host:
     def batch(self, sid, n):
         payloads = [self.tool_call(sid, i) for i in range(n)]
         results = [None] * n
+        order = []
+        order_lock = threading.Lock()
 
         def run(i):
-            results[i] = da.handle(payloads[i], self.env)
+            try:
+                results[i] = da.handle(payloads[i], self.env)
+            except BaseException as exc:
+                errors[i] = exc
+            with order_lock:
+                order.append(i)
 
-        threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        errors = {}
+        sched = _SCHEDULER
+        if sched is not None:
+            # D6.2: one thread at a time, picked by the seeded scheduler.
+            sched.run_batch(run, n, store_state=lambda: json.dumps(
+                da.load_store(da.wisdom_dir(self.env), sid) or {}))
+        else:
+            threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        if errors:
+            # A dead batch thread must fail the batch loudly, never fall
+            # back to the raw tool_response. Scope note: production
+            # `da.handle` never raises (it swallows into a logged `hook
+            # failed`), so escapes only come from a replacement stub in a
+            # test; the swallowed case is caught by the lane-level logger
+            # guard (`captured_hook_failures`, checked in `run_session`).
+            detail = "; ".join("thread (index %d): %r" % (i, exc)
+                               for i, exc in sorted(errors.items()))
+            raise AssertionError(
+                "batch thread(s) raised (completion order=%r): %s"
+                % (order, detail))
+        if self.order_sink is not None:
+            self.order_sink(list(order))
         msgs = [{"role": "assistant", "content": "", "tool_calls": [{"id": p["tool_use_id"]} for p in payloads]}]
         for p, out in zip(payloads, results):
             content = out["hook_specific_output"]["updated_tool_response"] if out else p["tool_response"]
@@ -113,8 +145,53 @@ def fresh_process():
     ct_wisdom_live.reset_capability_cache()
 
 
+def _parse_seed_range(value, name):
+    """D6.4: strict `a-b` inclusive seed range. Any other shape is an
+    error at class setup (never silently narrowed)."""
+    m = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", value)
+    if not m:
+        raise ValueError(
+            "%s=%r: expected an inclusive `a-b` seed range" % (name, value))
+    lo, hi = int(m.group(1)), int(m.group(2))
+    if lo > hi:
+        raise ValueError(
+            "%s=%r: range start %d is greater than end %d" % (name, value, lo, hi))
+    return range(lo, hi + 1)
+
+
+# The live SeededScheduler for the session under test, or None for the
+# free-running lanes (default). Host.batch hands its batch to the scheduler
+# when one is installed; see SeededSchedulerTests below.
+_SCHEDULER = None
+
+
 class ExactlyOnceTests(unittest.TestCase):
     SESSIONS = 40
+    # D6.3: the CI schedule-seed set. Under budget pressure (Step M) only
+    # this may shrink to `(0,)` — never the free-running stress count.
+    CI_SCHED_SEEDS = (0, 1)
+
+    @classmethod
+    def setUpClass(cls):
+        # D6.4: the env ranges are read ONCE, here. Unset → the CI defaults
+        # (`CI_SCHED_SEEDS` / `range(SESSIONS)`); an unparsable value fails
+        # right here, at class setup, before any session runs.
+        cls.sched_seeds = cls.CI_SCHED_SEEDS
+        cls.session_seeds = range(cls.SESSIONS)
+        env_val = os.environ.get("CT_EO_SCHED_SEEDS")
+        if env_val is not None:
+            cls.sched_seeds = _parse_seed_range(env_val, "CT_EO_SCHED_SEEDS")
+        env_val = os.environ.get("CT_EO_SESSION_SEEDS")
+        if env_val is not None:
+            cls.session_seeds = _parse_seed_range(env_val, "CT_EO_SESSION_SEEDS")
+        # Minor 2 (T4 N1): the vacuity guards in the callers are skipped
+        # ONLY when the session-seed set is narrowed to a strict subset of
+        # `range(SESSIONS)` — a single-seed replay (`CT_EO_SESSION_SEEDS=3-3`)
+        # runs only one boot source, so a "both sources rendered" guard could
+        # never go green. A full session-seed set keeps its guards regardless
+        # of `CT_EO_SCHED_SEEDS` (a sched-seed-only shard still renders both
+        # sources across sessions).
+        cls.env_narrowed = list(cls.session_seeds) != list(range(cls.SESSIONS))
 
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
@@ -128,54 +205,195 @@ class ExactlyOnceTests(unittest.TestCase):
     def test_randomized_sessions(self):
         # Requests whose bootstrap system block carried a boot fact, by source.
         self.from_brief = self.from_recall = 0
-        kinds = Counter()
-        for seed in range(self.SESSIONS):
-            with self.subTest(seed=seed):
-                self.run_session(seed, kinds)
-        # Guard: the property is vacuous unless both sources actually rendered.
-        self.assertGreater(self.from_brief, 0)
-        self.assertGreater(self.from_recall, 0)
-        self.assertEqual(sum(count for k, count in kinds.items() if k[0] is not None), 0,
-                         "this lane never seeds the flags: all matches positional")
-        self.assertGreater(kinds[(None, None)], 0)
+        total_kinds = self._run_scheduled_lanes(
+            share=0.0,
+            lane="test_randomized_sessions")
+        # Guard: the property is vacuous unless both sources actually
+        # rendered — only on the default/unset set; an env-narrowed range
+        # (minor 2) skips the vacuity guards so a single-seed replay works.
+        if not self.env_narrowed:
+            self.assertGreater(self.from_brief, 0)
+            self.assertGreater(self.from_recall, 0)
+            self.assertEqual(sum(count for k, count in total_kinds.items() if k[0] is not None), 0,
+                             "this lane never seeds the flags: all matches positional")
+            self.assertGreater(total_kinds[(None, None)], 0)
+        print("[coverage] test_randomized_sessions: sessions=%d sched_seeds=%s "
+              "from_brief=%d from_recall=%d flag_share=0 positional=%d "
+              "kinds=%s"
+              % (len(list(self.session_seeds)) * len(self.sched_seeds),
+                 list(self.sched_seeds), self.from_brief, self.from_recall,
+                 total_kinds[(None, None)], sorted(total_kinds.items(), key=str)))
 
     def test_no_fact_twice_with_a_target_capable_share(self):
         """Task 10: a randomized share of sessions run flag-capable (the
         fake's target-flag memo is flipped per session): flag calls thread
-        `kind`/`cwd`, and exactly-once still holds across every channel."""
-        kinds = Counter()
+        `kind`/`cwd`, and exactly-once still holds across every channel.
+        The vacuity guards apply only on the default session-seed set: when
+        the session seeds are a strict subset (minor 2, T4 N1) a single-seed
+        replay can run only one boot source, so the guards are skipped."""
+        total_kinds = self._run_scheduled_lanes(
+            share=0.5,
+            lane="test_no_fact_twice_with_a_target_capable_share",
+            track=True)
+        if not self.env_narrowed:
+            self.assertGreater(sum(count for k, count in total_kinds.items() if k[0] is not None),
+                               0, "the flag-capable share actually exercised the flags")
+            self.assertGreater(total_kinds[(None, None)], 0, "the positional share was exercised too")
+            self.assertGreater(len(self.flag_facts & self.delivered), 0,
+                               "at least one fact from a flag-form match reached the "
+                               "model in a tool response")
+        print("[coverage] test_no_fact_twice_with_a_target_capable_share: "
+              "sessions=%d sched_seeds=%s flag_share=%d positional=%d "
+              "from_brief=%d from_recall=%d flag_facts&delivered=%d kinds=%s"
+              % (len(list(self.session_seeds)) * len(self.sched_seeds),
+                 list(self.sched_seeds), self.flag_share,
+                 total_kinds[(None, None)], self.from_brief, self.from_recall,
+                 len(self.flag_facts & self.delivered),
+                 sorted(total_kinds.items(), key=str)))
+
+    def _run_scheduled_lanes(self, share, lane, track=False):
+        """D6.3: run the randomized lane under the seeded scheduler, once per
+        schedule seed: session seeds `self.session_seeds` x `self.sched_seeds`.
+        Returns the aggregated `kinds` Counter; per-(sched_seed) wall time is
+        printed so Step M can compute the CI budget. Scope of the replay
+        claim: (seed, sched_seed) replays exactly within the same sweep
+        order; module caches carry across sessions by design (resetting
+        per session would change baseline counts). When the session seeds
+        are a strict subset (minor 2, T4 N1) the sweep replays a shard of
+        the CI set and the callers skip their vacuity guards; CI runs the
+        full defaults.
+        Per-failure messages carry `sched.dump()` and the active ranges
+        (minor 3). A stall re-raises after its subTest (minor 5): batch
+        threads survive a stall into later sessions (production `handle`
+        swallows `_Stalled`), so continuing would pollute them."""
+        from _support import SeededScheduler
+        global _SCHEDULER
+        self.flag_facts, self.delivered = set(), set()
+        self.flag_share = 0
         self.from_brief = self.from_recall = 0
-        # F4 guard: the flag-form match-kind counts are vacuous if the hook
-        # drops every flag-form activity block. Track the facts from
-        # flag-form matches and the fact ids that actually reach the model
-        # in tool responses; at least one flag-form fact must be delivered.
-        flag_facts, delivered = set(), set()
-        for seed in range(self.SESSIONS):
-            with self.subTest(seed=seed):
-                self.run_session(seed, kinds, share=0.5,
-                                 flag_facts=flag_facts, delivered=delivered)
-        self.assertGreater(sum(count for k, count in kinds.items() if k[0] is not None),
-                           0, "the flag-capable share actually exercised the flags")
-        self.assertGreater(kinds[(None, None)], 0, "the positional share was exercised too")
+        total_kinds = Counter()
+        for sched_seed in self.sched_seeds:
+            kinds = Counter()
+            lane_maxgap = 0.0
+            _t0 = time.monotonic()
+            for seed in self.session_seeds:
+                sched = SeededScheduler(seed, sched_seed)
+                old = _SCHEDULER
+                _SCHEDULER = sched
+                sched.install()
+                try:
+                    with self.subTest(sched_seed=sched_seed, seed=seed):
+                        try:
+                            self.run_session(seed, kinds, share=share,
+                                             flag_facts=self.flag_facts if track else None,
+                                             delivered=self.delivered if track else None)
+                        except AssertionError as exc:
+                            # Minor 3: property failures carry the dump and
+                            # the active ranges. The shard note (N2) is
+                            # conditional: only an env-narrowed (strict
+                            # subset) session-seed set is a shard of CI.
+                            note = (" (env-narrowed shard; CI runs the "
+                                    "full defaults)" if self.env_narrowed
+                                    else "")
+                            raise AssertionError(
+                                "%s\nsched.dump():\n%s\n[ranges] "
+                                "session_seeds=%s sched_seeds=%s%s"
+                                % (exc, sched.dump(),
+                                   list(self.session_seeds),
+                                   list(self.sched_seeds), note)) from exc
+                finally:
+                    sched.uninstall()
+                    _SCHEDULER = old
+                # Minor 5: a stall-triggered subTest failure stops the sweep
+                # here (re-raise) instead of continuing into polluted later
+                # sessions.
+                if sched.stalled.is_set():
+                    raise AssertionError(
+                        "scheduler stalled — stopping the sweep (batch "
+                        "threads survive a stall into later sessions, "
+                        "polluting them):\n%s" % sched.dump())
+                stamps = sorted(sched.stamps_snapshot())
+                if len(stamps) >= 2:
+                    gap = max(b - a for a, b in zip(stamps, stamps[1:]))
+                    if gap > lane_maxgap:
+                        lane_maxgap = gap
+            print("[coverage] %s sched_seed=%d: sessions=%d positional=%d "
+                  "wall=%.2fs maxgap=%.3fs kinds=%s"
+                  % (lane, sched_seed, len(list(self.session_seeds)),
+                     kinds[(None, None)], time.monotonic() - _t0,
+                     lane_maxgap,
+                     sorted(kinds.items(), key=str)))
+            total_kinds.update(kinds)
+        return total_kinds
+
+    def test_free_running_batches_exactly_once(self):
+        """D6.4 stress lane: today's free-running threads (no scheduler),
+        session seeds 0-39 in EACH of the two session shapes = 80 sessions,
+        every runner. On failure the message prints the seed and each batch's
+        completion order. This lane's count is never cut (the CI budget may
+        only trim SCHEDULED seeds)."""
+        t0 = time.monotonic()
+        self.assertIsNone(_SCHEDULER, "the free-running lane must not be scheduled")
+        ran = 0
+        for shape, share in (("positional", 0.0), ("flag_capable", 0.5)):
+            kinds = Counter()
+            self.from_brief = self.from_recall = 0
+            self.flag_share = 0
+            flag_facts, delivered = set(), set()
+            for seed in range(self.SESSIONS):
+                host_orders = []
+                try:
+                    self.run_session(seed, kinds, share=share,
+                                     flag_facts=flag_facts, delivered=delivered,
+                                     order_sink=host_orders.append)
+                except Exception as exc:
+                    raise AssertionError(
+                        "free-running lane failed: shape=%s seed=%d "
+                        "batch completion orders (thread index per batch, "
+                        "in completion order)=%r" % (shape, seed, host_orders)
+                    ) from exc
+                ran += 1
+            print("[coverage] test_free_running_batches_exactly_once shape=%s: "
+                  "sessions=%d positional=%d from_brief=%d from_recall=%d "
+                  "flag_facts&delivered=%d kinds=%s"
+                  % (shape, self.SESSIONS, kinds[(None, None)],
+                     self.from_brief, self.from_recall,
+                     len(flag_facts & delivered), sorted(kinds.items(), key=str)))
+            # Vacuity guards, PER SHAPE (inside the loop): `from_brief` /
+            # `from_recall` reset each iteration, so an after-the-loop check
+            # would only see the second shape. BOTH shapes must exercise both
+            # boot sources.
+            self.assertGreater(self.from_brief, 0, "no brief-booted sessions ran (%s)" % shape)
+            self.assertGreater(self.from_recall, 0, "no recall-booted sessions ran (%s)" % shape)
+        self.assertEqual(ran, 2 * self.SESSIONS,
+                         "the free-running stress count is never cut")
+        # The flag-fact delivery guard is scoped to `flag_capable` only (the
+        # values still in scope are the last shape's): the positional shape
+        # legitimately delivers 0 flag-matched facts.
         self.assertGreater(len(flag_facts & delivered), 0,
-                           "at least one fact from a flag-form match reached the "
-                           "model in a tool response")
+                           "no flag-matched fact was delivered (flag_capable)")
+        print("[coverage] test_free_running_batches_exactly_once: "
+              "sessions=%d wall=%.2fs"
+              % (2 * self.SESSIONS, time.monotonic() - t0))
 
     def run_session(self, seed, kinds=None, share=0.0, flag_facts=None,
-                    delivered=None):
+                    delivered=None, order_sink=None):
         kinds = kinds if kinds is not None else Counter()
         rng = random.Random(seed)
-        # A separate generator for the share draw: the main `rng` sequence
-        # stays byte-identical to the pre-Task-10 sessions, so past seed
-        # failures stay reproducible even where share is 0.0.
+        # A separate generator for the share draw: `share_rng` keeps its own
+        # generator so the share draw doesn't consume the main `rng`
+        # sequence; fact answers are keyed by `(seed, epoch, query)` per
+        # D6.1, not by the rng stream.
         share_rng = random.Random(seed ^ 0xA11CE)
+        epoch = [0]
         e = Env()
         try:
-            def match(query):
-                facts = [fact(x) for x in rng.sample(UNIVERSE, rng.randint(0, 3))]
-                if flag_facts is not None and fake.kinds and fake.kinds[-1] != (None, None):
-                    # match_wisdom appended THIS call's (kind, cwd) just before
-                    # invoking the callable: the match was flag-form.
+            def match(query, kind=None):
+                r = random.Random("%d:%d:%s" % (seed, epoch[0], query))
+                facts = [fact(x) for x in r.sample(UNIVERSE, r.randint(0, 3))]
+                if flag_facts is not None and kind is not None:
+                    # D6.1: match_wisdom passes the real call's `kind` through;
+                    # a non-None kind means the match was flag-form.
                     flag_facts.update(f["id"] for f in facts)
                 return facts
 
@@ -192,8 +410,14 @@ class ExactlyOnceTests(unittest.TestCase):
                           # probes and falls back to the positional form.
                           flags=True if share_rng.random() < share else None)
             host = Host(self, e.env, rng)
+            host.order_sink = order_sink
             sessions = {"s%d" % seed: [dict(m) for m in BASE_MESSAGES]}
-            with patched(fake):
+            # MAJOR (T4 fold): a hook call that logs `wisdom-da: hook
+            # failed` fails the lane (production `da.handle` swallows every
+            # Exception into that log line and returns None); a None return
+            # without a logged failure still falls back to the raw tool
+            # response. Both lane types run through here.
+            with patched(fake), captured_hook_failures() as hook_failures:
                 for turn in range(rng.randint(2, 6)):
                     sid = rng.choice(sorted(sessions))
                     history = sessions[sid]
@@ -205,12 +429,14 @@ class ExactlyOnceTests(unittest.TestCase):
                         new = "b%d-%d" % (seed, turn)
                         sessions[new] = [dict(m) for m in history[:cut]]
                         sid, history = new, sessions[new]
+                    epoch[0] += 1  # main-thread: bump per user turn (D6.1 key)
                     da.handle({"hook_event_name": "user_prompt_submit", "session_id": sid,
                                "prompt": "question %d" % turn}, e.env)
                     history.append({"role": "user", "content": "question %d" % turn})
                     for step in range(1, rng.randint(1, 5) + 1):
                         host.request(sid, history, step)
                         if rng.random() < 0.8:
+                            epoch[0] += 1  # main-thread: bump per batch (D6.1 key)
                             batch_msgs = host.batch(sid, rng.randint(1, 4))
                             if delivered is not None:
                                 for m in batch_msgs:
@@ -222,8 +448,545 @@ class ExactlyOnceTests(unittest.TestCase):
                     self.count_boot_source(final, boot, brief is not None)
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
+            if hook_failures:
+                raise AssertionError(
+                    "lane failed: %d hook call(s) logged 'wisdom-da: hook "
+                    "failed' (a swallowed hook failure is a failure, never "
+                    "a clean session): %s"
+                    % (len(hook_failures),
+                       [r.getMessage() for r in hook_failures]))
             kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
+            if flag_facts is not None and any(k[0] is not None for k in fake.kinds):
+                self.flag_share += 1
         finally:
+            e.cleanup()
+
+
+    def test_free_running_batch_thread_exception_surfaces(self):
+        """Rung-3 MAJOR: a `da.handle` raise inside a free-running batch
+        thread must fail the batch loudly — an AssertionError naming the
+        failing index and the batch's completion order — instead of the
+        thread dying silently and the message falling back to the raw
+        `tool_response` (a dead hook call passing the stress lane)."""
+        fresh_process()
+        e = Env()
+        try:
+            fake = FakeCT(recall=[fact("f00")],
+                          match=lambda query, kind=None: [fact("f01")])
+            host = Host(self, e.env, random.Random(0))
+            with patched(fake):
+                da.handle({"hook_event_name": "user_prompt_submit",
+                           "session_id": "s-r3", "prompt": "q0"}, e.env)
+                host.request("s-r3", [dict(m) for m in BASE_MESSAGES], 1)
+                real_handle = da.handle
+
+                def boom(payload, env):
+                    if payload["tool_use_id"].startswith("c0-"):
+                        raise RuntimeError("hook exploded")
+                    return real_handle(payload, env)
+
+                da.handle = boom
+                try:
+                    with self.assertRaises(AssertionError) as cm:
+                        host.batch("s-r3", 2)
+                finally:
+                    da.handle = real_handle
+            msg = str(cm.exception)
+            self.assertIn("hook exploded", msg, "the thread's exception text")
+            self.assertIn("index 0", msg, "the failing batch index")
+            self.assertIn("completion order", msg, "the batch completion order")
+        finally:
+            e.cleanup()
+
+    def test_swallowed_hook_failure_fails_the_lane(self):
+        """T4-fold MAJOR, red-first: a production-style swallowed hook
+        failure must fail the lane. Production `da.handle` never raises —
+        its `except Exception` logs `"wisdom-da: hook failed"` and returns
+        None (ct_wisdom_da.py), so a crashing hook call used to pass the
+        lanes silently via the raw `tool_response` fallback. The lane guard
+        (`captured_hook_failures`, checked in `run_session`) turns any
+        logged `hook failed` into a lane failure with the failure count;
+        a None return without a logged failure still falls back to the raw
+        tool response."""
+        fresh_process()
+        e = Env()
+        try:
+            fake = FakeCT(recall=[fact("f00")],
+                          match=lambda query, kind=None: [fact("f01")])
+            with patched(fake):
+                # Force a hook failure the way production produces it: the
+                # handler raises INSIDE `da.handle`, whose internal
+                # `except Exception` swallows it, logs `wisdom-da: hook
+                # failed`, and returns None.
+                real_handler = da._HANDLERS["before_llm_call"]
+                crashed = []
+
+                def crashing(payload, view):
+                    if not crashed:
+                        crashed.append(payload["hook_event_name"])
+                        raise RuntimeError("hook crashed inside handle")
+                    return real_handler(payload, view)
+
+                da._HANDLERS["before_llm_call"] = crashing
+                try:
+                    self.from_brief = self.from_recall = 0
+                    with self.assertRaises(AssertionError) as cm:
+                        self.run_session(1, share=0.0)
+                finally:
+                    da._HANDLERS["before_llm_call"] = real_handler
+            msg = str(cm.exception)
+            self.assertIn("hook failed", msg, "the swallowed failure")
+            self.assertIn("hook call(s)", msg, "the failure count")
+            self.assertTrue(crashed, "the handler actually raised")
+        finally:
+            e.cleanup()
+
+    def test_match_callable_binding_trial_gates_kind(self):
+        """CR 4764431372 (CodeRabbit CHILL minor): `_call_match` gates the
+        `kind=` argument on a signature BIND of `(text, kind=kind)`, not on
+        parameter-name inspection. A one-parameter callable that already
+        receives the query in that slot (the pre-D6.1 contract) and a
+        positional-only `kind` slot both keep the query-only call; a
+        bindable callable still receives `kind=` (D6.1 passthrough); and an
+        exception raised while RUNNING the script propagates — only bind
+        failures are swallowed."""
+        fake = FakeCT()
+        seen = []
+
+        # The finding's exact example: a valid query-only script whose only
+        # parameter is named `kind`. The old name-based check read it as
+        # kind-accepting and crashed the two-argument call with TypeError.
+        def query_only(kind):
+            seen.append(("query-only", kind))
+            return [fact("f01")]
+
+        fake.match = query_only
+        self.assertEqual(fake._call_match("query text", "path"),
+                         [fact("f01")])
+        self.assertEqual(seen, [("query-only", "query text")])
+
+        # Positional-only `kind` slot: `kind` cannot bind by keyword, so the
+        # call stays query-only (the script's default kind marker survives).
+        def positional_kind(query, kind="none", /):
+            seen.append(("positional", query, kind))
+            return []
+
+        fake.match = positional_kind  # cache is keyed per installed callable
+        self.assertEqual(fake._call_match("q2", "path"), [])
+        self.assertEqual(seen[-1], ("positional", "q2", "none"))
+
+        # A bindable callable still receives kind=.
+        def with_kind(query, kind=None):
+            seen.append(("with-kind", kind))
+            return [fact("f02")]
+
+        fake.match = with_kind
+        self.assertEqual(fake._call_match("q3", "user_stated"),
+                         [fact("f02")])
+        self.assertEqual(seen[-1], ("with-kind", "user_stated"))
+
+        # Bind failure only — script exceptions are the test's business.
+        def raising(query, kind=None):
+            raise ValueError("script boom")
+
+        fake.match = raising
+        with self.assertRaises(ValueError):
+            fake._call_match("q4", "path")
+
+
+class SeededSchedulerTests(unittest.TestCase):
+    """D6.2 self-tests: the seeded cooperative scheduler (Testing item 8).
+
+    `SeededScheduler` lives in `_support.py` and patches `da.locked` at
+    runtime; the production adapter is never edited. The import is inside
+    the helpers so a missing scheduler fails these tests only.
+    """
+
+    maxDiff = None
+
+    def _sched(self, seed, sched_seed, stall=None, pre_start=None):
+        from _support import SeededScheduler
+        sched = SeededScheduler(seed, sched_seed)
+        if stall is not None:
+            sched.sched_stall = stall
+        if pre_start is not None:
+            sched.pre_start = pre_start
+        return sched
+
+    def _install(self, sched):
+        global _SCHEDULER
+        old = _SCHEDULER
+        _SCHEDULER = sched
+        sched.install()
+        return old
+
+    def _uninstall(self, sched, old):
+        global _SCHEDULER
+        sched.uninstall()
+        _SCHEDULER = old
+
+    def _mini_session(self, e, host, fake, sid, n_batches=3):
+        """A deterministic small session: user turn, then `n_batches`
+        request+batch cycles, one final request. Returns nothing; the
+        scheduler's trace and the fake's `kinds` are read by the caller."""
+        history = [dict(m) for m in BASE_MESSAGES]
+        da.handle({"hook_event_name": "user_prompt_submit", "session_id": sid,
+                   "prompt": "q0"}, e.env)
+        for step in range(1, n_batches + 1):
+            host.request(sid, history, step)
+            history.extend(host.batch(sid, 1 + step % 3))
+        host.request(sid, history, 99)
+
+    def test_main_thread_passes_through(self):
+        """D6.2: with a scheduler installed but no live batch, main-thread
+        `da.locked` calls use the real lock with no token, no trace event,
+        no stamp — a full session's user-turn requests run with no stall."""
+        def body(test, e, sched, host, fake):
+            old = test._install(sched)
+            try:
+                t0 = time.monotonic()
+                # The FULL user-turn flow (plan Task 19 Step 1): several
+                # user_prompt_submit + request cycles plus a final request.
+                # `_mini_session`'s batch cycles cannot run here: without a
+                # live scheduled batch they are not a pass-through scenario
+                # (their exactly-once keys assume the scheduled lane), so the
+                # pass-through surface exercised is every main-thread
+                # `da.locked` call across repeated user turns.
+                history = [dict(m) for m in BASE_MESSAGES]
+                for step in range(3):
+                    da.handle({"hook_event_name": "user_prompt_submit",
+                               "session_id": "s0", "prompt": "q%d" % step},
+                              e.env)
+                    host.request("s0", history, step)
+                    history.append({"role": "user", "content": "q%d" % step})
+                host.request("s0", history, 99)
+                test.assertLess(time.monotonic() - t0, 10.0,
+                                "main-thread locked calls stalled")
+                test.assertEqual(sched.trace_tuples(), [])
+                test.assertEqual(sched.stamps, [])
+            finally:
+                test._uninstall(sched, old)
+        self._run_scoped(0, 0, body)
+
+    def test_determinism_same_seed_same_trace(self):
+        """Same (seed, sched_seed) twice: (thread, event, lock) traces and
+        `kinds` are exactly equal."""
+        runs = [self._run_scoped(7, 3, self._capture) for _ in range(2)]
+        self.assertEqual(runs[0]["trace"], runs[1]["trace"])
+        self.assertEqual(runs[0]["kinds"], runs[1]["kinds"])
+        self.assertGreater(len(runs[0]["trace"]), 0, "the session actually scheduled")
+
+    def test_determinism_under_injected_delay(self):
+        """Unseeded 0-50 ms sleeps before the start yield change nothing:
+        3 runs, equal traces."""
+        traces = []
+        for _ in range(3):
+            delay = lambda: time.sleep(random.random() * 0.05)
+            traces.append(self._run_scoped(11, 5, self._capture,
+                                           pre_start=delay)["trace"])
+        self.assertEqual(traces[0], traces[1])
+        self.assertEqual(traces[1], traces[2])
+
+    def test_watchdog(self):
+        """Progress watchdog: a holder sleeping past a stubbed SCHED_STALL
+        between yields fails with the dump; a slow-but-yielding holder over
+        SCHED_STALL in total does not; a raising thread passes the token on."""
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s0")
+            # (a) stall between yields
+            sched = self._sched(0, 0, stall=2)
+            sched.install()
+            try:
+                def holder(i):
+                    with da.locked(path):
+                        # ~6 s: comfortably past the 2 s stubbed stall even
+                        # with 1 s watchdog ticks (detection time does not
+                        # depend on the sleep length).
+                        time.sleep(6.0)
+                t0 = time.monotonic()
+                with self.assertRaises(AssertionError) as cm:
+                    sched.run_batch(holder, 1,
+                                    store_state=lambda: json.dumps(e.store("s0") or {}))
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 10.0, "stall detected promptly")
+                msg = str(cm.exception)
+                self.assertIn("stalled", msg)
+                self.assertIn("seed=0", msg)
+                self.assertIn("sched_seed=0", msg)
+                self.assertIn("batch_no=1", msg)
+                self.assertIn("'enter'", msg)  # trace tuples in the dump
+                trace_copy, stamps_copy = sched.trace_snapshot()
+                self.assertEqual(len(stamps_copy), len(trace_copy))
+            finally:
+                sched.uninstall()
+            # (b) slow but yielding: gaps < stall, total > stall → no stall.
+            # stall=5 with 1.0 s sections: each ~1 s gap sits well under the
+            # 5 s detection bound (the 2 s margin flaked twice), while the
+            # ~6 s total EXCEEDS sched_stall — a watchdog keyed on total
+            # batch age instead of the last progress event would falsely
+            # fail here, which is exactly what this part exists to rule out
+            # (CR 4764431393; the old 3-section case stayed under the
+            # threshold and passed for the wrong reason). Own lock file:
+            # part (a)'s holder can still hold `s0.lock` (its 6 s sleep
+            # outlives the 2 s stall detection), and the real flock wait
+            # sits after the enter yield, so a contended file would read as
+            # a stall here.
+            path_b = os.path.join(e.wdir, "s1")
+            sched2 = self._sched(1, 0, stall=5)
+            sched2.install()
+            try:
+                def slow(i):
+                    for _ in range(6):
+                        with da.locked(path_b):
+                            time.sleep(1.0)
+                t0 = time.monotonic()
+                sched2.run_batch(slow, 1)
+                elapsed = time.monotonic() - t0
+                # 6 sections x ~1 s ≈ 6 s > stall=5: over the threshold in
+                # total while every gap stays ~1 s. The sleeps lower-bound
+                # the total, so the strict > is safe on Windows' coarse
+                # timers.
+                self.assertGreater(elapsed, sched2.sched_stall)
+                events = [ev for (_t, ev, _l) in sched2.trace_tuples() if ev == "enter"]
+                self.assertEqual(len(events), 6)
+                self.assertFalse(sched2.stalled.is_set())
+            finally:
+                sched2.uninstall()
+            # (c) raising thread passes the token on
+            path_c = os.path.join(e.wdir, "s2")
+            sched3 = self._sched(2, 0, stall=30)
+            sched3.install()
+            try:
+                def boomer(i):
+                    with da.locked(path_c):
+                        if i == 0:
+                            raise RuntimeError("boom")
+                with self.assertRaises(AssertionError) as cm2:
+                    sched3.run_batch(boomer, 2)
+                msg2 = str(cm2.exception)
+                self.assertIn("boom", msg2)
+                self.assertIn("seed=2", msg2)
+                # Thread 0 died inside the lock; its end-yield (finally)
+                # released the token and both threads completed — the pick
+                # rng may run either thread first.
+                trace = sched3.trace_tuples()
+                base = os.path.basename(path_c)
+                self.assertEqual(sum(1 for ev in trace if ev[:3] == (1, "enter", base)), 1)
+                self.assertEqual(sum(1 for ev in trace if ev[:3] == (0, "end", None)), 1)
+                # Either end order is fine (the pick rng decides): assert
+                # thread 1 actually ran and ended, not its position relative
+                # to thread 0 (rung-3 minor 4).
+                self.assertTrue(any(ev[:3] == (1, "end", None) for ev in trace),
+                                "thread 1 did not run and end: %r" % (trace,))
+            finally:
+                sched3.uninstall()
+        finally:
+            e.cleanup()
+
+    def test_dump_safe_before_first_batch(self):
+        """CR 4764431392 (CodeRabbit CHILL minor): `dump()` must not
+        AttributeError before the first `run_batch` — a failure surfacing
+        before any batch (e.g. the first `Host.request` finding duplicate
+        facts) dumps scheduler diagnostics instead of masking the original
+        error. `run_batch` still re-sets every per-batch field itself."""
+        sched = self._sched(3, 1)
+        out = sched.dump()
+        self.assertIn("seed=3 sched_seed=1 batch_no=0", out)
+        self.assertIn("holder=", out)
+        self.assertIn("parked=[]", out)
+        self.assertIn("trace=[]", out)
+
+    def test_worker_startup_failure_aborts_parked_workers(self):
+        """CR 4764431383 (CodeRabbit CHILL minor): when worker 1's
+        `t.start()` fails after worker 0 already parked at its start yield,
+        the scheduler aborts immediately (worker 0 can never be picked:
+        `parked + ended` never reaches n) and surfaces the ORIGINAL startup
+        exception — instead of hanging until the watchdog converts the hang
+        into a misleading stall report."""
+        sched = self._sched(0, 0, stall=3)
+        real_start = threading.Thread.start
+        starts = []
+
+        def counting_start(self):
+            starts.append(self)
+            if len(starts) == 3:  # watchdog, worker 0, worker 1
+                # The finding's exact scenario: worker 0 parks FIRST, then
+                # the later start fails.
+                deadline = time.monotonic() + 5.0
+                with sched._cond:
+                    while not sched._parked and time.monotonic() < deadline:
+                        sched._cond.wait(0.05)
+                raise RuntimeError("start failed")
+            return real_start(self)
+
+        threading.Thread.start = counting_start
+        try:
+            with self.assertRaises(RuntimeError) as cm:
+                sched.run_batch(lambda i: time.sleep(60), 2)
+        finally:
+            threading.Thread.start = real_start
+        self.assertEqual(str(cm.exception), "start failed",
+                         "the original startup exception, not a stall")
+        self.assertTrue(sched._abort, "abort mode armed for parked workers")
+        self.assertFalse(sched.stalled.is_set(), "a stall was NOT the failure")
+
+    def test_lock_body_exception_keeps_yields(self):
+        """A body exception raised INSIDE `da.locked` and caught by the hook's
+        own code must not deschedule the thread: the outermost enter/exit
+        yields still pair and depth returns to 0, so two later outermost
+        locks in the same thread still yield their events (3 enter + 3 exit).
+        """
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s3")
+            base = os.path.basename(path)
+            sched = self._sched(3, 0, stall=10)
+            sched.install()
+            try:
+                depths = []
+
+                def body(i):
+                    for k in range(3):
+                        try:
+                            with da.locked(path):
+                                if k == 0:
+                                    raise RuntimeError("caught in-lock boom")
+                        except RuntimeError:
+                            pass
+                        depths.append(getattr(sched.local, "depth", 0))
+
+                sched.run_batch(body, 1)
+                evs = [ev for (t, ev, l) in sched.trace_tuples()
+                       if t == 0 and l == base and ev in ("enter", "exit")]
+                self.assertEqual(evs, ["enter", "exit"] * 3,
+                                 "caught in-lock exception broke the yield pairs: %r"
+                                 % (sched.trace_tuples(),))
+                self.assertEqual(depths, [0, 0, 0],
+                                 "depth must return to 0 after each lock")
+            finally:
+                sched.uninstall()
+        finally:
+            e.cleanup()
+
+    def test_never_entered_locked_leaves_depth(self):
+        """A `da.locked(...)` CM that is created but never entered must not
+        raise the scheduler depth: the increment lives inside the CM body,
+        paired with the finally decrement. Afterward a real enter/exit still
+        yields exactly one pair and depth returns to 0."""
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s0")
+            base = os.path.basename(path)
+            sched = self._sched(3, 0, stall=10)
+            sched.install()
+            try:
+                def body(i):
+                    orphan = da.locked(path)      # created, never entered
+                    self.assertEqual(getattr(sched.local, "depth", 0), 0,
+                                     "never-entered locked raised depth")
+                    with da.locked(path):
+                        pass
+                    self.assertEqual(getattr(sched.local, "depth", 0), 0)
+                    del orphan
+
+                sched.run_batch(body, 1)
+                evs = [ev for (t, ev, l) in sched.trace_tuples()
+                       if t == 0 and l == base and ev in ("enter", "exit")]
+                self.assertEqual(evs, ["enter", "exit"],
+                                 "exactly one enter/exit pair: %r"
+                                 % (sched.trace_tuples(),))
+            finally:
+                sched.uninstall()
+        finally:
+            e.cleanup()
+
+    def test_holder_that_never_returns(self):
+        """A holder blocked forever inside the real lock fails with the dump
+        within a stubbed SCHED_STALL plus seconds — no hang."""
+        e = Env()
+        try:
+            path = os.path.join(e.wdir, "s0")
+            gate = threading.Event()  # never set
+            sched = self._sched(4, 1, stall=2)
+            sched.install()
+            try:
+                def never(i):
+                    with da.locked(path):
+                        gate.wait()
+                t0 = time.monotonic()
+                with self.assertRaises(AssertionError) as cm:
+                    sched.run_batch(never, 1)
+                self.assertLess(time.monotonic() - t0, 10.0, "bounded failure, no hang")
+                msg = str(cm.exception)
+                self.assertIn("stalled", msg)
+                self.assertIn("holder=[0]", msg)  # the actual holder value
+                self.assertIn("parked=[", msg)
+            finally:
+                gate.set()  # release the holder thread (rung-3 minor 1)
+                sched.uninstall()
+        finally:
+            e.cleanup()
+
+    # -- helpers ------------------------------------------------------------
+
+    def _capture(self, test, e, sched, host, fake):
+        """Session body for the determinism tests: run the mini session and
+        capture trace + kinds."""
+        old = test._install(sched)
+        try:
+            test._mini_session(e, host, fake, "s7")
+        finally:
+            test._uninstall(sched, old)
+        return {"trace": sched.trace_tuples(), "kinds": list(fake.kinds)}
+
+    def _run_scoped(self, seed, sched_seed, body, pre_start=None):
+        """Build Env + FakeCT + Host, install the scheduler, run `body`,
+        tear down. Returns `body`'s result (or None)."""
+        # A new process's worth of module caches: memo state left by an
+        # earlier run must not change which lock entries a batch thread makes.
+        fresh_process()
+        e = Env()
+        rng = random.Random(seed)
+        match = lambda query, kind=None: [fact("f%02d" % i)
+                                          for i in rng.sample(range(14), 2)]
+        fake = FakeCT(recall=[fact(x) for x in ("f00", "f01", "f02")], match=match)
+        host = Host(self, e.env, random.Random(seed))
+        sched = self._sched(seed, sched_seed, pre_start=pre_start)
+        # Determinism guard (self-tests only): da._clock becomes a per-call
+        # counter here so a wall-time budget branch can never fire mid-replay
+        # in THESE tests (every budget compares a counter-valued deadline
+        # against later counter reads). The real scheduled lanes (CI + the
+        # D6.4 search) run the real wall clock BY DESIGN — a counter _clock
+        # makes every remaining-budget check trivially pass (tried in
+        # rung-1/rung-2 and reverted after 30 duplicate-fact violations) — so
+        # (seed, sched_seed) replay-exactness there is CONDITIONAL on no
+        # wall-clock budget branch firing (worst observed trace gap 0.172 s
+        # vs SCHED_STALL 120 s; carrier: PR body residual + target-contract
+        # follow-up).
+        clock_reads = []
+        real_clock = da._clock
+
+        def _counter_clock():
+            clock_reads.append(len(clock_reads) + 1)
+            return len(clock_reads)
+
+        da._clock = _counter_clock
+        try:
+            # The fake is installed like run_session's: every CT entry point
+            # scripted, so no real `ct` spawn or wall-time budget branch can
+            # make a batch thread's lock behavior timing-dependent.
+            with patched(fake):
+                result = body(self, e, sched, host, fake)
+            self.assertTrue(clock_reads,
+                            "the deterministic clock was never read: %r"
+                            % (clock_reads,))
+            self.assertTrue(
+                all(isinstance(v, int) and v >= 1 for v in clock_reads),
+                "the counter clock form was not installed: %r" % (clock_reads,))
+            return result
+        finally:
+            da._clock = real_clock
             e.cleanup()
 
 
