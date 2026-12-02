@@ -438,10 +438,13 @@ class SeededScheduler:
         wd = threading.Thread(target=watch, daemon=True)
         threads = [threading.Thread(target=run, args=(i,), daemon=True)
                    for i in range(n)]
-        wd.start()
-        for t in threads:
-            t.start()
         try:
+            # Start inside the try: a failed start must not leave the
+            # watchdog polling past the `finally` that sets `done`
+            # (rung-3 minor 5).
+            wd.start()
+            for t in threads:
+                t.start()
             # Bounded joins: never a bare join() — loop with a timeout,
             # checking `stalled` and watchdog liveness each round.
             for t in threads:

@@ -573,6 +573,21 @@ git push origin impl/106-exactly-once-replay
 > carries seed/sched_seed/batch_no/stalled; free-running pass-through lane
 > unchanged (`_SCHEDULER = None` default). Scheduler self-tests green twice
 > consecutively (5 tests × 2 runs, 7.5s each).
+>
+> **Fold notes (rungs 1-3):** rung 1 added the raising-thread self-test
+> (`test_lock_body_exception_keeps_yields` → 6 SeededSchedulerTests) and
+> de-flaked the watchdog stall assertion; rung 2 folded 5-of-6 review
+> fixes (per-shape vacuity guards, `locked` pass-through signature,
+> `_uninstall` restore, `FakeCT._call_match` signature inspection; the
+> deterministic-clock-in-real-lanes minor was adjudicated dropped —
+> behavior-breaking). Rung 3 fold: free-running `Host.batch` error
+> propagation (per-thread exceptions re-raised with index + completion
+> order; new focused test in `ExactlyOnceTests`), `gate.set()` in the
+> holder test's `finally`, `store_state` at the real-lane
+> `sched.run_batch` call site, non-vacuous `clock_reads` assertion,
+> thread-1 end assertion relaxed to ran-and-ended, watchdog + thread
+> starts moved inside `run_batch`'s `try`. G-DA now **238 tests OK**
+> (237 + the rung-3 red-first test); SeededSchedulerTests = 6.
 
 ---
 

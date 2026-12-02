@@ -96,20 +96,33 @@ class Host:
         order_lock = threading.Lock()
 
         def run(i):
-            results[i] = da.handle(payloads[i], self.env)
+            try:
+                results[i] = da.handle(payloads[i], self.env)
+            except BaseException as exc:
+                errors[i] = exc
             with order_lock:
                 order.append(i)
 
+        errors = {}
         sched = _SCHEDULER
         if sched is not None:
             # D6.2: one thread at a time, picked by the seeded scheduler.
-            sched.run_batch(run, n)
+            sched.run_batch(run, n, store_state=lambda: json.dumps(
+                da.load_store(da.wisdom_dir(self.env), sid) or {}))
         else:
             threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
+        if errors:
+            # A dead batch thread must fail the batch loudly, never fall
+            # back to the raw tool_response (rung-3 MAJOR).
+            detail = "; ".join("thread %d (index %d): %r" % (i, i, exc)
+                               for i, exc in sorted(errors.items()))
+            raise AssertionError(
+                "batch thread(s) raised (completion order=%r): %s"
+                % (order, detail))
         if self.order_sink is not None:
             self.order_sink(list(order))
         msgs = [{"role": "assistant", "content": "", "tool_calls": [{"id": p["tool_use_id"]} for p in payloads]}]
@@ -383,6 +396,43 @@ class ExactlyOnceTests(unittest.TestCase):
             e.cleanup()
 
 
+    def test_free_running_batch_thread_exception_surfaces(self):
+        """Rung-3 MAJOR: a `da.handle` raise inside a free-running batch
+        thread must fail the batch loudly — an AssertionError naming the
+        failing index and the batch's completion order — instead of the
+        thread dying silently and the message falling back to the raw
+        `tool_response` (a dead hook call passing the stress lane)."""
+        fresh_process()
+        e = Env()
+        try:
+            fake = FakeCT(recall=[fact("f00")],
+                          match=lambda query, kind=None: [fact("f01")])
+            host = Host(self, e.env, random.Random(0))
+            with patched(fake):
+                da.handle({"hook_event_name": "user_prompt_submit",
+                           "session_id": "s-r3", "prompt": "q0"}, e.env)
+                host.request("s-r3", [dict(m) for m in BASE_MESSAGES], 1)
+                real_handle = da.handle
+
+                def boom(payload, env):
+                    if payload["tool_use_id"].startswith("c0-"):
+                        raise RuntimeError("hook exploded")
+                    return real_handle(payload, env)
+
+                da.handle = boom
+                try:
+                    with self.assertRaises(AssertionError) as cm:
+                        host.batch("s-r3", 2)
+                finally:
+                    da.handle = real_handle
+            msg = str(cm.exception)
+            self.assertIn("hook exploded", msg, "the thread's exception text")
+            self.assertIn("index 0", msg, "the failing batch index")
+            self.assertIn("completion order", msg, "the batch completion order")
+        finally:
+            e.cleanup()
+
+
 class SeededSchedulerTests(unittest.TestCase):
     """D6.2 self-tests: the seeded cooperative scheduler (Testing item 8).
 
@@ -552,9 +602,11 @@ class SeededSchedulerTests(unittest.TestCase):
                 base = os.path.basename(path_c)
                 self.assertEqual(sum(1 for ev in trace if ev[:3] == (1, "enter", base)), 1)
                 self.assertEqual(sum(1 for ev in trace if ev[:3] == (0, "end", None)), 1)
-                t0_end = next(i for i, ev in enumerate(trace) if ev[:3] == (0, "end", None))
-                self.assertTrue(any(ev[:3] == (1, "end", None) for ev in trace[t0_end:]),
-                                "thread 1 finished after thread 0 raised: %r" % (trace,))
+                # Either end order is fine (the pick rng decides): assert
+                # thread 1 actually ran and ended, not its position relative
+                # to thread 0 (rung-3 minor 4).
+                self.assertTrue(any(ev[:3] == (1, "end", None) for ev in trace),
+                                "thread 1 did not run and end: %r" % (trace,))
             finally:
                 sched3.uninstall()
         finally:
@@ -620,6 +672,7 @@ class SeededSchedulerTests(unittest.TestCase):
                 self.assertIn("holder=[0]", msg)  # the actual holder value
                 self.assertIn("parked=[", msg)
             finally:
+                gate.set()  # release the holder thread (rung-3 minor 1)
                 sched.uninstall()
         finally:
             e.cleanup()
@@ -667,6 +720,9 @@ class SeededSchedulerTests(unittest.TestCase):
             # make a batch thread's lock behavior timing-dependent.
             with patched(fake):
                 result = body(self, e, sched, host, fake)
+            self.assertTrue(clock_reads,
+                            "the deterministic clock was never read: %r"
+                            % (clock_reads,))
             self.assertTrue(
                 all(isinstance(v, int) and v >= 1 for v in clock_reads),
                 "the counter clock form was not installed: %r" % (clock_reads,))
