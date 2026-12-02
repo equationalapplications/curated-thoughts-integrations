@@ -705,3 +705,21 @@ git push origin impl/106-exactly-once-replay
 > strict >3.0 elapsed on coarse timers -> fold `53c1f88` (>2.9 + comment);
 > the earlier stamps-read race was de-flaked in `40f2ac5`. Fold 1 maxgap
 > instrumentation `ad3ca04` (Step 2's CI input).
+
+> **PR B LADDER COMPLETE 2026-12-02 (controller-verified):** T1.5 ×3 (haiku-high
+> / sonnet-xhigh / haiku-max) → T3 Opus → T4 Fable cycle 1 → delta cycle 2 →
+> **delta cycle 3: CONVERGED** (fable session resumed; $3.05 — over cap,
+> ledgered). Folds: rung-1 `3ab95b8`+`f781ae0` (scheduler exit-yield finally +
+> 8 minors), rung-2 `cdffa41` (per-shape guards + watchdog baseline + tolerant
+> signature; minor 2 dropped per ruling), rung-3 `2ed84e0` (Host.batch error
+> propagation red-first + 6 minors), T3b `9390700` (depth-CM pairing +
+> determinism-guard comment scope), T3c `ceadca5` (by-construction stall
+> check + claim scoping + cites/counts), T4 `7093b93` (lane-level
+> hook-failure logger guard red-first + narrowed-range replay + 5 minors),
+> N1/N2 `5a12c7f` (guards keyed to session-seed set + conditional suffix).
+> G-DA now **240 OK**; SeededSchedulerTests **8**. DEFINITIVE D6.4 search at
+> `7093b93`: NO_VIOLATION, 6/6 shards, 518 s, counts byte-identical to the
+> pre-hardening run — with the lane-level hook-failure logger guard active
+> (zero search sessions logged a hook failure). Delta cycle 3 explicitly
+> leaves CI-at-final-head and the plan-note refresh to the controller; both
+> done in the same close-out.
