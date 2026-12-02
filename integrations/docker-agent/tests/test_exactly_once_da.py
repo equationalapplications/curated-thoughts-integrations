@@ -293,13 +293,17 @@ class ExactlyOnceTests(unittest.TestCase):
                   % (shape, self.SESSIONS, kinds[(None, None)],
                      self.from_brief, self.from_recall,
                      len(flag_facts & delivered), sorted(kinds.items(), key=str)))
+            # Vacuity guards, PER SHAPE (inside the loop): `from_brief` /
+            # `from_recall` reset each iteration, so an after-the-loop check
+            # would only see the second shape. BOTH shapes must exercise both
+            # boot sources.
+            self.assertGreater(self.from_brief, 0, "no brief-booted sessions ran (%s)" % shape)
+            self.assertGreater(self.from_recall, 0, "no recall-booted sessions ran (%s)" % shape)
         self.assertEqual(ran, 2 * self.SESSIONS,
                          "the free-running stress count is never cut")
-        # Vacuity guards: a regression to vacuity must fail loudly. The
-        # positional shape must exercise both boot sources; the flag_capable
-        # shape must additionally deliver at least one flag-matched fact.
-        self.assertGreater(self.from_brief, 0, "no brief-booted sessions ran")
-        self.assertGreater(self.from_recall, 0, "no recall-booted sessions ran")
+        # The flag-fact delivery guard is scoped to `flag_capable` only (the
+        # values still in scope are the last shape's): the positional shape
+        # legitimately delivers 0 flag-matched facts.
         self.assertGreater(len(flag_facts & delivered), 0,
                            "no flag-matched fact was delivered (flag_capable)")
         print("[coverage] test_free_running_batches_exactly_once: "
@@ -427,7 +431,7 @@ class SeededSchedulerTests(unittest.TestCase):
         `da.locked` calls use the real lock with no token, no trace event,
         no stamp — a full session's user-turn requests run with no stall."""
         def body(test, e, sched, host, fake):
-            test._install(sched)
+            old = test._install(sched)
             try:
                 t0 = time.monotonic()
                 # The FULL user-turn flow (plan Task 21 Step 1): several
@@ -450,7 +454,7 @@ class SeededSchedulerTests(unittest.TestCase):
                 test.assertEqual(sched.trace_tuples(), [])
                 test.assertEqual(sched.stamps, [])
             finally:
-                test._uninstall(sched, None)
+                test._uninstall(sched, old)
         self._run_scoped(0, 0, body)
 
     def test_determinism_same_seed_same_trace(self):
@@ -485,7 +489,10 @@ class SeededSchedulerTests(unittest.TestCase):
             try:
                 def holder(i):
                     with da.locked(path):
-                        time.sleep(3.0)
+                        # ~6 s: comfortably past the 2 s stubbed stall even
+                        # with 1 s watchdog ticks (detection time does not
+                        # depend on the sleep length).
+                        time.sleep(6.0)
                 t0 = time.monotonic()
                 with self.assertRaises(AssertionError) as cm:
                     sched.run_batch(holder, 1,
@@ -504,7 +511,7 @@ class SeededSchedulerTests(unittest.TestCase):
                 sched.uninstall()
             # (b) slow but yielding: gaps < stall, total > stall → no stall.
             # Own lock file: part (a)'s holder can still hold `s0.lock`
-            # (its 3 s sleep outlives the 2 s stall detection), and the real
+            # (its 6 s sleep outlives the 2 s stall detection), and the real
             # flock wait sits after the enter yield, so a contended file
             # would read as a stall here.
             path_b = os.path.join(e.wdir, "s1")

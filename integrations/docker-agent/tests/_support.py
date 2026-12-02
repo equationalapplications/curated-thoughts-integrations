@@ -94,6 +94,9 @@ class FakeCT:
         self.brief = brief
         self.brief_capable = (brief is not None) if brief_capable is None else brief_capable
         self.brief_fail = brief_fail   # failure class returned by run_brief
+        # Cached once per instance by `_call_match`: does the match callable
+        # accept a kind= argument? None = not inspected yet.
+        self._match_accepts_kind = None
 
     def has_brief_capability(self, path):
         self.calls.append(("brief_probe", None, None, None))
@@ -158,13 +161,20 @@ class FakeCT:
                 "corrections": [dict(c) for c in corr], "gate": "semantic-v1:test"}, None, sent
 
     def _call_match(self, text, kind):
-        # D6.1: pass kind= only when the callable accepts it (inspect.signature);
-        # one-argument callables keep working unchanged.
-        try:
-            accepts_kind = "kind" in inspect.signature(self.match).parameters
-        except (TypeError, ValueError):
-            accepts_kind = False
-        return self.match(text, kind=kind) if accepts_kind else self.match(text)
+        # D6.1: pass kind= only when the callable accepts it — a named `kind`
+        # parameter OR a catch-all **kwargs. The signature is inspected once
+        # per instance, not per match.
+        if self._match_accepts_kind is None:
+            try:
+                params = inspect.signature(self.match).parameters
+                self._match_accepts_kind = (
+                    "kind" in params
+                    or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                           for p in params.values()))
+            except (TypeError, ValueError):
+                self._match_accepts_kind = False
+        return (self.match(text, kind=kind) if self._match_accepts_kind
+                else self.match(text))
 
     def queries(self, kind="match"):
         return [c[1] for c in self.calls if c[0] == kind]
@@ -343,16 +353,16 @@ class SeededScheduler:
 
     # -- the da.locked wrapper ------------------------------------------
 
-    def locked(self, path):
+    def locked(self, path, *a, **kw):
         idx = getattr(self.local, "batch_index", None)
         if idx is None:
             # Pass-through: main thread (or any non-batch caller) — real
             # lock, no token, no yield, no trace event, no stamp.
-            return self._real_locked(path)
+            return self._real_locked(path, *a, **kw)
         base = os.path.basename(path) if path else None
         depth = getattr(self.local, "depth", 0)
         self.local.depth = depth + 1
-        real = self._real_locked(path)
+        real = self._real_locked(path, *a, **kw)
         sched = self
 
         @contextlib.contextmanager
@@ -418,7 +428,10 @@ class SeededScheduler:
             # anything. While the batch is live, check every second.
             while not done.wait(1.0):
                 with self._cond:
-                    last = self.stamps[-1] if self.stamps else self._t0
+                    # Baseline per batch: never let a PREVIOUS batch's final
+                    # stamp count toward THIS batch's stall clock (and keep
+                    # dump() offsets non-negative for earlier batches).
+                    last = max(self.stamps[-1], self._t0) if self.stamps else self._t0
                     if time.monotonic() - last >= self.sched_stall and not self._abort:
                         self._stall_locked()
 
