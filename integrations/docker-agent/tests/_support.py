@@ -163,20 +163,22 @@ class FakeCT:
                 "corrections": [dict(c) for c in corr], "gate": "semantic-v1:test"}, None, sent
 
     def _call_match(self, text, kind):
-        # D6.1: pass kind= only when the callable accepts it — a named `kind`
-        # parameter OR a catch-all **kwargs. The signature is inspected once
-        # per callable, keyed on the callable currently installed: a test
+        # D6.1: pass kind= only when the callable can actually BIND
+        # (text, kind=kind) — a bindable `kind` parameter (positional-or-keyword
+        # or keyword-only) or a **kwargs catch-all. A positional-only `kind`
+        # slot and a one-parameter callable that already receives the query in
+        # that slot (the pre-D6.1 contract) fall back to the query-only call;
+        # exceptions raised while RUNNING the script are the test's business
+        # and are never caught here. The binding trial is inspected once per
+        # callable, keyed on the callable currently installed: a test
         # reassigning `fake.match` after the first call gets a fresh
-        # inspection, never a stale answer.
+        # trial, never a stale answer.
         key = id(self.match)
         cached_key, accepts = self._match_sig_cache
         if cached_key != key:
             try:
-                params = inspect.signature(self.match).parameters
-                accepts = (
-                    "kind" in params
-                    or any(p.kind is inspect.Parameter.VAR_KEYWORD
-                           for p in params.values()))
+                inspect.signature(self.match).bind(text, kind=kind)
+                accepts = True
             except (TypeError, ValueError):
                 accepts = False
             self._match_sig_cache = (key, accepts)
@@ -366,6 +368,20 @@ class SeededScheduler:
         self._real_locked = ct_wisdom_da.locked
         self._cond = threading.Condition()
         self._t0 = 0.0
+        # Per-batch state, initialized so dump() is safe before the first
+        # run_batch — a pre-batch failure dump must not AttributeError over
+        # the original error (CR 4764431392). run_batch re-sets all of these
+        # per batch.
+        self._n = 0
+        self._parked = set()
+        self._ended = set()
+        self._neither = set()
+        self._turn = None
+        self._holder = None
+        self._abort = False
+        self._rng = None
+        self._pending = {}
+        self._store_state = None
 
     # -- install / uninstall -------------------------------------------
 
@@ -492,7 +508,19 @@ class SeededScheduler:
             # (rung-3 minor 5).
             wd.start()
             for t in threads:
-                t.start()
+                try:
+                    t.start()
+                except BaseException:
+                    # Startup failure (e.g. can't start a new thread): a
+                    # worker already parked waits for a pick that can never
+                    # come (parked + ended never reaches n) until the
+                    # watchdog fires at sched_stall. Abort immediately so
+                    # parked workers exit with _Stalled, and surface the
+                    # ORIGINAL startup exception (CR 4764431383).
+                    with self._cond:
+                        self._abort = True
+                        self._cond.notify_all()
+                    raise
             # Bounded joins: never a bare join() — loop with a timeout,
             # checking `stalled` and watchdog liveness each round.
             for t in threads:

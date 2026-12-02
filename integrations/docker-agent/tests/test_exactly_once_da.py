@@ -541,6 +541,58 @@ class ExactlyOnceTests(unittest.TestCase):
         finally:
             e.cleanup()
 
+    def test_match_callable_binding_trial_gates_kind(self):
+        """CR 4764431372 (CodeRabbit CHILL minor): `_call_match` gates the
+        `kind=` argument on a signature BIND of `(text, kind=kind)`, not on
+        parameter-name inspection. A one-parameter callable that already
+        receives the query in that slot (the pre-D6.1 contract) and a
+        positional-only `kind` slot both keep the query-only call; a
+        bindable callable still receives `kind=` (D6.1 passthrough); and an
+        exception raised while RUNNING the script propagates — only bind
+        failures are swallowed."""
+        fake = FakeCT()
+        seen = []
+
+        # The finding's exact example: a valid query-only script whose only
+        # parameter is named `kind`. The old name-based check read it as
+        # kind-accepting and crashed the two-argument call with TypeError.
+        def query_only(kind):
+            seen.append(("query-only", kind))
+            return [fact("f01")]
+
+        fake.match = query_only
+        self.assertEqual(fake._call_match("query text", "path"),
+                         [fact("f01")])
+        self.assertEqual(seen, [("query-only", "query text")])
+
+        # Positional-only `kind` slot: `kind` cannot bind by keyword, so the
+        # call stays query-only (the script's default kind marker survives).
+        def positional_kind(query, kind="none", /):
+            seen.append(("positional", query, kind))
+            return []
+
+        fake.match = positional_kind  # cache is keyed per installed callable
+        self.assertEqual(fake._call_match("q2", "path"), [])
+        self.assertEqual(seen[-1], ("positional", "q2", "none"))
+
+        # A bindable callable still receives kind=.
+        def with_kind(query, kind=None):
+            seen.append(("with-kind", kind))
+            return [fact("f02")]
+
+        fake.match = with_kind
+        self.assertEqual(fake._call_match("q3", "user_stated"),
+                         [fact("f02")])
+        self.assertEqual(seen[-1], ("with-kind", "user_stated"))
+
+        # Bind failure only — script exceptions are the test's business.
+        def raising(query, kind=None):
+            raise ValueError("script boom")
+
+        fake.match = raising
+        with self.assertRaises(ValueError):
+            fake._call_match("q4", "path")
+
 
 class SeededSchedulerTests(unittest.TestCase):
     """D6.2 self-tests: the seeded cooperative scheduler (Testing item 8).
@@ -669,27 +721,35 @@ class SeededSchedulerTests(unittest.TestCase):
             finally:
                 sched.uninstall()
             # (b) slow but yielding: gaps < stall, total > stall → no stall.
-            # stall=5 with the 1.0 s sleeps: each ~1 s gap sits well under
-            # the 5 s detection bound (the 2 s margin flaked twice), and
-            # the ~3 s total stays well under any watchdog timeout. Own
-            # lock file: part (a)'s holder can still hold `s0.lock` (its
-            # 6 s sleep outlives the 2 s stall detection), and the real
-            # flock wait sits after the enter yield, so a contended file
-            # would read as a stall here.
+            # stall=5 with 1.0 s sections: each ~1 s gap sits well under the
+            # 5 s detection bound (the 2 s margin flaked twice), while the
+            # ~6 s total EXCEEDS sched_stall — a watchdog keyed on total
+            # batch age instead of the last progress event would falsely
+            # fail here, which is exactly what this part exists to rule out
+            # (CR 4764431393; the old 3-section case stayed under the
+            # threshold and passed for the wrong reason). Own lock file:
+            # part (a)'s holder can still hold `s0.lock` (its 6 s sleep
+            # outlives the 2 s stall detection), and the real flock wait
+            # sits after the enter yield, so a contended file would read as
+            # a stall here.
             path_b = os.path.join(e.wdir, "s1")
             sched2 = self._sched(1, 0, stall=5)
             sched2.install()
             try:
                 def slow(i):
-                    for _ in range(3):
+                    for _ in range(6):
                         with da.locked(path_b):
                             time.sleep(1.0)
                 t0 = time.monotonic()
                 sched2.run_batch(slow, 1)
-                # 3 sleeps x ~1 s; strict > 3.0 flakes on Windows' coarse timers
-                self.assertGreater(time.monotonic() - t0, 2.9)
+                elapsed = time.monotonic() - t0
+                # 6 sections x ~1 s ≈ 6 s > stall=5: over the threshold in
+                # total while every gap stays ~1 s. The sleeps lower-bound
+                # the total, so the strict > is safe on Windows' coarse
+                # timers.
+                self.assertGreater(elapsed, sched2.sched_stall)
                 events = [ev for (_t, ev, _l) in sched2.trace_tuples() if ev == "enter"]
-                self.assertEqual(len(events), 3)
+                self.assertEqual(len(events), 6)
                 self.assertFalse(sched2.stalled.is_set())
             finally:
                 sched2.uninstall()
@@ -723,6 +783,53 @@ class SeededSchedulerTests(unittest.TestCase):
                 sched3.uninstall()
         finally:
             e.cleanup()
+
+    def test_dump_safe_before_first_batch(self):
+        """CR 4764431392 (CodeRabbit CHILL minor): `dump()` must not
+        AttributeError before the first `run_batch` — a failure surfacing
+        before any batch (e.g. the first `Host.request` finding duplicate
+        facts) dumps scheduler diagnostics instead of masking the original
+        error. `run_batch` still re-sets every per-batch field itself."""
+        sched = self._sched(3, 1)
+        out = sched.dump()
+        self.assertIn("seed=3 sched_seed=1 batch_no=0", out)
+        self.assertIn("holder=", out)
+        self.assertIn("parked=[]", out)
+        self.assertIn("trace=[]", out)
+
+    def test_worker_startup_failure_aborts_parked_workers(self):
+        """CR 4764431383 (CodeRabbit CHILL minor): when worker 1's
+        `t.start()` fails after worker 0 already parked at its start yield,
+        the scheduler aborts immediately (worker 0 can never be picked:
+        `parked + ended` never reaches n) and surfaces the ORIGINAL startup
+        exception — instead of hanging until the watchdog converts the hang
+        into a misleading stall report."""
+        sched = self._sched(0, 0, stall=3)
+        real_start = threading.Thread.start
+        starts = []
+
+        def counting_start(self):
+            starts.append(self)
+            if len(starts) == 3:  # watchdog, worker 0, worker 1
+                # The finding's exact scenario: worker 0 parks FIRST, then
+                # the later start fails.
+                deadline = time.monotonic() + 5.0
+                with sched._cond:
+                    while not sched._parked and time.monotonic() < deadline:
+                        sched._cond.wait(0.05)
+                raise RuntimeError("start failed")
+            return real_start(self)
+
+        threading.Thread.start = counting_start
+        try:
+            with self.assertRaises(RuntimeError) as cm:
+                sched.run_batch(lambda i: time.sleep(60), 2)
+        finally:
+            threading.Thread.start = real_start
+        self.assertEqual(str(cm.exception), "start failed",
+                         "the original startup exception, not a stall")
+        self.assertTrue(sched._abort, "abort mode armed for parked workers")
+        self.assertFalse(sched.stalled.is_set(), "a stall was NOT the failure")
 
     def test_lock_body_exception_keeps_yields(self):
         """A body exception raised INSIDE `da.locked` and caught by the hook's
