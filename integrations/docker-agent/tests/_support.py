@@ -465,6 +465,10 @@ class SeededScheduler:
         finally:
             done.set()
             wd.join(timeout=5.0)
+        # By construction: a `_Stalled` swallowed by production `handle`'s
+        # `except Exception` can never silently pass the batch.
+        if self.stalled.is_set():
+            raise AssertionError("scheduler stalled: " + self.dump())
         if self.errors:
             detail = "; ".join("thread %d: %r" % (i, exc)
                                for i, exc in sorted(self.errors.items()))

@@ -588,6 +588,10 @@ git push origin impl/106-exactly-once-replay
 > thread-1 end assertion relaxed to ran-and-ended, watchdog + thread
 > starts moved inside `run_batch`'s `try`. G-DA now **238 tests OK**
 > (237 + the rung-3 red-first test); SeededSchedulerTests = 6.
+> **Fold note (T3c 2026-12-01, counts current):** SeededSchedulerTests is
+> now **7** (rung 1 added the lock-body-exception test; T3b added the
+> never-entered test) and G-DA is **239 OK** (235 at Task 19, 236 at
+> Task 20, 237 at rung-1, 238 at rung-3, 239 at T3b).
 
 ---
 
@@ -611,7 +615,8 @@ git push origin impl/106-exactly-once-replay
 
 > **DONE 2026-12-01 (controller-verified):** commit `e691809` (1 file
 > +143/-33, byte-exact msg, ls-remote == HEAD). Controller re-runs: G-DA
-> **236 OK** exit 0; scheduled-lane determinism BYTE-EQUAL across two
+> **236 OK** exit 0 (239 as of the T3c fold 2026-12-01); scheduled-lane
+> determinism BYTE-EQUAL across two
 > controller runs (sched_seed 0/1 → 77/75·14·23 and 114/112; aggregates
 > 152/226 identical); free-running lane wobbles as designed (285/282).
 > Env-parse gate: `CT_EO_SCHED_SEEDS=x` → ValueError at setUpClass.
@@ -683,6 +688,10 @@ git push origin impl/106-exactly-once-replay
 12. **Plan-time cite verification** — every file:line carried into Tasks 1-21 was read at `65f4065` and matched the spec, except the items listed as "not pre-verified" in Task 0 Step 1 (those are carried only into Task 0, plus `ct_wisdom_da.py:405-409` in Task 9, flagged there). No spec cite was found to disagree with the tree; the only wording gap is item 3 above.
 
 > **Task 21 progress note 2026-12-01 (controller-verified):** Steps 1-4 done.
+> **T3c fold:** the final D6.4 search was re-run at `9390700` — 6/6 shards
+> rc=0, 370 s, NO_VIOLATION, counts byte-identical to the `606b258`
+> pre-hardening run (the scheduler fixes are non-path-changing at search
+> scale); log `.superpowers/sdd/106-exactly-once/d64-search.log`.
 > Step 2: longest trace gap 0.172s (windows-3.13) -> 10x = 1.72s; SCHED_STALL=120
 > passes (no raise, no follow-up commit). Step 3: slowest before macos-3.9
 > 32.51s -> budget 130.04s; after 36.36s — every runner under 4x, no seed cut.

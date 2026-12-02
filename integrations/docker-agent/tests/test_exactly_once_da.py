@@ -118,7 +118,7 @@ class Host:
         if errors:
             # A dead batch thread must fail the batch loudly, never fall
             # back to the raw tool_response (rung-3 MAJOR).
-            detail = "; ".join("thread %d (index %d): %r" % (i, i, exc)
+            detail = "; ".join("thread (index %d): %r" % (i, exc)
                                for i, exc in sorted(errors.items()))
             raise AssertionError(
                 "batch thread(s) raised (completion order=%r): %s"
@@ -235,7 +235,10 @@ class ExactlyOnceTests(unittest.TestCase):
         """D6.3: run the randomized lane under the seeded scheduler, once per
         schedule seed: session seeds `self.session_seeds` x `self.sched_seeds`.
         Returns the aggregated `kinds` Counter; per-(sched_seed) wall time is
-        printed so Step M can compute the CI budget."""
+        printed so Step M can compute the CI budget. Scope of the replay
+        claim: (seed, sched_seed) replays exactly within the same sweep
+        order; module caches carry across sessions by design (resetting
+        per session would change baseline counts)."""
         from _support import SeededScheduler
         global _SCHEDULER
         self.flag_facts, self.delivered = set(), set()
@@ -464,7 +467,7 @@ class SeededSchedulerTests(unittest.TestCase):
         sched.uninstall()
         _SCHEDULER = old
 
-    def _mini_session(self, e, host, fake, seed, sid, n_batches=3):
+    def _mini_session(self, e, host, fake, sid, n_batches=3):
         """A deterministic small session: user turn, then `n_batches`
         request+batch cycles, one final request. Returns nothing; the
         scheduler's trace and the fake's `kinds` are read by the caller."""
@@ -484,7 +487,7 @@ class SeededSchedulerTests(unittest.TestCase):
             old = test._install(sched)
             try:
                 t0 = time.monotonic()
-                # The FULL user-turn flow (plan Task 21 Step 1): several
+                # The FULL user-turn flow (plan Task 19 Step 1): several
                 # user_prompt_submit + request cycles plus a final request.
                 # `_mini_session`'s batch cycles cannot run here: without a
                 # live scheduled batch they are not a pass-through scenario
@@ -716,7 +719,7 @@ class SeededSchedulerTests(unittest.TestCase):
         capture trace + kinds."""
         old = test._install(sched)
         try:
-            test._mini_session(e, host, fake, 7, "s7")
+            test._mini_session(e, host, fake, "s7")
         finally:
             test._uninstall(sched, old)
         return {"trace": sched.trace_tuples(), "kinds": list(fake.kinds)}
