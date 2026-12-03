@@ -6,6 +6,11 @@
 
 - Added: the fourth shipped skill, `curated-thoughts-areas`: create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
 
+## 0.5.2 — 2026-12-02
+
+- Security: `vite` lockfile refreshed to 6.4.6 (newest mature release) under the existing `^6.4.3` range, clearing Dependabot alert #38 (medium; vite 6.4.6 published 2026-11-09, 23 days — past the 14-day gate).
+- Note: Dependabot alert #45 (`tar` high, vulnerable ≥ 7.5.22 < 8.0.0) stays OPEN by necessity: `tar@8.0.0` — the only fixed version — breaks `node-gyp@12` native builds ("TypeError: extract needs input or file" while extracting node headers), CI-proven on this lane; `better-sqlite3` cannot compile with it. Revisit when node-gyp ships tar@8 compatibility. Lockfile regenerated; manifest+lockfile-only change.
+
 ## 0.5.1 — 2026-12-01
 
 - Fixed: path targets are sent untrimmed through `ct-wisdom-core` — the `--path=` value is the computed target. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
