@@ -41,7 +41,7 @@ const COMPAT = JSON.parse(readFileSync(join(HERE, 'compatibility.json'), 'utf8')
   };
 };
 const BLOCK_HEADING = '## Curated Thoughts';
-const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'];
+const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'];
 // Each opencode invocation carries its own budget (`RUN_TIMEOUT_MS`), and
 // each test a whole-test budget (`TEST_TIMEOUT_MS`) sized to cover its
 // sequential spawns: the heaviest test (wisdom live delivery) makes four,

@@ -89,6 +89,7 @@ const SKILL_NAMES: readonly string[] = [
   'curated-thoughts-usage',
   'curated-thoughts-ops',
   'curated-thoughts-sidecar',
+  'curated-thoughts-areas',
 ];
 // The mcp entry shape the installer writes (registration.ts's McpEntry).
 const EXPECTED_MCP_TYPE = 'local';

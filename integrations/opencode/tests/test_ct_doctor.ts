@@ -100,6 +100,7 @@ function makeRegistrationFixture(
     'curated-thoughts-usage',
     'curated-thoughts-ops',
     'curated-thoughts-sidecar',
+    'curated-thoughts-areas',
   ]) {
     mkdirSync(join(skillsDir, name), { recursive: true });
     writeFileSync(join(skillsDir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n`);

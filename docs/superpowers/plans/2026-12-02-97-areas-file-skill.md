@@ -65,9 +65,10 @@ awaiting owner go.
   paths (§4). No matching logic, no thresholds (D2 tail).
 - **Task 3 — Ship the four copies.** `cp` the canonical byte-for-byte to
   deepseek / opencode / openclaw `skills/curated-thoughts-areas/SKILL.md`;
-  claude-code gets its own copy at `skills/areas/SKILL.md` with
-  `name: areas` (the ONE allowed divergence, per D1/D5's zero-regions
-  rule — everything after frontmatter byte-identical). `cmp` gates for
+  claude-code gets its own copy at `skills/areas/SKILL.md` that OMITS the
+  frontmatter `name:` key entirely (directory-name fallback, per its
+  suite's `test_frontmatter_drops_the_name_key`; D3) — everything after
+  frontmatter byte-identical. `cmp` gates for
   the four prefixed copies + frontmatter diff gate for claude-code.
   Green run: parity + registration pins from Task 1 go green.
 - **Task 4 — deepseek `apply()` registration.** MOD
@@ -114,7 +115,8 @@ awaiting owner go.
 - [ ] Step 0 found no citation drift (or drift was STOP-ped and reported)
 - [ ] Red run output recorded before any SKILL.md existed
 - [ ] `cmp` byte-parity green for deepseek/opencode/openclaw vs hermes
-- [ ] claude-code copy: byte-identical except the frontmatter `name:` line
+- [ ] claude-code copy: byte-identical body, frontmatter `name:` key
+      omitted
 - [ ] `test_index.ts` registers exactly four names; `src/` diff is only
       `integrations/deepseek/src/index.ts`
 - [ ] Five version bumps match D6's table; README table mirrors;

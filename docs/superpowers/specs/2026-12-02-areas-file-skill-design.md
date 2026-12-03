@@ -130,7 +130,11 @@ The names are owner-confirmed (approve-with-amendments ruling,
 register the fourth skill the same way they register the existing three
 (deepseek `apply()` registration in `integrations/deepseek/src/index.ts`
 [V], openclaw via its `manifest.skills` parent-directory declaration
-[V], hermes and opencode on-disk `skills/` discovery [V]).
+[V], hermes via its plugin `SKILLS` tuple + `register()` loop in
+`integrations/hermes/__init__.py` [V — T1.5-r1 correction: hermes does
+NOT discover skills from the on-disk tree alone; the tuple is the
+registration surface], opencode on-disk `skills/` discovery plus its
+installer/doctor runtime lists [V]).
 
 ### D2. The skill body: instructions only, CT-anchored
 
@@ -213,11 +217,14 @@ file feeds CT's matcher, and the check reads CT's own verdict.
 ### D3. Frontmatter and discovery
 
 Each copy carries frontmatter in the shipped skills' existing shape:
-`name` (the directory name, D1) and a one-line `description`: "Use when
-setting up or maintaining a repo's Curated Thoughts areas file
-(.ct-areas.yaml)". No new tool registration, no hook, no code path
-anywhere — the deliverable is five SKILL.md files plus the test and
-version mechanics below.
+a one-line `description`: "Use when setting up or maintaining a repo's
+Curated Thoughts areas file (.ct-areas.yaml)" — plus a `name` key equal
+to its directory name (D1) on the four prefixed hosts; the claude-code
+copy OMITS the `name` key entirely (Claude Code falls back to the
+directory name, and its parity suite asserts `name` is dropped —
+`test_skills_content.py:113-123` [V]). No new tool registration, no
+hook, no code path anywhere — the deliverable is five SKILL.md files
+plus the test and version mechanics below.
 
 ### D4. No compat surface changes
 
@@ -291,6 +298,11 @@ records the placement for when packs land.
 
 - NEW `integrations/{hermes,deepseek,opencode,openclaw}/skills/curated-thoughts-areas/SKILL.md`
 - NEW `integrations/claude-code/skills/areas/SKILL.md`
+- MOD `integrations/hermes/__init__.py` — the plugin `SKILLS` tuple gains
+  the fourth name (the hermes runtime registration surface — a list
+  entry; T1.5-r1 BLOCKER fix)
+- MOD `integrations/opencode/scripts/ct_doctor.ts` — the doctor's
+  `SKILL_NAMES` check list gains the fourth name (a list entry)
 - MOD `integrations/claude-code/tests/test_skills_content.py` (D5)
 - MOD `integrations/deepseek/tests/test_skills_content.ts` (D5)
 - MOD `integrations/deepseek/src/index.ts` — the `apply()` skill
@@ -302,6 +314,8 @@ records the placement for when packs land.
   `registers all three skills` / `toHaveLength(3)` pin becomes four
   (sweep-discovered Task 1 addition: the resilience suite carries its own
   count pin)
+- MOD `integrations/deepseek/tests/test_build_output.ts` — its built-
+  package skill list gains the fourth name (T1.5-r1)
 - NEW `integrations/opencode/tests/host/fixtures/skills/curated-thoughts-areas/SKILL.md`
   — the install-sandbox fixture skill joins the fixture tree (sweep-
   discovered Task 1 addition: `install_sandbox.ts`'s `makePackage` reads
@@ -311,10 +325,26 @@ records the placement for when packs land.
   `openclaw.plugin.json` needs NO edit: its `manifest.skills` is the
   single parent `skills` directory, which the fourth skill joins
   automatically.
+- MOD `integrations/openclaw/tests/test_skills_content.ts` — its
+  `SKILL_NAMES` list gains the fourth name (T1.5-r1), adding the areas
+  parity pins
 - MOD `integrations/opencode/tests/install_sandbox.ts` (`SKILLS` [V:33])
   and `integrations/opencode/tests/test_archive.ts` (the shipped-tree
   list [V:173-175]); their suites gain the D5 byte-parity assertion vs
   the hermes copy
+- MOD `integrations/opencode/tests/test_registration.ts`,
+  `integrations/opencode/tests/test_skills_content.ts`,
+  `integrations/opencode/tests/test_ct_doctor.ts`,
+  `integrations/opencode/tests/test_install.ts` — remaining three-pins
+  become four (T1.5-r1)
+- MOD `integrations/opencode/tests/e2e/e2e.sh` — the installed-skills
+  loop gains the fourth name (T1.5-r1)
+- MOD `integrations/opencode/tests/host/contract.test.ts` — its
+  `SKILL_NAMES` gains the fourth name (T1.5-r1)
+- NEW `integrations/hermes/tests/test_plugin_registration.py` — pins
+  that `register()` hands all four skills to the host and that the
+  `SKILLS` tuple matches the shipped tree (T1.5-r1 BLOCKER regression
+  pin)
 - MOD `integrations/hermes/tests/test_install.py` — one more shipped-skill
   assertion beside the usage-skill one [V:129-130]
 - MOD five integrations' manifests/changelogs + `README.md` (D6)
@@ -342,13 +372,16 @@ names each file).
    command) pass on all three CI runners via the draft PR matrix.
 5. **No runtime code.** `git diff --stat` shows no changes outside
    `skills/`, `tests/`, manifests, changelogs and `README.md` EXCEPT the
-   host registration touch points — a list entry each, no logic:
+   host registration/check surfaces — a list entry each, no logic:
    `integrations/deepseek/src/index.ts` (the `apply()` skill-registration
-   arrays) and `integrations/opencode/scripts/registration.ts`
-   (`SKILL_NAMES`, the installer's copy-plan source — sweep-discovered,
-   Addendum 6). The PR still carries no runtime logic. (Supersedes the
-   earlier "no code deltas" wording, which contradicted D1 — owner
-   amendment 4, 2026-12-02.)
+   arrays), `integrations/opencode/scripts/registration.ts`
+   (`SKILL_NAMES`, the installer's copy-plan source),
+   `integrations/opencode/scripts/ct_doctor.ts` (the doctor's present-
+   skills check list), and `integrations/hermes/__init__.py` (the plugin
+   `SKILLS` tuple — the registration surface itself). The last two were
+   sweep-discovered at T1.5-r1 (Addendum 5). The PR still carries no
+   runtime logic. (Supersedes the earlier "no code deltas" wording,
+   which contradicted D1 — owner amendment 4, 2026-12-02.)
 
 ## Alignment with INTENT.md
 
@@ -418,8 +451,12 @@ reported to the owner with this revision and are called out inline.
    `scripts/registration.ts:73` `SKILL_NAMES` feeds the install
    proposal (`registration.ts:692`) and gains the fourth name — a list
    entry, no logic. Test plan 5's src-touch allowance therefore covers
-   TWO files: `integrations/deepseek/src/index.ts` and
-   `integrations/opencode/scripts/registration.ts`. The no-runtime-logic
+   FOUR files (extended at T1.5-r1): `integrations/deepseek/src/index.ts`,
+   `integrations/opencode/scripts/registration.ts`,
+   `integrations/opencode/scripts/ct_doctor.ts`, and
+   `integrations/hermes/__init__.py` (the plugin `SKILLS` tuple — the
+   registration surface itself; the r1 BLOCKER: without it the hermes
+   skill ships to disk but never registers). The no-runtime-logic
    rule is unaffected. Opencode's skills-content suite also pins
    MCP-tool-surface terms (`shared/compat.yaml`, `curated_add_wisdom`)
    per skill; the areas skill is consultative (CLI-pointing, no MCP

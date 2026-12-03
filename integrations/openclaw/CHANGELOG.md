@@ -4,7 +4,7 @@
 
 ## 0.6.0 — 2026-12-02
 
-- Added: the fourth shipped skill, `curated-thoughts-areas` (`areas` under Claude Code): create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
+- Added: the fourth shipped skill, `curated-thoughts-areas` : create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
 
 ## 0.5.1 — 2026-12-01
 
