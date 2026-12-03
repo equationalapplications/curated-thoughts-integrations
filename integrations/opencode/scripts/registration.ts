@@ -70,7 +70,7 @@ export { loaderTarget };
 
 export const MCP_NAME = 'curated-thoughts';
 export const SIDECAR_COMMAND: readonly string[] = [SIDECAR_NAME, '--mcp'];
-export const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'] as const;
+export const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'] as const;
 export const CONFIG_SCHEMA_URL = 'https://opencode.ai/config.json';
 export const LOADER_FILENAME = 'curated-thoughts.js';
 

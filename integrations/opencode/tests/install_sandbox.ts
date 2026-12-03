@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 export const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const FIXTURE_SKILLS = join(PKG_ROOT, 'tests', 'host', 'fixtures', 'skills');
-export const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'];
+export const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'];
 
 export interface Sandbox {
   root: string;

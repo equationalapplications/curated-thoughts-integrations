@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SKILLS_DIR = join(PKG_ROOT, 'skills');
 
-const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'] as const;
+const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'] as const;
 
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 // Only these frontmatter keys are recognized by OpenCode's skill loader.
@@ -87,7 +87,10 @@ describe('packaged skills', () => {
         // Terms pinned per plan Step 6.2: routing reminders, sidecar-mediated
         // writes, provenance, OKF. Each skill pins the terms it actually
         // carries (the Hermes original is the reference; the byte-identical
-        // test below covers usage/sidecar verbatim).
+        // test below covers usage/sidecar verbatim). The areas skill is
+        // consultative — it points at the `ct` CLI, not the MCP tool
+        // surface — so it legitimately carries neither term and is exempt.
+        if (name === 'curated-thoughts-areas') return;
         expect(body).toContain('shared/compat.yaml');
         expect(body).toContain('curated_add_wisdom'); // the tier/write-path signal
       });

@@ -8,7 +8,7 @@ const manifest = JSON.parse(readFileSync(join(ROOT, 'openclaw.plugin.json'), 'ut
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const ciManifest = readFileSync(join(ROOT, 'integration.yaml'), 'utf8');
 
-const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'];
+const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'];
 
 describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () => {
   it('identifies the plugin as curated-thoughts', () => {
@@ -16,7 +16,7 @@ describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () =
     expect(typeof manifest.configSchema).toBe('object');
   });
 
-  it('declares skill directories that contain all three skills', () => {
+  it('declares skill directories that contain all four skills', () => {
     expect(Array.isArray(manifest.skills)).toBe(true);
     for (const dir of manifest.skills as string[]) {
       for (const name of SKILLS) {
@@ -40,6 +40,25 @@ describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () =
   it('is a startup hook plugin', () => {
     expect(manifest.activation.onStartup).toBe(true);
     expect(manifest.activation.onCapabilities).toContain('hook');
+  });
+});
+
+describe('shipped skills match Hermes byte-for-byte (D5 parity, areas skill)', () => {
+  // D5: every shipped body is byte-identical to the Hermes canonical once
+  // frontmatter is stripped. The areas skill is authored with ZERO
+  // harness-specific regions, so no normalization applies — this is the
+  // strongest form of the contract, and it keeps the openclaw copy from
+  // drifting silently (it previously only had an existence check).
+  const HERMES_SKILLS_ROOT = join(ROOT, '..', 'hermes', 'skills');
+
+  function stripFrontmatter(content: string): string {
+    return content.replace(/^---\n[\s\S]*?\n---\n?/, '');
+  }
+
+  it('curated-thoughts-areas/SKILL.md body matches Hermes byte-for-byte', () => {
+    const ours = readFileSync(join(ROOT, 'skills', 'curated-thoughts-areas', 'SKILL.md'), 'utf8');
+    const theirs = readFileSync(join(HERMES_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8');
+    expect(stripFrontmatter(ours)).toBe(stripFrontmatter(theirs));
   });
 });
 

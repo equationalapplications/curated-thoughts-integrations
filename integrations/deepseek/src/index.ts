@@ -73,6 +73,7 @@ const SKILL_NAMES = [
   'curated-thoughts-usage',
   'curated-thoughts-ops',
   'curated-thoughts-sidecar',
+  'curated-thoughts-areas',
 ] as const;
 
 type SkillName = (typeof SKILL_NAMES)[number];
@@ -84,6 +85,8 @@ const SKILL_DESCRIPTIONS: Record<SkillName, string> = {
     'Operator-facing: doctor, pre-flight, brain import/export, sidecar management, OKF frontmatter hygiene.',
   'curated-thoughts-sidecar':
     'Sidecar-level: tier semantics, MCP handshake details, evidence / provenance mechanics, respawn behavior.',
+  'curated-thoughts-areas':
+    'Set up or maintain the Curated Thoughts areas file (.ct-areas.yaml): draft and confirm areas, register through ct wisdom areas set, keep current, check.',
 };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -101,7 +104,8 @@ function findSkillsRoot(start: string): string {
     if (
       existsSync(join(candidate, 'curated-thoughts-usage', 'SKILL.md')) &&
       existsSync(join(candidate, 'curated-thoughts-ops', 'SKILL.md')) &&
-      existsSync(join(candidate, 'curated-thoughts-sidecar', 'SKILL.md'))
+      existsSync(join(candidate, 'curated-thoughts-sidecar', 'SKILL.md')) &&
+      existsSync(join(candidate, 'curated-thoughts-areas', 'SKILL.md'))
     ) {
       return candidate;
     }

@@ -329,10 +329,11 @@ describe('apply', () => {
     expect(on.content).toEqual(off.content);
   });
 
-  it('registers three skills', () => {
+  it('registers four skills', () => {
     apply(m.ctx as unknown as Parameters<typeof apply>[0], {} as Parameters<typeof apply>[1]);
     const names = m.skillRegistrations.map((s) => s.name).sort();
     expect(names).toEqual([
+      'curated-thoughts-areas',
       'curated-thoughts-ops',
       'curated-thoughts-sidecar',
       'curated-thoughts-usage',
