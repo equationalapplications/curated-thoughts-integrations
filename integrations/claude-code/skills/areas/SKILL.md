@@ -89,9 +89,13 @@ not a follow-up. Two maintenance paths:
    at match/check time and `set` stores nothing to refresh.
 2. `ct wisdom areas set --hub <id> --stdin --file <abs> --force --yes` is
    for replacing the whole file through CT's validated authoring path —
-   restructurings, or redoing a failed registration. `--force` is required
-   here (the target exists), and the new candidate again travels on stdin
-   or inline pairs — never hand-edit the file and then call `areas set`.
+   restructurings, or redoing a failed registration. The same
+   confirmation gate as a first-time write applies, and more: show the
+   replacement YAML in chat and get the developer to confirm the areas
+   and the hub id BEFORE running `--force --yes` — it overwrites the
+   developer's existing file wholesale. `--force` is required here (the
+   target exists), and the new candidate again travels on stdin or
+   inline pairs — never hand-edit the file and then call `areas set`.
 
 ## Checking
 

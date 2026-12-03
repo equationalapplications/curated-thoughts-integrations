@@ -521,7 +521,7 @@ export function apply(ctx: Context, config: Config): void {
     return decision;
   });
 
-  // (4) Skills. dsh skills are kebab-case Markdown; the three SKILL.md files
+  // (4) Skills. dsh skills are kebab-case Markdown; the four SKILL.md files
   // are ported verbatim from Hermes — the content is agent-generic and dsh
   // reads the same Markdown. Each is registered via the runtime skills
   // provider so dsh surfaces them in <available_skills>.
@@ -548,7 +548,7 @@ export function apply(ctx: Context, config: Config): void {
       });
     } catch (error) {
       // Host API variance: a register() that rejects one skill must not take
-      // the other two down with it.
+      // the other three down with it.
       console.warn(`curated-thoughts: could not register skill ${name}:`, error);
     }
   }

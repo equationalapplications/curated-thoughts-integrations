@@ -74,7 +74,8 @@ msg 1577843837643137207); review ladder in progress (T1.5 r1-r2 folded).
 - **Task 4 — deepseek `apply()` registration.** MOD
   `integrations/deepseek/src/index.ts`: the skill-registration array
   gains the fourth name (list entry only, no logic). Gate: `test_index.ts`
-  pin green; grep shows no other `src/` change repo-wide.
+  pin green; grep shows no `src/` change beyond the four sanctioned
+  list-entry files.
 - **Task 5 — Versions (D6).** Five minor bumps exactly per the D6 table:
   each touched integration's `integration.yaml` (+ `plugin.yaml` mirror
   where the host carries one), `CHANGELOG.md` `Added:` entries naming the
@@ -96,11 +97,14 @@ msg 1577843837643137207); review ladder in progress (T1.5 r1-r2 folded).
   docker-agent gets nothing (D6/D7). #98 is not touched (scope note).
 - **Byte parity.** The hermes copy is canonical. The four prefixed copies
   are `cp`-identical — never hand-edited. The claude-code copy diverges
-  ONLY in its frontmatter `name:` line. The authored body carries zero
+  ONLY by omitting the frontmatter `name:` key. The authored body carries zero
   harness-specific regions (D5), so the parity suites normalize nothing.
-- **No runtime code.** The only `src/` touch in the whole PR is
-  deepseek's `apply()` registration-array entry (Test plan 5). Anything
-  else under `src/` is a STOP-and-report defect.
+- **No runtime logic.** The `src/` touches in this PR are exactly the
+  four sanctioned registration/check list-entry files (spec Test plan 5
+  + Addendum 5, as extended at T1.5-r1/r2): deepseek's `apply()`
+  registration arrays, opencode's `registration.ts` + `ct_doctor.ts`,
+  and hermes' `__init__.py` SKILLS tuple. List entries only — anything
+  beyond them under `src/` is a STOP-and-report defect.
 - **Tests before bodies (TDD).** Task 1 writes every test-side pin red
   before Task 2/3 create the files; the red run names its failures.
 - **Push form:** `git push origin spec/97-areas-file-skill`. PR #121
@@ -118,12 +122,14 @@ msg 1577843837643137207); review ladder in progress (T1.5 r1-r2 folded).
 - [ ] claude-code copy: byte-identical body, frontmatter `name:` key
       omitted
 - [ ] `test_index.ts` registers exactly four names; `src/` diff is only
-      `integrations/deepseek/src/index.ts`
+      the four sanctioned registration/check list-entry files (spec
+      Test plan 5 + Addendum 5)
 - [ ] Five version bumps match D6's table; README table mirrors;
       docker-agent untouched
 - [ ] All local suites green; #121 CI matrix green on the pushed head
 - [ ] `git diff --stat` matches Test plan 5 exactly
 - [ ] PR title/body updated via REST
-- [ ] **GATE:** Tasks 0–6 execute only on the owner's explicit go on this
-      plan — never before. This commit presents the plan; execution is
-      the next session's first move after that go.
+- [ ] **GATE:** Tasks 0–6 executed on the owner's explicit go (received
+      2026-12-02, msg 1577843837643137207). Merge gate: the ladder must
+      be resolved and the sweep additions (Addendum 5) presented
+      explicitly for the owner's acknowledgment before any merge word.

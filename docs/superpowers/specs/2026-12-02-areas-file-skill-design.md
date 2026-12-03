@@ -195,10 +195,15 @@ the existing byte-parity regime (D5). Sections:
    the file fresh at match/check time and `set` stores nothing to
    refresh; (ii) `ct wisdom areas set --hub <id> --stdin --file <abs>
    --force --yes` is for replacing the whole file through CT's validated
-   authoring path — restructurings, or redoing a failed registration per
-   set's own recovery text; `--force` is REQUIRED here (the target
-   exists), and the new candidate again travels on `--stdin` or inline
-   pairs, never by hand-editing then calling set.
+   authoring path — restructurings, or redoing a failed registration.
+   The same confirmation gate as a first-time write applies, and more:
+   show the replacement YAML in chat and get the developer to confirm
+   the areas and the hub id BEFORE running `--force --yes` — it
+   overwrites the developer's existing file wholesale (T1.5-r3 MAJOR:
+   amendment 3's confirm-first principle covers every `--yes` write,
+   not only the first-time path). `--force` is REQUIRED here (the
+   target exists), and the new candidate again travels on `--stdin` or
+   inline pairs, never by hand-editing then calling set.
 5. **Checking.** Run `ct wisdom areas check --hub <id>` and interpret:
    uncovered files, dead patterns, stored-area mismatches; exit 0/3/1.
    Run it after writing or editing the file, and before claiming an
@@ -472,6 +477,19 @@ reported to the owner with this revision and are called out inline.
    4, and ci.yml joins Files changed; the hosts' READMEs and the
    opencode doctor strings carried stale "three skills" wording (now
    four, with the doctor's test pin updated in the same commit).
+   T1.5-r3 additions: the `--force --yes` whole-file replacement path in
+   D2 §4(ii) now carries the same confirm-first gate as the first-time
+   write (MAJOR 1 — amendment 3's principle covers every `--yes`
+   write); stale "three" comments in hermes `__init__.py` and deepseek
+   `src/index.ts` updated; opencode carries an upgrade note (re-run
+   install.sh so the doctor's four-skill check passes on 0.6.2
+   installs). The sweep additions beyond the owner's original four
+   amendments are presented explicitly at the merge gate for
+   acknowledgment (MAJOR 2) — the plan's constraint and CONTROLLER
+   CHECK text now match what shipped. REJECTED: MINOR 5 (empty
+   `## Unreleased` heading) — the repo convention keeps the heading
+   across bumps (present before this PR in all five changelogs, e.g.
+   deepseek at bump e583c8b).
 6. **First-time setup sequence pinned** (owner-directed Task 0
    verification, 2026-12-02): `areas set`'s candidate travels on
    `--stdin` or inline `--area/--pattern` pairs; `--file` is destination

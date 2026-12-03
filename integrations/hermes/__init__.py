@@ -5,7 +5,7 @@ exactly once at startup. This module is that entry point.
 
 What it wires up:
 
-  * the three Curated Thoughts skills (usage / ops / sidecar), namespaced by
+  * the four Curated Thoughts skills (usage / ops / sidecar / areas), namespaced by
     Hermes as `curated-thoughts:<skill>`;
   * an `on_session_start` hook that refreshes a cached health snapshot;
   * a system-prompt section carrying that snapshot plus the tool-routing
