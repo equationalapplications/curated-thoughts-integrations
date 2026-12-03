@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-02
+
+- Added: the fourth shipped skill, `curated-thoughts-areas` (`areas` under Claude Code): create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
+
 ## 0.5.1 — 2026-12-01
 
 - Fixed: path targets are sent untrimmed through `ct-wisdom-core` — the `--path=` value is the computed target. The trim of the raw tool argument remains (Q3 of the #108 spec) (#108).
