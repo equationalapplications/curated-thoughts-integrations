@@ -29,8 +29,8 @@ convention). No new branch. No force-push. Commits use explicit
 **Intent:** `INTENT.md` rules 7, 8, 9, 15 (spec "Alignment with
 INTENT.md"). No INTENT.md edit in this lane (AGENTS.md rule 3).
 
-**Status:** complete r1 — Tasks 0–6 + CONTROLLER CHECK. Not started;
-awaiting owner go.
+**Status:** executed — Tasks 0–6 complete (owner go received 2026-12-02,
+msg 1577843837643137207); review ladder in progress (T1.5 r1-r2 folded).
 
 ## Task outline (dependency order)
 

@@ -347,7 +347,13 @@ records the placement for when packs land.
   pin)
 - MOD `integrations/hermes/tests/test_install.py` — one more shipped-skill
   assertion beside the usage-skill one [V:129-130]
-- MOD five integrations' manifests/changelogs + `README.md` (D6)
+- MOD `.github/workflows/ci.yml` — the Hermes stub-host contract step's
+  inline `assert len(ctx.skills) == 3` becomes 4, with its comment
+  (T1.5-r2 BLOCKER: the assert lives inline in the workflow, outside
+  every test directory — the Step 0 grep did not cover workflow files)
+- MOD five integrations' manifests/changelogs + `README.md` (D6), plus
+  the five hosts' README skill-list lines and the opencode doctor
+  strings (`all three` → `all four`) with their test pin (T1.5-r2)
 
 The plan re-verifies every pin above at its Step 0 (symbol-level grep for
 the skills lists — registration arrays, fixture trees and manifest
@@ -461,6 +467,11 @@ reported to the owner with this revision and are called out inline.
    MCP-tool-surface terms (`shared/compat.yaml`, `curated_add_wisdom`)
    per skill; the areas skill is consultative (CLI-pointing, no MCP
    tools) and is exempt from that pin with an in-test comment.
+   T1.5-r2 additions: the Hermes stub-host CI step's inline
+   `assert len(ctx.skills) == 3` (ci.yml:328) was the r2 BLOCKER — now
+   4, and ci.yml joins Files changed; the hosts' READMEs and the
+   opencode doctor strings carried stale "three skills" wording (now
+   four, with the doctor's test pin updated in the same commit).
 6. **First-time setup sequence pinned** (owner-directed Task 0
    verification, 2026-12-02): `areas set`'s candidate travels on
    `--stdin` or inline `--area/--pattern` pairs; `--file` is destination

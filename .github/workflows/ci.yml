@@ -304,7 +304,7 @@ jobs:
 
       - name: Plugin entry point registers against a stub host
         # The Hermes contract is verified against a stub ctx rather than a live
-        # host (Hermes is not installable in CI): three skills, the
+        # host (Hermes is not installable in CI): four skills, the
         # on_session_start hook plus the live- and autonomous-work-delivery
         # hooks (no pre_tool_call: the activity query waits for a call Hermes
         # let run), and graceful degradation when the optional system-prompt
@@ -325,7 +325,7 @@ jobs:
               def register_system_prompt_section(self, i, cb, **kw): self.sections.append((i, cb, kw))
 
           ctx = Ctx(); m.register(ctx)
-          assert len(ctx.skills) == 3, ctx.skills
+          assert len(ctx.skills) == 4, ctx.skills
           assert [e for e, _ in ctx.hooks] == [
               "on_session_start", "pre_llm_call", "transform_tool_result",
           ], ctx.hooks

@@ -345,7 +345,7 @@ describe('checkOpencodeRegistration', () => {
       expect(r.status).toBe(PASS);
       expect(r.detail).toContain('mcp["curated-thoughts"]');
       expect(r.detail).toContain('loader file');
-      expect(r.detail).toContain('all three skills');
+      expect(r.detail).toContain('all four skills');
     } finally {
       cleanupHome(fx.home);
     }

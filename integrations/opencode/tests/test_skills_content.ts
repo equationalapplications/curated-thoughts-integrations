@@ -19,6 +19,11 @@ const SKILLS_DIR = join(PKG_ROOT, 'skills');
 
 const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'] as const;
 
+// Skills that point at the `ct` CLI rather than the MCP tool surface: they
+// legitimately carry neither `shared/compat.yaml` nor `curated_add_wisdom`,
+// so the tool-surface term pin below skips them.
+const CONSULTATIVE_SKILLS = new Set<string>(['curated-thoughts-areas']);
+
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 // Only these frontmatter keys are recognized by OpenCode's skill loader.
 const RECOGNIZED_KEYS = new Set(['name', 'description', 'license', 'compatibility', 'metadata']);
@@ -51,7 +56,7 @@ function skillSource(name: string): string {
 }
 
 describe('packaged skills', () => {
-  it('ships exactly the three skill directories', () => {
+  it('ships exactly the four skill directories', () => {
     expect(readdirSync(SKILLS_DIR).sort()).toEqual([...SKILL_NAMES].sort());
   });
 
@@ -89,8 +94,9 @@ describe('packaged skills', () => {
         // carries (the Hermes original is the reference; the byte-identical
         // test below covers usage/sidecar verbatim). The areas skill is
         // consultative — it points at the `ct` CLI, not the MCP tool
-        // surface — so it legitimately carries neither term and is exempt.
-        if (name === 'curated-thoughts-areas') return;
+        // surface — so it legitimately carries neither term and is exempt
+        // (see CONSULTATIVE_SKILLS above).
+        if (CONSULTATIVE_SKILLS.has(name)) return;
         expect(body).toContain('shared/compat.yaml');
         expect(body).toContain('curated_add_wisdom'); // the tier/write-path signal
       });
