@@ -65,6 +65,14 @@ describe('openclaw skills match Hermes (shared body; harness-specific sections n
     });
   }
 
+  it('curated-thoughts-areas is byte-identical to Hermes INCLUDING frontmatter (zero regions, T4-c2)', () => {
+    // The areas skill carries zero harness-specific regions, so its whole
+    // file — frontmatter included — must match Hermes.
+    expect(
+      readFileSync(join(OPENCLAW_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8'),
+    ).toBe(readFileSync(join(HERMES_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8'));
+  });
+
   it('normalization does not silently equalize arbitrary content', () => {
     // Guard against the normalizer becoming a no-op-everything: it must NOT
     // equalize bodies that differ outside the harness-specific rules.

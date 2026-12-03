@@ -58,7 +58,9 @@ skill, never reimplemented:
   (`WisdomConfig.areas_paths`, `src-tauri/src/config/mod.rs:1356-1369`
   [CT]). The agent never edits CT's config by hand.
 - **The registration command** is `ct wisdom areas set --hub <id>
-  --file <path> [--yes]`: it resolves the hub first, validates the full
+  (--stdin | --area/--pattern pairs) --file <path> [--yes]` — the
+  candidate travels on `--stdin` or as inline pairs, never via `--file`
+  (see Addendum 6): it resolves the hub first, validates the full
   candidate through the same parser, writes the areas file atomically
   (write-to-temp + rename), and — on a first registration — records
   `wisdom.areas_paths[<hub>] = <abs path>` through `BrainConfig::write`
@@ -102,7 +104,8 @@ skill, never reimplemented:
   spec §13) — an earlier draft of this spec repeated the reverted
   behavior; corrected here and reported to the owner.
 - **Refusal posture.** With `wisdom.areas_paths` empty or absent, check
-  refuses with "no hub to check against" (`cmds.rs:2988-2999` [CT]) — the
+  refuses with "no hub to check against" (a hub known to CT but missing
+  from `areas_paths` refuses as an unknown hub listing the configured keys) (`cmds.rs:2988-2999` [CT]) — the
   file is not registered yet; `areas set` is the registration step.
 
 ## Design
@@ -115,9 +118,9 @@ naming convention:
 | Integration | New skill directory | Current versions |
 |---|---|---|
 | hermes | `integrations/hermes/skills/curated-thoughts-areas/` | 0.10.0 |
-| deepseek | `integrations/deepseek/skills/curated-thoughts-areas/` | 0.8.1 |
-| opencode | `integrations/opencode/skills/curated-thoughts-areas/` | 0.6.2 |
-| openclaw | `integrations/openclaw/skills/curated-thoughts-areas/` | 0.5.1 |
+| deepseek | `integrations/deepseek/skills/curated-thoughts-areas/` | 0.8.2 |
+| opencode | `integrations/opencode/skills/curated-thoughts-areas/` | 0.6.3 |
+| openclaw | `integrations/openclaw/skills/curated-thoughts-areas/` | 0.5.2 |
 | claude-code | `integrations/claude-code/skills/areas/` | 0.7.0 |
 
 Claude Code keeps its unprefixed directory names because its plugin is
@@ -169,7 +172,7 @@ the existing byte-parity regime (D5). Sections:
    id → `areas set` with the candidate on `--stdin` and
    `--file <abs> --yes` → `areas check`.
 3. **Registering it.** Through CT's own command:
-   `ct wisdom areas set --hub <id> --file <abs path> --yes`. The hub id is
+   `ct wisdom areas set --hub <id> --stdin --file <abs path> --yes`. The hub id is
    a brain-side entity id from the developer's CT setup — the skill says
    to ask the developer when it is not known, and never to guess one.
    Input and destination are DIFFERENT arguments, pinned from the CLI
@@ -186,6 +189,13 @@ the existing byte-parity regime (D5). Sections:
    refusal (`areas_set.rs:349-352` [CT]). The path must be ABSOLUTE; for
    an already-registered hub, `--file` must equal the configured path or
    set refuses (set never re-points).
+   **Register-existing path** (T4-c1 M1): a file committed to the repo
+   but unregistered on this machine (fresh clone, second developer) is
+   registered, not rewritten — show the file as it stands, confirm the
+   hub id, then `set --stdin --file <abs> --force --yes` piping the
+   file's own bytes unchanged (`--force` is mechanical: the target
+   exists; CT has no register-only flag, `areas_set.rs:96-104` [CT];
+   bytes verbatim, so the curated file is untouched).
 4. **Keeping it current.** When a change moves, adds or renames files that
    area patterns cover, update `.ct-areas.yaml` **in the same pull
    request** — the file is part of the change, not a follow-up. Two
@@ -256,8 +266,8 @@ harness-specific regions is normalized away (`test_skills_content.py:1-43`
 The areas skill is authored to need **zero** harness-specific regions: no
 doctor-check list, no registration section, and cross-references worded so
 the claude-code copy needs no rename (the skill refers to itself as "this
-skill", and refers to the other skills by role — "the ops skill" — not by
-invocation name). The parity tests then extend by list membership only:
+skill" and carries no cross-references to the other skills' invocation
+names). The parity tests then extend by list membership only:
 
 - `integrations/claude-code/tests/test_skills_content.py` — `SKILLS` tuple
   gains `("areas", "curated-thoughts-areas")` [V:48-53].
@@ -338,7 +348,8 @@ records the placement for when packs land.
   discovered Task 1 addition: `install_sandbox.ts`'s `makePackage` reads
   one fixture per SKILLS entry)
 - MOD `integrations/openclaw/tests/test_manifest.ts` — its `SKILLS` list
-  gains the fourth name [V:17-27], plus the D5 byte-parity assertion.
+  gains the fourth name [V:17-27]; areas parity rides
+  `test_skills_content.ts`'s SKILL_NAMES parity loop (T4-c2).
   `openclaw.plugin.json` needs NO edit: its `manifest.skills` is the
   single parent `skills` directory, which the fourth skill joins
   automatically.
@@ -347,8 +358,8 @@ records the placement for when packs land.
   parity pins
 - MOD `integrations/opencode/tests/install_sandbox.ts` (`SKILLS` [V:33])
   and `integrations/opencode/tests/test_archive.ts` (the shipped-tree
-  list [V:173-175]); their suites gain the D5 byte-parity assertion vs
-  the hermes copy
+  list [V:173-175]); opencode's areas parity rides
+  `test_skills_content.ts`'s byte-identical-to-Hermes pin (T4-c2)
 - MOD `integrations/opencode/tests/test_registration.ts`,
   `integrations/opencode/tests/test_skills_content.ts`,
   `integrations/opencode/tests/test_ct_doctor.ts`,
@@ -394,18 +405,20 @@ names each file).
    parity suites).
 4. **Full per-integration suites** (each `integration.yaml` `checks.test`
    command) pass on all three CI runners via the draft PR matrix.
-5. **No runtime code.** `git diff --stat` shows no changes outside
-   `skills/`, `tests/`, manifests, changelogs and `README.md` EXCEPT the
-   host registration/check surfaces — a list entry or an `existsSync` conjunct each, no new logic:
+5. **No runtime logic.** The `src/` touches in this PR are exactly the
+   sanctioned registration/check surfaces — a list entry or an `existsSync` conjunct each, no new logic:
    `integrations/deepseek/src/index.ts` (the `apply()` skill-registration
    arrays), `integrations/opencode/scripts/registration.ts`
    (`SKILL_NAMES`, the installer's copy-plan source),
    `integrations/opencode/scripts/ct_doctor.ts` (the doctor's present-
    skills check list), and `integrations/hermes/__init__.py` (the plugin
-   `SKILLS` tuple — the registration surface itself). The last two were
-   sweep-discovered at T1.5-r1 (Addendum 5). The PR still carries no
-   runtime logic. (Supersedes the earlier "no code deltas" wording,
-   which contradicted D1 — owner amendment 4, 2026-12-02.)
+   `SKILLS` tuple — the registration surface itself) — plus
+   `.github/workflows/ci.yml`'s inline stub-host assert, opencode
+   `scripts/install.sh`'s header comment, and openclaw
+   `src/index.ts`'s header comment (comment/assert-only; all enumerated
+   in Files changed). The PR carries no new runtime logic. (Supersedes
+   the earlier "no code deltas" wording, which contradicted D1 — owner
+   amendment 4, 2026-12-02.)
 
 ## Alignment with INTENT.md
 
@@ -497,7 +510,7 @@ reported to the owner with this revision and are called out inline.
    write (MAJOR 1 — amendment 3's principle covers every `--yes`
    write); stale "three" comments in hermes `__init__.py` and deepseek
    `src/index.ts` updated; opencode carries an upgrade note (re-run
-   install.sh so the doctor's four-skill check passes on 0.6.2
+   install.sh so the doctor's four-skill check passes on pre-upgrade
    installs). The sweep additions beyond the owner's original four
    amendments are presented explicitly at the merge gate for
    acknowledgment (MAJOR 2) — the plan's constraint and CONTROLLER

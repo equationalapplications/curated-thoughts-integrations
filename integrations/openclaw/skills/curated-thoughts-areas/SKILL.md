@@ -56,7 +56,9 @@ file and, on a first registration, mutates brain-side `config.json`.
 Unconfirmed area names must never reach that write.
 
 Fixed order: draft and show in chat → developer confirms areas + hub id →
-register (below) → check (below).
+register (below) → check (below). If the file already exists on disk and
+this session ALSO moves files, register the existing file first (next
+section), then make your edits, then check — do not interleave them.
 
 ## Registering it
 
@@ -132,8 +134,10 @@ editing the file, and before claiming an areas-related change is done.
 ## Failure posture
 
 If `ct` lacks the `wisdom areas` subcommands, the local CT build is too old —
-tell the developer, change nothing locally, and work around nothing. If
-check refuses with "no hub to check against", the file is not registered on
-this machine — `areas set` is
-the step, not a hand-edit of CT's config. A wrong areas file is fixed by
+tell the developer, change nothing locally, and work around nothing. A
+check refusal means the file or the hub is not registered on this machine;
+two shapes, same next step (`areas set`): "no hub to check against" when
+nothing is registered yet, or an unknown-hub refusal that lists the
+configured keys when other repos are registered but this one is not.
+A wrong areas file is fixed by
 editing the file — never by working around CT.

@@ -31,8 +31,9 @@ convention). No new branch. No force-push. Commits use explicit
 INTENT.md"). No INTENT.md edit in this lane (AGENTS.md rule 3).
 
 **Status:** executed — Tasks 0–6 complete (owner go received 2026-12-02,
-msg 1577843837643137207); review ladder: T1.5 r1-r3 folded, T3 Opus c1
-verdict in (no BLOCKERs/MAJORs; MINORs 1-6, 8 folded), T4 Fable next.
+msg 1577843837643137207); ladder CONVERGED: T1.5 r1-r3 folded, T3 c1
+folded, T4 c1 NOT READY→folded, T4 c2 **APPROVE WITH MINORS** (minors
+folded; `[CT]` claims verified live by the controller).
 
 ## Task outline (dependency order)
 
@@ -129,7 +130,8 @@ verdict in (no BLOCKERs/MAJORs; MINORs 1-6, 8 folded), T4 Fable next.
 - [ ] Five version bumps match D6's table; README table mirrors;
       docker-agent untouched
 - [ ] All local suites green; #121 CI matrix green on the pushed head
-- [ ] `git diff --stat` matches Test plan 5 exactly
+- [ ] `git diff --stat` matches Files changed + Test plan 5's sanctioned
+      surfaces exactly
 - [ ] PR title/body updated via REST
 - [ ] **GATE:** Tasks 0–6 executed on the owner's explicit go (received
       2026-12-02, msg 1577843837643137207). Merge gate: the ladder must

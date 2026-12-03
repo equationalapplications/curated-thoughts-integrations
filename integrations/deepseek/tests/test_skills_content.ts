@@ -72,4 +72,12 @@ describe('deepseek skills match Hermes (shared body; harness-specific sections n
     expect(normalizeHarnessSpecific(a)).toBe(normalizeHarnessSpecific(a));
     expect(normalizeHarnessSpecific(a + '\nstray\n')).not.toBe(normalizeHarnessSpecific(a));
   });
+
+  it('curated-thoughts-areas is byte-identical to Hermes INCLUDING frontmatter (zero regions, T4-c2)', () => {
+    // The areas skill is consultative and carries zero harness-specific
+    // regions, so its whole file — frontmatter included — must match Hermes.
+    expect(
+      readFileSync(join(DEEPSEEK_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8'),
+    ).toBe(readFileSync(join(HERMES_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8'));
+  });
 });
