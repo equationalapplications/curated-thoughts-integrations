@@ -5,4 +5,4 @@ description: Host-contract fixture skill (curated-thoughts-areas); verifies Open
 
 # curated-thoughts-areas (fixture)
 
-Placeholder body. The real skill is ported in a later task.
+Placeholder body. Ships with the fourth skill (`curated-thoughts-areas`), ported in the same PR.

@@ -119,18 +119,18 @@ folded; `[CT]` claims verified live by the controller).
 
 ## CONTROLLER CHECK (before reporting done)
 
-- [ ] Step 0 found no citation drift (or drift was STOP-ped and reported)
-- [ ] Red run output recorded before any SKILL.md existed
-- [ ] `cmp` byte-parity green for deepseek/opencode/openclaw vs hermes
-- [ ] claude-code copy: byte-identical body, frontmatter `name:` key
+- [x] Step 0 found no citation drift (or drift was STOP-ped and reported)
+- [x] Red run output recorded before any SKILL.md existed
+- [x] `cmp` byte-parity green for deepseek/opencode/openclaw vs hermes
+- [x] claude-code copy: byte-identical body, frontmatter `name:` key
       omitted
-- [ ] `test_index.ts` registers exactly four names; `src/` diff is only
+- [x] `test_index.ts` registers exactly four names; `src/` diff is only
       the four sanctioned registration/check list-entry files (spec
       Test plan 5 + Addendum 5)
-- [ ] Five version bumps match D6's table; README table mirrors;
+- [x] Five version bumps match D6's table; README table mirrors;
       docker-agent untouched
-- [ ] All local suites green; #121 CI matrix green on the pushed head
-- [ ] `git diff --stat` matches Files changed + Test plan 5's sanctioned
+- [x] All local suites green; #121 CI matrix green on the pushed head
+- [x] `git diff --stat` matches Files changed + Test plan 5's sanctioned
       surfaces exactly
 - [ ] PR title/body updated via REST
 - [ ] **GATE:** Tasks 0–6 executed on the owner's explicit go (received

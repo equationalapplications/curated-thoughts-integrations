@@ -123,6 +123,22 @@ class SkillFilesShipTests(unittest.TestCase):
                 frontmatter, r"(?m)^name:", "%s frontmatter still sets name" % shipped
             )
 
+    def test_areas_frontmatter_matches_hermes_minus_name(self):
+        # T3-c2 MINOR 3: the claude-code copy's whole BODY is parity-pinned,
+        # but its frontmatter (especially `description:` — the trigger
+        # surface) was not. The copy must equal the hermes frontmatter with
+        # exactly the `name:` key removed.
+        hermes_fm, _ = split_frontmatter(
+            read_skill(HERMES_SKILLS_ROOT / "curated-thoughts-areas" / "SKILL.md")
+        )
+        expected = "\n".join(
+            line for line in hermes_fm.splitlines() if not line.startswith("name:")
+        )
+        claude_fm, _ = split_frontmatter(
+            read_skill(SKILLS_ROOT / "areas" / "SKILL.md")
+        )
+        self.assertEqual(claude_fm, expected)
+
 
 class SkillBodyParityTests(unittest.TestCase):
     """The real contract: bodies verbatim, modulo the three named regions."""

@@ -95,18 +95,18 @@ const HERE = dirname(fileURLToPath(import.meta.url));
  * Locate the package's `skills/` directory starting from this module's
  * compiled location. Works both installed (lib/src/index.js → <pkg>/skills)
  * and from source (src/index.ts → <pkg>/skills) by walking up until a
- * directory containing the package's shipped skills marker is found.
+ * `skills/` directory is found.
  *
- * Completeness-independent (CodeRabbit fold, #97): the marker is ONE
- * shipped skill (the package's primary), not the full set — a tree missing
- * one skill file must still resolve here so the per-skill guards below can
- * skip exactly what is missing instead of registering nothing.
+ * Completeness-independent (CodeRabbit + T3-c2 folds, #97): the marker is
+ * the `skills/` DIRECTORY itself, not any skill file — no single missing
+ * SKILL.md can break discovery. The per-skill guards below skip exactly
+ * what is missing.
  */
 function findSkillsRoot(start: string): string {
   let dir = start;
   for (let i = 0; i < 6; i++) {
     const candidate = join(dir, 'skills');
-    if (existsSync(join(candidate, 'curated-thoughts-usage', 'SKILL.md'))) {
+    if (existsSync(candidate)) {
       return candidate;
     }
     const parent = dirname(dir);
