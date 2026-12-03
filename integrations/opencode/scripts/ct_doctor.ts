@@ -10,7 +10,7 @@
  *     JSONC-tolerant parse for the `mcp["curated-thoughts"]`
  *     entry, plus two independent pieces of local evidence: the loader file
  *     `~/.config/opencode/plugins/curated-thoughts.js` AND the payload it
- *     names, and the three skill directories under
+ *     names, and the four skill directories under
  *     `~/.config/opencode/skills/`. The doctor reads the global config ONLY:
  *     OpenCode merges remote, project, `.opencode/`, OPENCODE_CONFIG,
  *     OPENCODE_CONFIG_CONTENT and managed sources it cannot see, so a
@@ -862,7 +862,7 @@ function _isPlainObject(v: unknown): v is Record<string, unknown> {
  *   b. the loader file present AND the payload it names readable — local,
  *      unambiguous evidence, so a loader pointing at a missing payload is
  *      FAIL with a reinstall hint, exempt from the scope caveat below;
- *   c. the three skill directories under the global skills path.
+ *   c. the four skill directories under the global skills path.
  *
  * Scope statement, printed with the result: the doctor reads the GLOBAL
  * config only. OpenCode also merges remote, project, `.opencode/`,
@@ -979,7 +979,7 @@ export function checkOpencodeRegistration(
     }
   }
 
-  // --- (c) the three skill directories ------------------------------------
+  // --- (c) the four skill directories ------------------------------------
   const missingSkills = SKILL_NAMES.filter((n) => {
     try {
       // true = MISSING (kept by filter); a nonexistent file throws. OpenCode

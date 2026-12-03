@@ -316,7 +316,7 @@ in its [CHANGELOG](integrations/hermes/CHANGELOG.md).
 plugin module, `@equational-applications/dsh-curated-thoughts`. It mounts the
 sidecar through `@deepseek-ai/dsh-mcp-client`, injects a cache-safe health
 snapshot into the system prompt (refreshed on `agent/created`), and registers
-the same three skills as Hermes at runtime. The pinned host is 0.2.0-rc.2
+the same four skills as Hermes at runtime. The pinned host is 0.2.0-rc.2
 (`tests/host/compatibility.json`), verified end to end in a container on
 2026-10-16. The doctor is `node lib/scripts/ct_doctor.js check`. DeepSeek
 Harness ships on Windows as well as macOS and Linux, so CI verifies the
@@ -339,7 +339,7 @@ from byte-identical copies of the Hermes core.
 
 **[OpenClaw](integrations/openclaw/)** (TypeScript) is a native OpenClaw
 plugin (pinned to openclaw 2026.10.3) that mounts the sidecar from its
-manifest, ships the three skills, and puts the bootstrap block in OpenClaw's
+manifest, ships the four skills, and puts the bootstrap block in OpenClaw's
 cacheable system space. Its installer runs OpenClaw's own
 `openclaw plugins install` and grants the permission and timeout above.
 

@@ -35,7 +35,7 @@ guessing. It reports PASS / WARN / FAIL per check, each with a fix hint:
    degrades semantic search but the sidecar may still answer.
 7. **Harness registration** — the `mcp["curated-thoughts"]` entry and the
    loader file `~/.config/opencode/plugins/curated-thoughts.js` pointing at a
-   readable payload, plus the three skill directories under
+   readable payload, plus the four skill directories under
    `~/.config/opencode/skills/`, so the tools and skills actually load.
 8. **Import pre-flight** — reads the engine version and censuses every
    `llm_wiki_entries.source_ref`. See below; this is the check that protects

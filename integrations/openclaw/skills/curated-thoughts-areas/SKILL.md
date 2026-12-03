@@ -19,15 +19,16 @@ area name → an ORDERED list of glob patterns:
 - patterns match relative to the checkout root;
 - an empty area name or a malformed glob is a parse error.
 
-An example sized to a small repo:
+An example sized to a small repo (tests before source — the first area
+whose pattern matches wins, so `src/foo_test.go` routes to `tests`):
 
 ```yaml
 areas:
-  source:
-    - "src/**"
   tests:
     - "tests/**"
     - "**/*_test.go"
+  source:
+    - "src/**"
   docs:
     - "docs/**"
     - "*.md"
@@ -85,9 +86,13 @@ When a change moves, adds or renames files that area patterns cover, update
 not a follow-up. Two maintenance paths:
 
 1. Pattern edits — tightening, widening, adding or renaming areas in an
-   already-registered file — are a direct edit of `.ct-areas.yaml` plus
-   `areas check`. No `areas set` re-run is needed: CT reads the file fresh
-   at match/check time and `set` stores nothing to refresh.
+   already-registered file — are a direct `.ct-areas.yaml`
+   edit plus `areas check`. No `areas set` re-run is needed: CT reads
+   the file fresh at match/check time and `set` stores nothing to
+   refresh. One expected finding after a RENAME: statements already
+   deposited carry the old area name, so `areas check` reports stored
+   area names the file does not define (exit 3) — that is the rename
+   showing up, not a broken file; do not start "fixing" the file over it.
 2. `ct wisdom areas set --hub <id> --stdin --file <abs> --force --yes` is
    for replacing the whole file through CT's validated authoring path —
    restructurings, or redoing a failed registration. The same
@@ -113,6 +118,7 @@ editing the file, and before claiming an areas-related change is done.
 
 If `ct` lacks the `wisdom areas` subcommands, the local CT build is too old —
 tell the developer, change nothing locally, and work around nothing. If
-check refuses "not configured", the file is not registered — `areas set` is
+check refuses — its refusal text is "no hub to check against" — the file is
+not registered; `areas set` is
 the step, not a hand-edit of CT's config. A wrong areas file is fixed by
 editing the file — never by working around CT.
