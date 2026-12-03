@@ -7,7 +7,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const OPENCLAW_SKILLS_ROOT = join(__dirname, '../skills');
 const HERMES_SKILLS_ROOT = join(__dirname, '../../hermes/skills');
 
-const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'] as const;
+const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'] as const;
 
 function stripFrontmatter(content: string): string {
   return content.replace(/^---\n[\s\S]*?\n---\n?/, '');
@@ -64,6 +64,14 @@ describe('openclaw skills match Hermes (shared body; harness-specific sections n
       expect(normalizeHarnessSpecific(openclawBody)).toBe(normalizeHarnessSpecific(hermesBody));
     });
   }
+
+  it('curated-thoughts-areas is byte-identical to Hermes INCLUDING frontmatter (zero regions, T4-c2)', () => {
+    // The areas skill carries zero harness-specific regions, so its whole
+    // file — frontmatter included — must match Hermes.
+    expect(
+      readFileSync(join(OPENCLAW_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8'),
+    ).toBe(readFileSync(join(HERMES_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8'));
+  });
 
   it('normalization does not silently equalize arbitrary content', () => {
     // Guard against the normalizer becoming a no-op-everything: it must NOT

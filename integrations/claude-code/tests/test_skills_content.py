@@ -1,4 +1,4 @@
-"""Parity and content tests for the three shipped SKILL.md files.
+"""Parity and content tests for the four shipped SKILL.md files.
 
 Ported from `integrations/deepseek/tests/test_skills_content.ts`. The contract
 is not "the right words appear somewhere" -- it is that each skill **body is
@@ -46,6 +46,7 @@ SKILLS = (
     ("usage", "curated-thoughts-usage"),
     ("ops", "curated-thoughts-ops"),
     ("sidecar", "curated-thoughts-sidecar"),
+    ("areas", "curated-thoughts-areas"),
 )
 
 FRONTMATTER_RE = re.compile(r"\A---\n(?P<fm>.*?)\n---\n", re.DOTALL)
@@ -122,6 +123,22 @@ class SkillFilesShipTests(unittest.TestCase):
                 frontmatter, r"(?m)^name:", "%s frontmatter still sets name" % shipped
             )
 
+    def test_areas_frontmatter_matches_hermes_minus_name(self):
+        # T3-c2 MINOR 3: the claude-code copy's whole BODY is parity-pinned,
+        # but its frontmatter (especially `description:` — the trigger
+        # surface) was not. The copy must equal the hermes frontmatter with
+        # exactly the `name:` key removed.
+        hermes_fm, _ = split_frontmatter(
+            read_skill(HERMES_SKILLS_ROOT / "curated-thoughts-areas" / "SKILL.md")
+        )
+        expected = "\n".join(
+            line for line in hermes_fm.splitlines() if not line.startswith("name:")
+        )
+        claude_fm, _ = split_frontmatter(
+            read_skill(SKILLS_ROOT / "areas" / "SKILL.md")
+        )
+        self.assertEqual(claude_fm, expected)
+
 
 class SkillBodyParityTests(unittest.TestCase):
     """The real contract: bodies verbatim, modulo the three named regions."""
@@ -153,12 +170,15 @@ class SkillBodyParityTests(unittest.TestCase):
             normalize_harness_specific(body),
         )
 
-    def test_sidecar_and_usage_need_no_normalization_at_all(self):
-        # These two carry no harness-specific content: they must be identical
+    def test_sidecar_usage_and_areas_need_no_normalization_at_all(self):
+        # These carry no harness-specific content: they must be identical
         # to Hermes on the nose, apart from rule (3). Asserting it separately
-        # keeps the normalizer from hiding a real drift in them.
+        # keeps the normalizer from hiding a real drift in them. The areas
+        # skill is authored with zero harness-specific regions (D5), so it
+        # belongs in this strongest-form pin.
         for shipped, hermes in (("usage", "curated-thoughts-usage"),
-                                ("sidecar", "curated-thoughts-sidecar")):
+                                ("sidecar", "curated-thoughts-sidecar"),
+                                ("areas", "curated-thoughts-areas")):
             _fm, ours = split_frontmatter(
                 read_skill(SKILLS_ROOT / shipped / "SKILL.md")
             )

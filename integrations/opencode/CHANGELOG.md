@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-02
+
+- Added: the fourth shipped skill, `curated-thoughts-areas`: create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
+- Upgrade note: after upgrading, re-run the installer in apply mode from the unpacked release — `CT_INSTALL_EDIT=1 scripts/install.sh` — so the installed skills under `~/.config/opencode/skills/` gain `curated-thoughts-areas`; without `CT_INSTALL_EDIT=1` the installer only previews. `node lib/scripts/ct_doctor.js check` expects all four skills.
+
 ## 0.6.3 — 2026-12-02
 
 - Security: `vite` bumped 6.4.4 → 6.4.5 (exact pin), clearing Dependabot alerts #39 (manifest) and #40 (lockfile) (medium; vite 6.4.5 published 2026-10-21, 42 days — past the 14-day gate). Supersedes Dependabot PR #120.

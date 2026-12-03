@@ -73,6 +73,7 @@ const SKILL_NAMES = [
   'curated-thoughts-usage',
   'curated-thoughts-ops',
   'curated-thoughts-sidecar',
+  'curated-thoughts-areas',
 ] as const;
 
 type SkillName = (typeof SKILL_NAMES)[number];
@@ -84,6 +85,8 @@ const SKILL_DESCRIPTIONS: Record<SkillName, string> = {
     'Operator-facing: doctor, pre-flight, brain import/export, sidecar management, OKF frontmatter hygiene.',
   'curated-thoughts-sidecar':
     'Sidecar-level: tier semantics, MCP handshake details, evidence / provenance mechanics, respawn behavior.',
+  'curated-thoughts-areas':
+    'Set up or maintain the Curated Thoughts areas file (.ct-areas.yaml), or update it when a change moves, adds or renames files in a repo that has one: draft and confirm areas, register through ct wisdom areas set, keep current, check.',
 };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -92,17 +95,18 @@ const HERE = dirname(fileURLToPath(import.meta.url));
  * Locate the package's `skills/` directory starting from this module's
  * compiled location. Works both installed (lib/src/index.js → <pkg>/skills)
  * and from source (src/index.ts → <pkg>/skills) by walking up until a
- * directory that actually contains the shipped skills is found.
+ * `skills/` directory is found.
+ *
+ * Completeness-independent (CodeRabbit + T3-c2 folds, #97): the marker is
+ * the `skills/` DIRECTORY itself, not any skill file — no single missing
+ * SKILL.md can break discovery. The per-skill guards below skip exactly
+ * what is missing.
  */
 function findSkillsRoot(start: string): string {
   let dir = start;
   for (let i = 0; i < 6; i++) {
     const candidate = join(dir, 'skills');
-    if (
-      existsSync(join(candidate, 'curated-thoughts-usage', 'SKILL.md')) &&
-      existsSync(join(candidate, 'curated-thoughts-ops', 'SKILL.md')) &&
-      existsSync(join(candidate, 'curated-thoughts-sidecar', 'SKILL.md'))
-    ) {
+    if (existsSync(candidate)) {
       return candidate;
     }
     const parent = dirname(dir);
@@ -517,7 +521,7 @@ export function apply(ctx: Context, config: Config): void {
     return decision;
   });
 
-  // (4) Skills. dsh skills are kebab-case Markdown; the three SKILL.md files
+  // (4) Skills. dsh skills are kebab-case Markdown; the four SKILL.md files
   // are ported verbatim from Hermes — the content is agent-generic and dsh
   // reads the same Markdown. Each is registered via the runtime skills
   // provider so dsh surfaces them in <available_skills>.
@@ -544,7 +548,7 @@ export function apply(ctx: Context, config: Config): void {
       });
     } catch (error) {
       // Host API variance: a register() that rejects one skill must not take
-      // the other two down with it.
+      // the other three down with it.
       console.warn(`curated-thoughts: could not register skill ${name}:`, error);
     }
   }

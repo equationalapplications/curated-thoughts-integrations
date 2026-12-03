@@ -19,8 +19,9 @@ same doctor, same three-rule discipline.
   that, the facts CT judges relevant to your message, delivered **once**; and
   (0.4.0) while the agent works on its own, one fact keyed to the file,
   command or search it is working on. See [Intuitive Wisdom](#intuitive-wisdom) below.
-- **Three skills** — `curated-thoughts-usage`, `curated-thoughts-ops`,
-  `curated-thoughts-sidecar` (ported from Hermes).
+- **Four skills** — `curated-thoughts-usage`, `curated-thoughts-ops`,
+  `curated-thoughts-sidecar`, `curated-thoughts-areas` (ported from
+  Hermes).
 - **Doctor** — `node lib/scripts/ct_doctor.js check` reads configuration and
   diagnoses the sidecar, brain, vault, and OpenCode registration. The doctor
   never boots OpenCode; its check 3 is the only component that handshakes the
@@ -123,7 +124,7 @@ The installer touches exactly:
   (`$XDG_DATA_HOME/curated-thoughts/opencode/`, default
   `~/.local/share/curated-thoughts/opencode/`),
 - `~/.config/opencode/plugins/curated-thoughts.js` (the loader file),
-- `~/.config/opencode/skills/curated-thoughts-*/` (three skills, as files),
+- `~/.config/opencode/skills/curated-thoughts-*/` (four skills, as files),
 - the `curated-thoughts` `mcp` entry in `opencode.json` (JSONC comments are
   preserved; a competing `.json` file is never written beside a `.jsonc`).
 

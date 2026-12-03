@@ -6,6 +6,10 @@ heading format below is load-bearing: `## <version> — <date>`.
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-02
+
+- Added: the fourth shipped skill, `curated-thoughts-areas` (`areas` under Claude Code): create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
+
 ## 0.7.0 — 2026-12-01
 
 - Changed: a flag-form `exit` no longer loops drop-and-re-probe. After one, the hook spawns a single `ct wisdom match --help` check probe: no capable `ct` stores `capable: false`; a capable `ct` without the flags stores `targets: false`; a capable `ct` with the flags records a `targets_failed_at` mark that reads as "no flags" for `TARGETS_FAIL_TTL` = 3600 s, then re-probes (#108).

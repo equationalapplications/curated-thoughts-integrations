@@ -100,6 +100,7 @@ function makeRegistrationFixture(
     'curated-thoughts-usage',
     'curated-thoughts-ops',
     'curated-thoughts-sidecar',
+    'curated-thoughts-areas',
   ]) {
     mkdirSync(join(skillsDir, name), { recursive: true });
     writeFileSync(join(skillsDir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n`);
@@ -344,7 +345,7 @@ describe('checkOpencodeRegistration', () => {
       expect(r.status).toBe(PASS);
       expect(r.detail).toContain('mcp["curated-thoughts"]');
       expect(r.detail).toContain('loader file');
-      expect(r.detail).toContain('all three skills');
+      expect(r.detail).toContain('all four skills');
     } finally {
       cleanupHome(fx.home);
     }

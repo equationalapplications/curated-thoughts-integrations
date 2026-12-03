@@ -250,6 +250,7 @@ describe('CT_INSTALL_EDIT=1', () => {
     expect(existsSync(sb.loaderPath)).toBe(true);
     expect(existsSync(join(sb.payloadDir, 'lib', 'src', 'index.js'))).toBe(true);
     expect(existsSync(join(sb.ocDir, 'skills', 'curated-thoughts-sidecar', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(sb.ocDir, 'skills', 'curated-thoughts-areas', 'SKILL.md'))).toBe(true);
     expect(r.out).toContain('"curated-thoughts"');
   });
 });

@@ -10,7 +10,7 @@
 # What it does (spec §4, §7):
 #   - unpacks the payload to ${XDG_DATA_HOME:-~/.local/share}/curated-thoughts/opencode/
 #   - writes ONE loader file, ~/.config/opencode/plugins/curated-thoughts.js
-#   - copies the three skills to ~/.config/opencode/skills/<name>/SKILL.md
+#   - copies the four skills to ~/.config/opencode/skills/<name>/SKILL.md
 #   - adds mcp["curated-thoughts"] to ~/.config/opencode/opencode.json[c]
 #     (comment-preserving; .bak backup first; never touches the plugin array)
 #   - runs the doctor as the verification step

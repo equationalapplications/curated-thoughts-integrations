@@ -6,6 +6,10 @@ format below is load-bearing: `## <version> — <date>`.
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-02
+
+- Added: the fourth shipped skill, `curated-thoughts-areas`: create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
+
 ## 0.10.0 — 2026-12-01
 
 - Changed: a flag-form `exit` no longer loops drop-and-re-probe. A failed flag call sets a provisional in-process mark; after the query is delivered, the worker thread spawns a single `ct wisdom match --help` check probe that settles it: no capable `ct` is remembered as not capable; a capable `ct` without the flags as having no target flags; a capable `ct` with the flags keeps the failed mark, which reads as "no flags" for `TARGETS_FAIL_TTL` = 3600 s, then re-probes. All of it is in memory, nothing is written to disk (#108).

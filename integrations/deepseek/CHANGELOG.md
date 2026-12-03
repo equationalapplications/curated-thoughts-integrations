@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-02
+
+- Added: the fourth shipped skill, `curated-thoughts-areas`: create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
+
 ## 0.8.2 — 2026-12-02
 
 - Security: `vite` bumped 6.4.4 → 6.4.5 (exact pin), clearing Dependabot alerts #36 (manifest) and #37 (lockfile) (medium; vite 6.4.5 published 2026-10-21, 42 days — past the 14-day gate).

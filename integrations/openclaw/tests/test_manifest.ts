@@ -8,7 +8,7 @@ const manifest = JSON.parse(readFileSync(join(ROOT, 'openclaw.plugin.json'), 'ut
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const ciManifest = readFileSync(join(ROOT, 'integration.yaml'), 'utf8');
 
-const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar'];
+const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'];
 
 describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () => {
   it('identifies the plugin as curated-thoughts', () => {
@@ -16,7 +16,7 @@ describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () =
     expect(typeof manifest.configSchema).toBe('object');
   });
 
-  it('declares skill directories that contain all three skills', () => {
+  it('declares skill directories that contain all four skills', () => {
     expect(Array.isArray(manifest.skills)).toBe(true);
     for (const dir of manifest.skills as string[]) {
       for (const name of SKILLS) {

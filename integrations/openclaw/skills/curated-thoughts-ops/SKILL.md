@@ -103,7 +103,7 @@ if the assertion fails. `shared/compat.yaml` lists what must travel.
 ## Registration in OpenClaw
 
 The plugin is a native OpenClaw plugin (`openclaw.plugin.json`, id
-`curated-thoughts`). Its manifest declares the three skill directories and
+`curated-thoughts`). Its manifest declares the four skill directories and
 the `curated-thoughts` MCP server (`curated-thoughts-mcp --mcp`), which
 OpenClaw mounts only while the plugin is enabled. Install and grant it with
 the installer, never a raw `openclaw plugins install` of the source directory

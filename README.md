@@ -28,11 +28,11 @@ Curated Thoughts installed yet, start there.
 
 | Harness | Directory | Status | Version |
 |---------|-----------|--------|---------|
-| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.10.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
-| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.8.2](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
-| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.6.3](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
-| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.5.2](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
-| Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.7.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
+| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.11.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
+| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.9.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
+| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.7.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
+| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.6.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
+| Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.8.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
 | [Docker Agent](https://github.com/docker/docker-agent) | [`integrations/docker-agent/`](integrations/docker-agent/) | implemented | [0.4.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=docker-agent) |
 
 Each version links to that integration's releases.
@@ -316,7 +316,7 @@ in its [CHANGELOG](integrations/hermes/CHANGELOG.md).
 plugin module, `@equational-applications/dsh-curated-thoughts`. It mounts the
 sidecar through `@deepseek-ai/dsh-mcp-client`, injects a cache-safe health
 snapshot into the system prompt (refreshed on `agent/created`), and registers
-the same three skills as Hermes at runtime. The pinned host is 0.2.0-rc.2
+the same four skills as Hermes at runtime. The pinned host is 0.2.0-rc.2
 (`tests/host/compatibility.json`), verified end to end in a container on
 2026-10-16. The doctor is `node lib/scripts/ct_doctor.js check`. DeepSeek
 Harness ships on Windows as well as macOS and Linux, so CI verifies the
@@ -339,7 +339,7 @@ from byte-identical copies of the Hermes core.
 
 **[OpenClaw](integrations/openclaw/)** (TypeScript) is a native OpenClaw
 plugin (pinned to openclaw 2026.10.3) that mounts the sidecar from its
-manifest, ships the three skills, and puts the bootstrap block in OpenClaw's
+manifest, ships the four skills, and puts the bootstrap block in OpenClaw's
 cacheable system space. Its installer runs OpenClaw's own
 `openclaw plugins install` and grants the permission and timeout above.
 
