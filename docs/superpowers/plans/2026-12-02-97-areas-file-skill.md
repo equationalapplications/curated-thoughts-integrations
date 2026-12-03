@@ -58,9 +58,11 @@ awaiting owner go.
   `integrations/hermes/skills/curated-thoughts-areas/SKILL.md`: frontmatter
   per D3 (`name: curated-thoughts-areas` + the D3 description line);
   sections per D2 §1–6, including the verbatim walk-warning (§1), the
-  confirm-areas-AND-hub-before-`set --yes` ordering (§2), the `--file`
-  destination/never-re-point/`--force` semantics (§3), and the two
-  maintenance paths (§4). No matching logic, no thresholds (D2 tail).
+  confirm-areas-AND-hub-before-`set --yes` ordering with the PINNED
+  first-time sequence — show YAML in chat → confirm → `set --stdin
+  --file <abs> --yes`, never write-then-set (§2–3, Addendum item 5) —
+  the `--file` destination-only semantics (§3), and the two maintenance
+  paths (§4). No matching logic, no thresholds (D2 tail).
 - **Task 3 — Ship the four copies.** `cp` the canonical byte-for-byte to
   deepseek / opencode / openclaw `skills/curated-thoughts-areas/SKILL.md`;
   claude-code gets its own copy at `skills/areas/SKILL.md` with

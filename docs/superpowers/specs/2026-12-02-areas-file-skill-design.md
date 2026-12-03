@@ -152,28 +152,34 @@ the existing byte-parity regime (D5). Sections:
    list (`areas set` refuses it at authoring time).
 2. **Writing the first file.** Derive candidate areas from the repo's
    actual layout (top-level structure, where tests and docs live), draft
-   the candidate file and SHOW it, then **ask the developer to confirm
-   BOTH the candidate areas AND the hub id BEFORE any
-   `areas set --yes` runs** — the owner ruling's "ask the developer to
-   confirm it", made ordering-explicit (owner amendment 3,
-   2026-12-02): `areas set --yes` writes the developer's file and, on a
-   first registration, mutates brain-side `config.json`, so unconfirmed
-   area names must never reach that write. Fixed order: draft and show →
-   developer confirms areas + hub id → `areas set --yes` →
-   `areas check`.
+   the candidate YAML and SHOW it **in chat — never write it to disk
+   first** — then **ask the developer to confirm BOTH the candidate
+   areas AND the hub id BEFORE any `areas set --yes` runs** — the owner
+   ruling's "ask the developer to confirm it", made ordering-explicit
+   (owner amendment 3, 2026-12-02): `areas set --yes` writes the
+   developer's file and, on a first registration, mutates brain-side
+   `config.json`, so unconfirmed area names must never reach that write.
+   Fixed order: draft and show in chat → developer confirms areas + hub
+   id → `areas set` with the candidate on `--stdin` and
+   `--file <abs> --yes` → `areas check`.
 3. **Registering it.** Through CT's own command:
    `ct wisdom areas set --hub <id> --file <abs path> --yes`. The hub id is
    a brain-side entity id from the developer's CT setup — the skill says
    to ask the developer when it is not known, and never to guess one.
-   `--file` semantics the skill states exactly (owner amendment 3,
-   2026-12-02): the path must be ABSOLUTE and is both the file's
-   destination and — on a first registration — the registered location,
-   so staging the file anywhere else is wrong (that staged path would
-   become the registration); for an already-registered hub, `--file`
-   must equal the configured path or set refuses (set never re-points);
-   and because a target that already exists refuses without `--force`,
-   re-running `set` over an existing file always means `--force --yes` —
-   a whole-file replacement, never a merge.
+   Input and destination are DIFFERENT arguments, pinned from the CLI
+   surface (owner-directed Task 0 verification, 2026-12-02): the
+   candidate travels on `--stdin` (bytes used VERBATIM — comments
+   survive) or as inline `--area`/`--pattern` pairs; **`--file` is never
+   the candidate source** — it is only the destination and, on a first
+   registration, the registered location (`cmds.rs:2678, 2739-2755`
+   [CT]). So the first-time sequence is
+   `ct wisdom areas set --hub <id> --stdin --file <checkout>/.ct-areas.yaml --yes`
+   with the confirmed YAML piped in — the target does not exist yet, so
+   this exits 0 cleanly with NO `--force`; writing `.ct-areas.yaml` to
+   disk first and then running `set` would self-trip the existing-target
+   refusal (`areas_set.rs:349-352` [CT]). The path must be ABSOLUTE; for
+   an already-registered hub, `--file` must equal the configured path or
+   set refuses (set never re-points).
 4. **Keeping it current.** When a change moves, adds or renames files that
    area patterns cover, update `.ct-areas.yaml` **in the same pull
    request** — the file is part of the change, not a follow-up. Two
@@ -183,10 +189,12 @@ the existing byte-parity regime (D5). Sections:
    areas in an already-registered file — are a direct `.ct-areas.yaml`
    edit plus `areas check`; no `set` re-run is needed, because CT reads
    the file fresh at match/check time and `set` stores nothing to
-   refresh; (ii) `ct wisdom areas set --file <abs> --force --yes` is for
-   replacing the whole file through CT's validated authoring path —
-   restructurings, or redoing a failed registration per set's own
-   recovery text.
+   refresh; (ii) `ct wisdom areas set --hub <id> --stdin --file <abs>
+   --force --yes` is for replacing the whole file through CT's validated
+   authoring path — restructurings, or redoing a failed registration per
+   set's own recovery text; `--force` is REQUIRED here (the target
+   exists), and the new candidate again travels on `--stdin` or inline
+   pairs, never by hand-editing then calling set.
 5. **Checking.** Run `ct wisdom areas check --hub <id>` and interpret:
    uncovered files, dead patterns, stored-area mismatches; exit 0/3/1.
    Run it after writing or editing the file, and before claiming an
@@ -290,6 +298,14 @@ records the placement for when packs land.
   registration" is a src touch, not test-only [V])
 - MOD `integrations/deepseek/tests/test_index.ts` — the
   `registers three skills` pin becomes four [V:332-344]
+- MOD `integrations/deepseek/tests/test_index_resilience.ts` — its
+  `registers all three skills` / `toHaveLength(3)` pin becomes four
+  (sweep-discovered Task 1 addition: the resilience suite carries its own
+  count pin)
+- NEW `integrations/opencode/tests/host/fixtures/skills/curated-thoughts-areas/SKILL.md`
+  — the install-sandbox fixture skill joins the fixture tree (sweep-
+  discovered Task 1 addition: `install_sandbox.ts`'s `makePackage` reads
+  one fixture per SKILLS entry)
 - MOD `integrations/openclaw/tests/test_manifest.ts` — its `SKILLS` list
   gains the fourth name [V:17-27], plus the D5 byte-parity assertion.
   `openclaw.plugin.json` needs NO edit: its `manifest.skills` is the
@@ -326,12 +342,13 @@ names each file).
    command) pass on all three CI runners via the draft PR matrix.
 5. **No runtime code.** `git diff --stat` shows no changes outside
    `skills/`, `tests/`, manifests, changelogs and `README.md` EXCEPT the
-   one host registration touch point:
-   `integrations/deepseek/src/index.ts`, where the `apply()`
-   skill-registration array gains the fourth name — a list entry, no
-   logic. The PR still carries no runtime code. (Supersedes the earlier
-   "no code deltas" wording, which contradicted D1 — owner amendment 4,
-   2026-12-02.)
+   host registration touch points — a list entry each, no logic:
+   `integrations/deepseek/src/index.ts` (the `apply()` skill-registration
+   arrays) and `integrations/opencode/scripts/registration.ts`
+   (`SKILL_NAMES`, the installer's copy-plan source — sweep-discovered,
+   Addendum 6). The PR still carries no runtime logic. (Supersedes the
+   earlier "no code deltas" wording, which contradicted D1 — owner
+   amendment 4, 2026-12-02.)
 
 ## Alignment with INTENT.md
 
@@ -390,6 +407,30 @@ reported to the owner with this revision and are called out inline.
    openclaw gain byte-parity assertions, not just existence checks.
    OpenClaw's `openclaw.plugin.json` needs no edit (its `manifest.skills`
    is the parent `skills` directory).
+5. **Sweep-discovered Files-changed additions** (Task 1 red/green
+   cascade, 2026-12-02): deepseek's `test_index_resilience.ts` carries
+   its own three-count registration pins (now four), opencode's install
+   sandbox reads one fixture skill per SKILLS entry — the fixture tree
+   gains `curated-thoughts-areas/SKILL.md` (stub, matching the existing
+   fixture shape) — opencode's `test_registration.ts` and
+   `test_skills_content.ts` carry further three-pins (now four), and
+   **opencode's installer carries its own runtime skill list**:
+   `scripts/registration.ts:73` `SKILL_NAMES` feeds the install
+   proposal (`registration.ts:692`) and gains the fourth name — a list
+   entry, no logic. Test plan 5's src-touch allowance therefore covers
+   TWO files: `integrations/deepseek/src/index.ts` and
+   `integrations/opencode/scripts/registration.ts`. The no-runtime-logic
+   rule is unaffected. Opencode's skills-content suite also pins
+   MCP-tool-surface terms (`shared/compat.yaml`, `curated_add_wisdom`)
+   per skill; the areas skill is consultative (CLI-pointing, no MCP
+   tools) and is exempt from that pin with an in-test comment.
+6. **First-time setup sequence pinned** (owner-directed Task 0
+   verification, 2026-12-02): `areas set`'s candidate travels on
+   `--stdin` or inline `--area/--pattern` pairs; `--file` is destination
+   only (`cmds.rs:2678, 2739-2755` [CT]). The skill's first-time
+   sequence is therefore show-YAML-in-chat → confirm areas + hub id →
+   `set --stdin --file <abs> --yes` (exits 0, no `--force`); writing the
+   file to disk first would self-trip the existing-target refusal.
 
 ## Open questions for the owner
 
