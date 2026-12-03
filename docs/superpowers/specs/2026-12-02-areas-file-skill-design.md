@@ -6,8 +6,10 @@
 **Priority:** normal
 **Issue:** #97
 
-Evidence marks: `[V]` = read on disk in this worktree at `3721d46`
-(branch base, `origin/main`, PR #119 merged). Citations into
+Evidence marks: `[V]` = read on disk in this lane tree at `3721d46`
+(branch base, `origin/main` at lane open, PR #119 merged; main has since
+moved to cf31aff — PR #122 — and the lane merged it at f5da89d; the
+CT-side citations are unaffected by that merge). Citations into
 curated-thoughts are marked `[CT]` and were verified live at that repo's
 `origin/main` @ `d0886cdc` (v3.26.1) on 2026-12-02 — the areas walk/set
 rules are identical back through v3.25.0 (no commit between v3.25.0 and
@@ -223,12 +225,15 @@ file feeds CT's matcher, and the check reads CT's own verdict.
 
 Each copy carries frontmatter in the shipped skills' existing shape:
 a one-line `description`: "Use when setting up or maintaining a repo's
-Curated Thoughts areas file (.ct-areas.yaml)" — plus a `name` key equal
+Curated Thoughts areas file (.ct-areas.yaml), or when a change moves,
+adds or renames files in a repo that has one." (T4-c1 M2: duty 2 must
+trigger) — plus a `name` key equal
 to its directory name (D1) on the four prefixed hosts; the claude-code
 copy OMITS the `name` key entirely (Claude Code falls back to the
 directory name, and its parity suite asserts `name` is dropped —
-`test_skills_content.py:113-123` [V]). No new tool registration, no
-hook, no code path anywhere — the deliverable is five SKILL.md files
+`test_skills_content.py:113-123` [V]). No new tool registration and no hook — the skill itself is a code
+path nowhere; the only host-side code in this PR is the sanctioned
+registration/check list entries (Test plan 5). The deliverable is five SKILL.md files
 plus the test and version mechanics below.
 
 ### D4. No compat surface changes
@@ -275,9 +280,9 @@ integration, all in this one PR (the independent-versioning regime,
 | Integration | From → to | Files touched |
 |---|---|---|
 | hermes | 0.10.0 → 0.11.0 | `integration.yaml`, `plugin.yaml` (mirror), `CHANGELOG.md` |
-| deepseek | 0.8.1 → 0.9.0 | its manifests + `CHANGELOG.md` |
-| opencode | 0.6.2 → 0.7.0 | its manifests + `CHANGELOG.md` |
-| openclaw | 0.5.1 → 0.6.0 | its manifests + `CHANGELOG.md` |
+| deepseek | 0.8.2 → 0.9.0 | its manifests + `CHANGELOG.md` |
+| opencode | 0.6.3 → 0.7.0 | its manifests + `CHANGELOG.md` |
+| openclaw | 0.5.2 → 0.6.0 | its manifests + `CHANGELOG.md` |
 | claude-code | 0.7.0 → 0.8.0 | its manifests + `CHANGELOG.md` |
 
 plus `README.md`'s version table (`README.md:29-36` [V]). Changelog
@@ -307,7 +312,14 @@ records the placement for when packs land.
   the fourth name (the hermes runtime registration surface — a list
   entry; T1.5-r1 BLOCKER fix)
 - MOD `integrations/opencode/scripts/ct_doctor.ts` — the doctor's
-  `SKILL_NAMES` check list gains the fourth name (a list entry)
+  `SKILL_NAMES` check list gains the fourth name (a list entry), plus
+  its stale 'three skill directories' comments
+- MOD `integrations/opencode/scripts/registration.ts` — the installer's
+  `SKILL_NAMES` gains the fourth name (T1.5 sweep)
+- MOD `integrations/opencode/scripts/install.sh` — stale header comment
+- MOD `integrations/{opencode,openclaw}/skills/curated-thoughts-ops/SKILL.md`
+  — stale 'three skill directories' text in harness-specific regions
+- MOD `integrations/openclaw/src/index.ts` — stale header comment
 - MOD `integrations/claude-code/tests/test_skills_content.py` (D5)
 - MOD `integrations/deepseek/tests/test_skills_content.ts` (D5)
 - MOD `integrations/deepseek/src/index.ts` — the `apply()` skill
@@ -357,7 +369,8 @@ records the placement for when packs land.
   (T1.5-r2 BLOCKER: the assert lives inline in the workflow, outside
   every test directory — the Step 0 grep did not cover workflow files)
 - MOD five integrations' manifests/changelogs + `README.md` (D6), plus
-  the five hosts' README skill-list lines and the opencode doctor
+  the four hosts' README skill-list lines (hermes ships no README) plus
+  the root README, and the opencode doctor
   strings (`all three` → `all four`) with their test pin (T1.5-r2)
 
 The plan re-verifies every pin above at its Step 0 (symbol-level grep for
@@ -369,8 +382,8 @@ names each file).
 
 1. **Parity gate (D5).** The skills-content parity suites pass with the
    fourth skill in the tuple/list — byte-identical bodies after the (now
-   empty) normalization regions; frontmatter parses; each copy's `name`
-   equals its directory name; and the opencode/openclaw byte-parity
+   empty) normalization regions; frontmatter parses; the four prefixed copies' `name`
+   equals its directory name (the claude-code copy omits the key, D3); and the opencode/openclaw byte-parity
    assertions (D5) verify all five copies against the hermes canonical.
 2. **Registration pins.** deepseek registers exactly the four names
    (`test_index.ts`), openclaw's declared skill directories contain all
@@ -383,7 +396,7 @@ names each file).
    command) pass on all three CI runners via the draft PR matrix.
 5. **No runtime code.** `git diff --stat` shows no changes outside
    `skills/`, `tests/`, manifests, changelogs and `README.md` EXCEPT the
-   host registration/check surfaces — a list entry each, no logic:
+   host registration/check surfaces — a list entry or an `existsSync` conjunct each, no new logic:
    `integrations/deepseek/src/index.ts` (the `apply()` skill-registration
    arrays), `integrations/opencode/scripts/registration.ts`
    (`SKILL_NAMES`, the installer's copy-plan source),
@@ -400,8 +413,10 @@ names each file).
   The skill instructs the agent to write a file in the developer's repo
   — not the brain — and to register/check through CT's own `areas set` /
   `areas check` commands. Integration *code* still writes nothing; the
-  write path is CT's, invoked by the agent exactly like CT's deposit
-  tools (rule 7's stated exception, INTENT.md [V]).
+  write path is CT's, invoked by the agent in the same spirit as CT's
+  deposit tools — rule 7's written exceptions cover agent deposits and
+  install-time pack settings, so this is an extension BY ANALOGY,
+  stated as such and approved by the owner (INTENT.md [V]).
 - **Rule 8 (relevance is CT's job).** The skill carries no matching or
   ranking logic; the patterns feed CT's matcher and the check reports
   CT's own findings. A wrong areas file is fixed by editing the file —
@@ -497,6 +512,35 @@ reported to the owner with this revision and are called out inline.
    sequence is therefore show-YAML-in-chat → confirm areas + hub id →
    `set --stdin --file <abs> --yes` (exits 0, no `--force`); writing the
    file to disk first would self-trip the existing-target refusal.
+7. **T4 Fable c1 (head 8260162, $4.46) — verdict NOT READY; all findings
+   adjudicated:**
+   - **B1 (real, blocking):** the branch was stale against main's
+     cf31aff (PR #122's 0.8.2/0.6.3/0.5.2 bumps) and conflicted in 11
+     files. RESOLVED: main merged at f5da89d; version targets kept
+     (0.9.0/0.7.0/0.6.0 — still valid minors); changelogs stack both
+     same-day sections; README table keeps our rows; D6 table corrected.
+   - **M1 (real, design gap):** "file exists but this machine is
+     unregistered" (fresh clone / second developer) had no skill path —
+     the failure posture pointed at `areas set`, whose only no-`--force`
+     form self-trips the existing-target refusal, inviting an overwrite
+     proposal. FIXED in D2 §3 + the body: register the EXISTING file
+     (confirm hub id → `set --stdin --file <abs> --force --yes` piping
+     the file's own bytes unchanged; `--force` is mechanical, content
+     untouched — CT has no register-only flag, verified in areas_set.rs).
+   - **M2 (real):** the trigger description missed duty (2) (update the
+     file when files move). FIXED: description + deepseek registration
+     description extended.
+   - MINORs 1-4, 6 folded (rename caveat reports orphaned names;
+     refusal conditional on the actual text; "carry it verbatim"
+     authoring directive removed; remaining stale "three" spots;
+     changelog note reworded with the real doctor command). MINOR 5
+     (redundant parity blocks) folded the clean way: the duplicated
+     assertion blocks in openclaw test_manifest / opencode test_archive
+     were REMOVED and the existing SKILL_NAMES-driven parity loops cover
+     areas (supersedes the T3-c1 MINOR 7 rejection — Fable's stricter
+     form wins). MINOR 7 wording folded ("list entry or existsSync
+     conjunct"). MINOR 8 spec/plan contradictions folded. MINOR 9:
+     rule-7 alignment now stated as an extension by analogy.
 
 ## Open questions for the owner
 

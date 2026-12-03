@@ -176,24 +176,6 @@ const ARCHIVE_FILES = [
   'skills/curated-thoughts-areas/SKILL.md',
 ];
 
-describe('shipped skills match Hermes byte-for-byte (D5 parity, areas skill)', () => {
-  // D5: every shipped body is byte-identical to the Hermes canonical once
-  // frontmatter is stripped. The areas skill is authored with ZERO
-  // harness-specific regions, so no normalization applies — strongest form
-  // of the contract; the archive list above only proves presence.
-  const HERMES_SKILLS_ROOT = resolve(PKG_ROOT, '..', 'hermes', 'skills');
-
-  function stripFrontmatter(content: string): string {
-    return content.replace(/^---\n[\s\S]*?\n---\n?/, '');
-  }
-
-  it('curated-thoughts-areas/SKILL.md body matches Hermes byte-for-byte', () => {
-    const ours = readFileSync(join(PKG_ROOT, 'skills', 'curated-thoughts-areas', 'SKILL.md'), 'utf8');
-    const theirs = readFileSync(join(HERMES_SKILLS_ROOT, 'curated-thoughts-areas', 'SKILL.md'), 'utf8');
-    expect(stripFrontmatter(ours)).toBe(stripFrontmatter(theirs));
-  });
-});
-
 describe('release archive (ct_ci.py package)', () => {
   it('built the tarball for the pinned version', (ctx) => {
     requireArchive(ctx);

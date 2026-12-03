@@ -133,8 +133,8 @@ describe('packaged skills', () => {
     });
   });
 
-  it('curated-thoughts-usage and -sidecar are byte-identical to Hermes (no Hermes-specific commands)', () => {
-    for (const name of ['curated-thoughts-usage', 'curated-thoughts-sidecar'] as const) {
+  it('curated-thoughts-usage, -sidecar and -areas are byte-identical to Hermes (no Hermes-specific commands)', () => {
+    for (const name of ['curated-thoughts-usage', 'curated-thoughts-sidecar', 'curated-thoughts-areas'] as const) {
       const hermes = readFileSync(resolve(PKG_ROOT, '..', 'hermes', 'skills', name, 'SKILL.md'), 'utf8');
       expect(skillSource(name), name).toBe(hermes);
     }

@@ -86,7 +86,7 @@ const SKILL_DESCRIPTIONS: Record<SkillName, string> = {
   'curated-thoughts-sidecar':
     'Sidecar-level: tier semantics, MCP handshake details, evidence / provenance mechanics, respawn behavior.',
   'curated-thoughts-areas':
-    'Set up or maintain the Curated Thoughts areas file (.ct-areas.yaml): draft and confirm areas, register through ct wisdom areas set, keep current, check.',
+    'Set up or maintain the Curated Thoughts areas file (.ct-areas.yaml), or update it when a change moves, adds or renames files in a repo that has one: draft and confirm areas, register through ct wisdom areas set, keep current, check.',
 };
 
 const HERE = dirname(fileURLToPath(import.meta.url));

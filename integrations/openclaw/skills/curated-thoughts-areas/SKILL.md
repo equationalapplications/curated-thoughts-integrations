@@ -1,6 +1,6 @@
 ---
 name: curated-thoughts-areas
-description: Use when setting up or maintaining a repo's Curated Thoughts areas file (.ct-areas.yaml)
+description: Use when setting up or maintaining a repo's Curated Thoughts areas file (.ct-areas.yaml), or when a change moves, adds or renames files in a repo that has one.
 ---
 
 # Curated Thoughts Areas File
@@ -36,8 +36,8 @@ areas:
     - ".github/workflows/**"
 ```
 
-One warning the walk enforces — carry it verbatim: `ct wisdom areas check`'s
-walk does not see symlinked files or symlinked directories, the hard-skipped
+One warning about the walk: `ct wisdom areas check`'s walk does not see
+symlinked files or symlinked directories, the hard-skipped
 subtrees (`.git/`, `node_modules/`, `target/`, `.cargo-shared-target/`),
 gitignored paths, or files past its 50,000-file cap — a pattern matching only
 skipped paths reports dead (exit 3). Dot-entries ARE walked (`.github/`
@@ -79,6 +79,20 @@ writing `.ct-areas.yaml` to disk first and then running `areas set` would
 trip the existing-target refusal. For an already-registered hub, `--file`
 must equal the configured path — set refuses to re-point a registered hub.
 
+If the file already exists but is NOT registered on this machine — a fresh
+clone, or a second developer after the first registered theirs — register
+the EXISTING file rather than proposing new content: show the developer the
+file as it stands, confirm the hub id, then run
+
+```
+ct wisdom areas set --hub <id> --stdin --file <checkout>/.ct-areas.yaml --force --yes
+```
+
+piping the file's own bytes unchanged. `--force` is mechanically required
+here (the target exists) even though nothing is modified — CT has no
+register-only flag, and the bytes are written verbatim, so the curated file
+survives byte-for-byte. Never propose replacement content for this case.
+
 ## Keeping it current
 
 When a change moves, adds or renames files that area patterns cover, update
@@ -92,7 +106,8 @@ not a follow-up. Two maintenance paths:
    refresh. One expected finding after a RENAME: statements already
    deposited carry the old area name, so `areas check` reports stored
    area names the file does not define (exit 3) — that is the rename
-   showing up, not a broken file; do not start "fixing" the file over it.
+   showing up, not a broken file; do not start "fixing" the file over it,
+   and report the orphaned old names to the developer.
 2. `ct wisdom areas set --hub <id> --stdin --file <abs> --force --yes` is
    for replacing the whole file through CT's validated authoring path —
    restructurings, or redoing a failed registration. The same
@@ -118,7 +133,7 @@ editing the file, and before claiming an areas-related change is done.
 
 If `ct` lacks the `wisdom areas` subcommands, the local CT build is too old —
 tell the developer, change nothing locally, and work around nothing. If
-check refuses — its refusal text is "no hub to check against" — the file is
-not registered; `areas set` is
+check refuses with "no hub to check against", the file is not registered on
+this machine — `areas set` is
 the step, not a hand-edit of CT's config. A wrong areas file is fixed by
 editing the file — never by working around CT.

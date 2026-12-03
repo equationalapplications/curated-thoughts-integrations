@@ -6,7 +6,8 @@
 `areas`) — to hermes, deepseek, opencode, openclaw and claude-code as five
 byte-identical bodies under the existing parity contract, with the test
 extensions that pin it, five minor version bumps in one PR, and no runtime
-code beyond deepseek's `apply()` registration-array entry.
+logic beyond the four sanctioned registration/check list-entry files (spec
+Test plan 5 + Addendum 5).
 
 **Spec (authority):** `docs/superpowers/specs/2026-12-02-areas-file-skill-design.md`
 on this branch (Status: **Approved** 2026-12-02; addendum records the four
