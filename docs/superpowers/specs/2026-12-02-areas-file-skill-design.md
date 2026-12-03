@@ -195,7 +195,10 @@ the existing byte-parity regime (D5). Sections:
    hub id, then `set --stdin --file <abs> --force --yes` piping the
    file's own bytes unchanged (`--force` is mechanical: the target
    exists; CT has no register-only flag, `areas_set.rs:96-104` [CT];
-   bytes verbatim, so the curated file is untouched).
+   bytes verbatim, so a regular file is untouched — a SYMLINK target is
+   replaced by a regular file, so the skill surfaces that caveat and
+   requires explicit developer approval first, per `areas_set.rs:529`
+   [CT]).
 4. **Keeping it current.** When a change moves, adds or renames files that
    area patterns cover, update `.ct-areas.yaml` **in the same pull
    request** — the file is part of the change, not a follow-up. Two

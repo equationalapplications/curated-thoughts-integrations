@@ -91,8 +91,11 @@ ct wisdom areas set --hub <id> --stdin --file <checkout>/.ct-areas.yaml --force 
 
 piping the file's own bytes unchanged. `--force` is mechanically required
 here (the target exists) even though nothing is modified — CT has no
-register-only flag, and the bytes are written verbatim, so the curated file
-survives byte-for-byte. Never propose replacement content for this case.
+register-only flag, and the bytes are written verbatim. One caveat to
+surface first: if the existing file is a SYMLINK, this write replaces it
+with a regular file (CT's rename does not follow links), breaking the
+link to its shared target — tell the developer and get explicit approval,
+or stop without registering. Never propose replacement content for this case.
 
 ## Keeping it current
 
@@ -134,9 +137,11 @@ editing the file, and before claiming an areas-related change is done.
 
 If `ct` lacks the `wisdom areas` subcommands, the local CT build is too old —
 tell the developer, change nothing locally, and work around nothing. A
-check refusal means the file or the hub is not registered on this machine;
-two shapes, same next step (`areas set`): "no hub to check against" when
-nothing is registered yet, or an unknown-hub refusal that lists the
-configured keys when other repos are registered but this one is not.
+check refusal with the message "no hub to check against", or an unknown-hub
+refusal that lists the configured keys, means the file or hub is not
+registered on this machine — both shapes use `areas set` as the next step.
+Other refusals have other causes (an unusable areas file, a dead hub, a
+schema older than V30, a configured-hub collision): read the message before
+choosing a next step.
 A wrong areas file is fixed by
 editing the file — never by working around CT.

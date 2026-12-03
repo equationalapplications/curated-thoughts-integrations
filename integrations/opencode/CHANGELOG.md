@@ -5,7 +5,7 @@
 ## 0.7.0 — 2026-12-02
 
 - Added: the fourth shipped skill, `curated-thoughts-areas`: create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).
-- Upgrade note: after upgrading, re-run `scripts/install.sh` so the installed skills under `~/.config/opencode/skills/` gain `curated-thoughts-areas` — `node lib/scripts/ct_doctor.js check` expects all four.
+- Upgrade note: after upgrading, re-run the installer in apply mode from the unpacked release — `CT_INSTALL_EDIT=1 scripts/install.sh` — so the installed skills under `~/.config/opencode/skills/` gain `curated-thoughts-areas`; without `CT_INSTALL_EDIT=1` the installer only previews. `node lib/scripts/ct_doctor.js check` expects all four skills.
 
 ## 0.6.3 — 2026-12-02
 
