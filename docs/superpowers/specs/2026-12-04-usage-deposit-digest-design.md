@@ -1,7 +1,8 @@
 # The usage-skill deposit rules and the executive digest — design
 
 **Date:** 2026-12-04
-**Status:** Draft — awaiting owner review
+**Status:** Draft — owner rulings OQ-1/OQ-2 folded 2026-12-04 (Discord msg
+1578570402865741948); awaiting owner sign-off (Addendum)
 **Branch:** spec/98-usage-deposit-digest
 **Priority:** normal
 **Issue:** #98
@@ -18,9 +19,8 @@ code is written.
 msg 1578420899298934906, gate condition = PR #438's merge). CT PR #438
 merged 2026-12-05T00:15:24Z at `9492cda1`; CT #347 shipped earlier
 (working-memory, v3.13.0). Both dependencies of #98 are now live, and the
-owner directed this pickup. This spec covers the issue's full scope and
-proposes a split where CT-side ground truth is missing (§B, §Open
-questions).
+owner directed this pickup. This spec covers the issue's full scope and carries the owner-ruled
+split where CT-side ground truth is missing (§B, Addendum).
 
 ## Problem
 
@@ -104,15 +104,17 @@ every mechanism it names is CT's own, never reimplemented (INTENT rule 7).
 The section teaches three placements, in the issue's ruled order:
 
 1. **Session records and handoffs go to the working-memory folder.** The
-   skill states the convention and its one configuration pair:
-   `ingest.folder_tiers` set to `chunks-only` on the folder's prefix, and
-   `ingest.folder_ages` set to the folder's age in days. CT makes the
-   folder searchable and extracts nothing from it. The skill names the
-   convention prefix **`documents/records/`** and warns about the trap:
-   a plain root-level `records/` folder is pruned from ingestion by CT's
-   vault walker, so it never becomes searchable. It also states what
-   working memory never does: a lesson left only inside a handoff is
-   never promoted to a fact.
+   skill is config-first: the agent uses the vault's configured
+   working-memory folder when one is set, and falls back to the
+   convention prefix **`documents/records/`** when it is not. The skill
+   states the one configuration pair that makes the folder working
+   memory: `ingest.folder_tiers` set to `chunks-only` on the folder's
+   prefix, and `ingest.folder_ages` set to the folder's age in days. CT
+   makes the folder searchable and extracts nothing from it. The skill
+   keeps the explicit trap callout: a plain root-level `records/` folder
+   is pruned from ingestion by CT's vault walker, so nobody configures a
+   dead path. It also states what working memory never does: a lesson
+   left only inside a handoff is never promoted to a fact.
 2. **Lessons and decisions are deposited as their own notes at the end of
    a session**, in the normal deposit folder (`immutable-source-files/agents/`),
    through `wisdom_deposit` (MCP) or `ct wisdom deposit --kind` (CLI),
@@ -150,27 +152,25 @@ today, and CTI cannot add one: integration code writes nothing to the
 brain and the digest only reads, but there is nothing for it to read
 through.
 
-This spec therefore ships item 4-5's **agent-side half as a follow-up
-lane**, not as dead instructions. It does not create an executive skill
-pointing at a command that does not exist. The follow-up lane needs two
-pieces, in order:
+The owner ruled the split (OQ-1, 2026-12-04, option 1): **the deposit
+rules ship now across all five active ports; the digest's agent side is a
+follow-up CTI lane gated on a curated-thoughts issue.** This spec does
+not create an executive skill pointing at a command that does not exist.
+The follow-up lane needs two pieces, in order:
 
-1. A curated-thoughts issue asking for one read-only, agent-facing
-   surface over the report (a `ct wisdom contradictions --json` CLI read
-   or an MCP tool — CT's lane to choose, consistent with DD11's
-   app-only ruling for the *write* paths). The signature list can ride
-   the same surface or stay app-only, with the digest naming it as
-   "see the app" for that one row type.
+1. A curated-thoughts issue asking for a **strictly read-only**,
+   agent-facing surface over both reads the digest needs: the
+   contradiction report and the pending-signature queue (a `ct wisdom
+   contradictions --json` CLI read, an MCP tool, or both — CT's lane to
+   choose). The ask is read-only by ruling: reversal and human signing
+   stay app-only, keeping DD11's trust boundary intact. Only the read
+   half crosses to agents.
 2. A CTI lane that adds the executive skill (new
    `curated-thoughts-executive` skill beside the existing four on all
    five ports) with the digest rules: read through the read-only
    surface, tell the person what is new, at most once a day, skip when
-   nothing changed, size by Rule 14's dial.
-
-The owner rules the split (§Open questions, OQ-1). If the owner prefers
-to hold the whole issue until CT ships the surface, this spec ships
-nothing and stays parked; the deposit rules lose nothing by waiting, but
-they are fully unblocked today.
+   nothing changed, size by Rule 14's dial. The lane opens only when the
+   curated-thoughts issue ships its surface.
 
 ## Files changed (the whole PR)
 
@@ -256,18 +256,22 @@ The executive skill (§B) lands in a follow-up lane, not this PR.
   pass (the #116 precedent) covers this PR; the digest gets its own when
   its gate opens. Rejected folding them into one forever-PR.
 
-## Open questions for the owner
+## Addendum — owner rulings (2026-12-04, Discord msg 1578570402865741948)
 
-- **OQ-1. The split.** Ship the deposit-placement rules now (this spec's
-  §A, five ports, five minor bumps) and file the curated-thoughts issue
-  for the digest's read surface, with the executive skill as a follow-up
-  CTI lane — recommended; the deposit half is fully unblocked and the
-  digest half has no read surface to point at. Alternative: hold the
-  whole #98 until CT ships the surface, and park this spec.
-- **OQ-2. The working-memory prefix.** The skill names
-  `documents/records/` as the convention prefix (CT's own example,
-  ingestible). EA's own vaults in practice keep session records under a
-  root-level `records/`, which CT prunes from search. The skill teaches
-  the convention; it does not migrate anyone's vault. If the owner wants
-  a different prefix (or wants the skill to stay prefix-agnostic and only
-  teach the configuration pair), the section changes one sentence.
+- **OQ-1 (the split): option 1.** Ship the deposit rules ("Where things
+  go") across all five active ports now. File the curated-thoughts issue
+  requesting a **strictly read-only** MCP/CLI surface for the
+  contradiction report and the pending-signature queue — reversal and
+  human signing stay strictly app-only, per DD11's trust boundary. Track
+  the executive digest skill as a follow-up CTI lane gated on that
+  curated-thoughts issue (ruled into §B).
+- **OQ-2 (the working-memory prefix): concrete default, config-first.**
+  Keep `documents/records/` as the default convention, paired with
+  config-first wording — the agent uses the vault's configured
+  working-memory folder when set, defaulting to `documents/records/`,
+  and keeps the explicit callout that root-level `records/` is pruned
+  from CT's walk so nobody configures a dead path (folded into §A item
+  1).
+
+With this addendum folded, the spec is complete and awaits the owner's
+sign-off; sign-off flips Status to Reviewed and opens the plan phase.
