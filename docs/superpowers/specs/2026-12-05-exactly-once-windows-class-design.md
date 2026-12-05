@@ -904,3 +904,7 @@ grow the lane (Alignment).
    before unlock) IS shipped as written — the implementation initially
    drifted from it twice and both drifts were caught and fixed in the
    review ladder (commits `dc68526`..`91caea8`).
+4. Replay semantics (:221-224): a replay dispatch runs step 3 on PLAIN
+   legs only (contend legs print an explicit "intentionally idle" note),
+   and setting exactly ONE of the two seed inputs is rejected at knob
+   validation rather than silently running the normal steps.

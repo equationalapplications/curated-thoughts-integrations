@@ -1129,8 +1129,9 @@ recorded here.)
   `CT_EO_XPROC_ITERS='0' is below 1`) + read-verified un-wrapped guard;
   13 copies-identical → T6 Step 4 diff -u IDENTICAL (re-run per commit);
   14 budget-D6 → Step M (Task 7) item, CI-leg only — local default-K
-  0.46-0.74s ≪ 15s; 15 baseline-parity → T6 Step 1 (251 OK = 230 + 21,
-  zero failures); 16 no-duplicate → T0 Step 4 grep (zero matches).
+  0.46-0.74s ≪ 15s; 15 baseline-parity → T6 Step 1 (`Ran 251 tests OK`,
+  zero failures — arithmetic superseded by the corrected receipt above);
+  16 no-duplicate → T0 Step 4 grep (zero matches).
   ALL items map to a landed task step or a CI-leg-only item — no drift.
 - Task 6 Step 6: push + PR #127 body update (with the two standing
   errata) executed by the controller immediately after this commit.
@@ -1183,7 +1184,10 @@ recorded here.)
   so the spec :440-445 classifier re-read reflects what OTHER holders
   wrote (a self-write first made the violation branch unreachable —
   caught by the T4 review, pinned by the new reclassification unit
-  test). The plan text above is the converged review
+  test). SUPERSEDED (T4c2/c3): the shipped protocol is the spec's —
+  self-write ON ENTRY, marker-error classifier on other-holder id,
+  pre-clear overwrite guard (see the spec errata block and the T4c2/c3
+  fix commits `91caea8`/`67f74a1`+). The plan text above is the converged review
   artifact and is kept as-written for the record. T3 also added a
   `tearDownClass` that resets the `_CONTEND` module global (m2) and a
   workflow comment noting the claude-code copy is covered by the

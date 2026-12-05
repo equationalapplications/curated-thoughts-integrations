@@ -120,12 +120,15 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                     # T4 m3: the counter gets the same transient-error
                     # tolerance as the state file (m10) — a sharing error
                     # here would kill the worker with the state still
-                    # naming it.
+                    # naming it. T4c3 m1: the read happens ONCE and only
+                    # the write retries — a retried read of a truncated
+                    # file would silently reset the counter to 0 (a wrong
+                    # final counter is a D5 stop condition).
+                    with open(counter_path) as handle:
+                        n = int(handle.read().strip() or "0")
                     last_err = None
                     for _ in range(3):
                         try:
-                            with open(counter_path) as handle:
-                                n = int(handle.read().strip() or "0")
                             with open(counter_path, "w") as handle:
                                 handle.write(str(n + 1))
                             last_err = None
@@ -137,9 +140,15 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         raise last_err
                     # T4c2 M1: our id must survive the whole section — any
                     # other value means a concurrent holder overwrote it
-                    # mid-section (broken exclusion).
+                    # mid-section (broken exclusion). T4c3 M2: an
+                    # "unreadable" state is infra per _xproc_read_state's
+                    # contract (:46-48), not a violation — a transient
+                    # Windows sharing error there must not fire D5.
                     st3 = _xproc_read_state(state_path)
-                    if st3 != str(wid):
+                    if st3 == "unreadable":
+                        infra += 1
+                        notes.append("exit state unreadable wid=%d" % wid)
+                    elif st3 != str(wid):
                         violations += 1
                         notes.append("exit holder=%r wid=%d" % (st3, wid))
                     _xproc_write_state(state_path, "none")
@@ -362,8 +371,13 @@ class HookStoreTests(unittest.TestCase):
             try:
                 for wid, proc in enumerate(workers):
                     # m15: a hung worker must not hold a CI leg (ci.yml sets
-                    # no timeout-minutes; GitHub's default is 360 min).
-                    proc.join(timeout=300)
+                    # no timeout-minutes; GitHub's default is 360 min). T4c3
+                    # m2: the cap scales with the cycle budget (measured
+                    # ~2.4 s per 200 cycles on the slowest PR leg -> ~12 ms
+                    # per cycle; 60 s base + 0.1 s per scheduled cycle gives
+                    # ~3x headroom at K=2000/P=4 without letting a genuinely
+                    # dead worker hold the job).
+                    proc.join(timeout=60 + (k * p) // 10)
                     if proc.is_alive():
                         proc.terminate()
                         hung.append(wid)
@@ -373,10 +387,14 @@ class HookStoreTests(unittest.TestCase):
                 # completed at least one pass. _stop_everything below stays
                 # as the exception-path safety net.
                 try:
+                    # T4c3 m5: sample the pass count BEFORE writing the
+                    # stop file, so the pin measures passes that happened
+                    # while the workers were running.
+                    passes_during_workers = passes.value
                     with open(stop_path, "w") as handle:
                         handle.write("done")
                 except OSError:
-                    pass
+                    passes_during_workers = passes.value
                 pruner.join(timeout=10)
                 pruner_clean = not pruner.is_alive()
                 if not pruner_clean:
@@ -386,7 +404,7 @@ class HookStoreTests(unittest.TestCase):
                                 "pruner did not exit on the stop file")
                 self.assertEqual(pruner.exitcode, 0,
                                  "pruner died (exitcode=%r)" % pruner.exitcode)
-                self.assertGreater(passes.value, passes_before_workers,
+                self.assertGreater(passes_during_workers, passes_before_workers,
                                    "pruner made no passes while the workers ran")
             finally:
                 _stop_everything()
@@ -521,6 +539,26 @@ class HookStoreTests(unittest.TestCase):
         finally:
             globals()["_xproc_read_state"] = real_read
         self.assertEqual(res["violations"], 1)
+        self.assertEqual(res["done"], 1)
+
+    def test_exit_state_unreadable_is_infra(self):
+        # T4c3 M2: a transient sharing error at the pre-clear read makes
+        # _xproc_read_state return "unreadable" — infra per its contract,
+        # never a violation (spec :426-445).
+        real_read = globals()["_xproc_read_state"]
+        calls = {"n": 0}
+
+        def fake_read(path):
+            calls["n"] += 1
+            return {1: "none", 2: "0"}.get(calls["n"], "unreadable")
+
+        globals()["_xproc_read_state"] = fake_read
+        try:
+            res = self._run_xproc_worker_once(0, "none", pre_marker=True)
+        finally:
+            globals()["_xproc_read_state"] = real_read
+        self.assertEqual(res["violations"], 0)
+        self.assertGreaterEqual(res["infra"], 2)
         self.assertEqual(res["done"], 1)
 
 

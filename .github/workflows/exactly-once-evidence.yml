@@ -59,18 +59,20 @@ jobs:
       # step — block-buffered stdout loses them on SIGKILL.
       PYTHONUNBUFFERED: "1"
     steps:
-      # T4c2 m2: in replay mode a contend leg runs nothing (steps 1-2
-      # need non-replay inputs; step 3 is plain-only) - say so instead of
-      # reporting an unexplained green.
-      - name: "Replay note - contend leg intentionally idle"
-        if: inputs.session_seeds != '' && matrix.mode == 'contend'
-        run: echo "replay dispatch - contend leg intentionally idle (step 3 is plain-only)"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 (pinned, same as ci.yml:130)
         with:
           persist-credentials: false
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0 (pinned, same as ci.yml:134)
         with:
           python-version: ${{ matrix.python }}
+      # T4c2 m2 (relocated by T4c3 M1: AFTER checkout — the job default
+      # working-directory does not exist before checkout and the step
+      # would fail there): in replay mode a contend leg runs nothing
+      # (steps 1-2 need non-replay inputs; step 3 is plain-only) - say so
+      # instead of reporting an unexplained green.
+      - name: "Replay note - contend leg intentionally idle"
+        if: inputs.session_seeds != '' && matrix.mode == 'contend'
+        run: echo "replay dispatch - contend leg intentionally idle (step 3 is plain-only)"
       - name: Validate and compute leg knobs
         id: knobs
         # m12: inputs NEVER interpolate into run: scripts (injection
