@@ -908,3 +908,9 @@ grow the lane (Alignment).
    legs only (contend legs print an explicit "intentionally idle" note),
    and setting exactly ONE of the two seed inputs is rejected at knob
    validation rather than silently running the normal steps.
+5. Replay vs the D5 window (#128): the scheduled replay exercises the
+   SCHEDULED lane with fixed seeds — different thread interleavings from
+   the free-running failure that produced the #128 window (plain mode,
+   seed 21). A replay "did not reproduce" therefore says nothing about
+   #128; characterizing that window needs the free-running lane (with
+   the D2 contend knobs) on windows-latest 3.13.

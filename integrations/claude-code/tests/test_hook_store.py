@@ -393,15 +393,17 @@ class HookStoreTests(unittest.TestCase):
                     if proc.is_alive():
                         proc.terminate()
                         hung.append(wid)
-                # Ladder R2: pin the pruner's participation BEFORE the inner
-                # finally's _stop_everything() terminates any live child —
-                # the pruner must exit cleanly on the stop file and have
-                # completed at least one pass. _stop_everything below stays
-                # as the exception-path safety net.
+                # T4c3/Coderabbit M (tightened by T3-delta): pin the
+                # pruner's participation BEFORE the inner finally's
+                # _stop_everything() terminates any live child. The window
+                # ENDS right after the join loop (a pass completing after
+                # the last worker exited must not count); the START bound
+                # is approximate — spawn startup passes inside the window
+                # still count, which is acceptable: they are prune passes
+                # the test legitimately caused. _stop_everything below
+                # stays as the exception-path safety net.
+                worker_window_ended = time.monotonic()
                 try:
-                    # T4c3 m5: sample the pass count BEFORE writing the
-                    # stop file, so the pin measures passes that happened
-                    # while the workers were running.
                     passes_during_workers = passes.value
                     with open(stop_path, "w") as handle:
                         handle.write("done")
@@ -420,11 +422,14 @@ class HookStoreTests(unittest.TestCase):
                                    "pruner made no passes while the workers ran")
                 # T4c3/Coderabbit M: prove a pass COMPLETED inside the
                 # worker window (a post-exit pass inflates the count but
-                # its stamp falls outside [window_started, now]).
-                worker_window_ended = time.monotonic()
+                # its stamp falls outside [window_started, window_ended]).
+                # T3-delta: bound the scan by the ARRAY length — the
+                # pruner stops stamping after len(stamps) passes but keeps
+                # counting, and an IndexError here would replace the real
+                # failure message.
                 overlapping = any(
                     worker_window_started < stamps[i] < worker_window_ended
-                    for i in range(int(passes.value)))
+                    for i in range(min(int(passes.value), len(stamps))))
                 self.assertTrue(
                     overlapping,
                     "no prune pass completed while the workers were running")

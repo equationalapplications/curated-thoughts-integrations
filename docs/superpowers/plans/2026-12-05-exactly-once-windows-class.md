@@ -477,6 +477,14 @@ git commit -m "test(#106): D3 Windows lock-path pins W-T1/W-T2/W-T3 + _same_file
 
 ### Task 4: D4 cross-process lock test (both copies, byte-identical)
 
+> **SUPERSEDED (ladder T4c2/c3/T3-delta, commits `91caea8`-`e7218dc`):** the
+> shipped `tests/test_hook_store.py` (both copies, byte-identical) is the
+> source of truth — the worker self-writes on entry per spec :433-439, the
+> marker classifier reads spec :440-445 at create-failure time, the exit
+> guard + unreadable/infra rules differ, the pruner carries ready/pass
+> stamps, and five classifier unit tests pin the detectors. Re-executing
+> this plan from the block below rebuilds a superseded version.
+
 **Files:**
 - Modify: both `tests/test_hook_store.py` copies (module-level worker/pruner functions + one test in `HookStoreTests`)
 
@@ -748,6 +756,14 @@ git commit -m "test(#106): D4 cross-process lock test — holder-state protocol,
 ```
 
 ### Task 5: D1 evidence workflow
+
+> **SUPERSEDED (ladder T3-tail/T4, commits `91caea8`-`e7218dc`):** the
+> shipped `.github/workflows/exactly-once-evidence.yml` is the source of
+> truth — it adds the 9-digit/2^63 input guards, the 2000-cap on both
+> budget knobs, the replay-pair rejection, the PYTHONUNBUFFERED setting,
+> the replay-note step (after checkout), and the plain-only gate on
+> step 3. Re-executing this plan from the block below rebuilds a
+> superseded version.
 
 **Files:**
 - Create: `.github/workflows/exactly-once-evidence.yml`
