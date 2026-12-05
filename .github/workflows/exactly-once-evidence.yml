@@ -73,6 +73,8 @@ jobs:
         env:
           FREE_SESSIONS: ${{ inputs.free_sessions }}
           XPROC_ITERS: ${{ inputs.xproc_iters }}
+          SESSION_SEEDS: ${{ inputs.session_seeds }}
+          SCHED_SEEDS: ${{ inputs.sched_seeds }}
         run: |
           case "$FREE_SESSIONS" in
             ''|*[!0-9]*|0*) echo "free_sessions must be digits, no leading zero" >&2; exit 1 ;;
@@ -82,6 +84,14 @@ jobs:
           esac
           if [ "$FREE_SESSIONS" -lt 80 ]; then
             echo "free_sessions must be >= 80 (contend legs need >= 40)" >&2
+            exit 1
+          fi
+          # Ladder R2: a replay needs BOTH seed inputs. Exactly one set
+          # would silently run the normal steps and read as "the replay
+          # did not reproduce" — fail loudly at validation instead.
+          if { [ -n "$SESSION_SEEDS" ] && [ -z "$SCHED_SEEDS" ]; } || \
+             { [ -z "$SESSION_SEEDS" ] && [ -n "$SCHED_SEEDS" ]; }; then
+            echo "session_seeds and sched_seeds must be set together (replay mode)" >&2
             exit 1
           fi
           if [ "${{ matrix.mode }}" = "contend" ]; then

@@ -1128,3 +1128,50 @@ recorded here.)
   ALL items map to a landed task step or a CI-leg-only item — no drift.
 - Task 6 Step 6: push + PR #127 body update (with the two standing
   errata) executed by the controller immediately after this commit.
+
+**Execution log — Task 7 (Step M) + review ladder, 2026-12-05, controller:**
+
+- Step M (PR CI run `47556396098` on `4ee51c1`): D4 xproc `[evidence]` line on
+  ALL 12 docker-agent+claude-code legs — wall 0.28–2.39 s, violations=0
+  timeouts=0 infra_errors=0 → **cap 15 s met, NO K-drop** (K stays 50).
+  First Windows W-T1/W-T2 results: PASSED on both 3.9.13 and 3.13.17 legs
+  (the failing job's 251-test run had exactly ONE failure — the free-running
+  lane; the lock-path pins held). First W-T3 result:
+  `[evidence] windows _same_file(fresh lock)=True` printed on all 4 Windows
+  legs — the no-recheck behavior is confirmed live (test fails by design
+  when O1 lands). CodeQL success; all 14 open code-scanning alerts
+  pre-existing (2026-10-26, none on our files).
+- **D5 STOP (real window):** `docker-agent (windows-latest, 3.13)` failed
+  `fact visible twice in s21: ['f09', 'f12']` — free-running lane, PLAIN
+  mode (knobs unset = main's exact pre-lane behavior), seed 21. Per D5:
+  recorded, NO re-run to green, product fix routes to the owner. This PR
+  ships zero product code; the plain-mode path is behaviorally identical to
+  main — the window is evidence FOR the lane design, and it is the first
+  CI-caught plain-mode reproduction of #106. Baseline parity formally
+  broken pending owner ruling → merge ask HELD FOR OWNER WORD.
+- Review ladder (owner-directed 3-3 cycle; plan-review convergence counted
+  as the satisfied first Opus round): T1.5 rung 1 haiku/high — APPROVE WITH
+  NITS ($0.023); both MINORs declined with receipts (infra-not-asserted =
+  deliberate plan design, infra is a reported measurement not a gate;
+  "stale tags" premise wrong — the plan doc carrying those keys is committed
+  in this PR). T1.5 rung 2 sonnet/xhigh — REQUEST CHANGES ($0.345) with ONE
+  REAL MAJOR: the D4 test never verified pruner participation (a pruner dead
+  at bootstrap left violations=0 and an overstated evidence line). FIXED:
+  pruner now reports participation (ctx.Event ready signal + ctx.Value pass
+  count), the ready-wait pins a live pruner before workers start (inside the
+  guarded region so cleanup always runs), the success path pins clean stop
+  exit + exitcode==0 + ≥1 pass BEFORE the inner finally's
+  `_stop_everything()` (placement matters — the first insert landed after
+  the finally and the pruner was always reaped with SIGTERM/-15; caught by
+  the controller gate re-run and repaired), and the evidence line carries
+  `prunes=N` (local receipts: 69-75 passes). MINOR fixed: the evidence
+  workflow's knob-validation step now rejects exactly-one-of-two replay
+  seed inputs (fail-loud, matching the D2 knob philosophy).
+- Both byte-identical copies re-mirrored and re-verified (`diff -u` empty);
+  actionlint + YAML OK after the workflow edit; docker-agent
+  `test_hook_store.py` 13 OK both copies; full-suite run surfaced ONE
+  failure in `test_hook_events.py` (untouched by this lane) — STASH-VERIFIED
+  to fail identically on clean HEAD, survives a clean TMPDIR → environmental
+  (HOME-level dogfood-brain state feeding the "without CT" hook),
+  pre-existing, routes to the owner as an environment note, not a diff
+  defect.

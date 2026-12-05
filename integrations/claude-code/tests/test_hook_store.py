@@ -134,11 +134,17 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                        "error": _worker_error, "notes": notes[:20]}, handle)
 
 
-def _xproc_pruner(directory, stop_path):
+def _xproc_pruner(directory, stop_path, ready, passes):
     # Drives the same-file retry on POSIX (unlink free lock files); on
-    # Windows the removes fail (W-T1) and the files stay.
+    # Windows the removes fail (W-T1) and the files stay. Ladder R2:
+    # the pruner reports participation — ready fires after the first
+    # pass, passes counts passes — so the test can PIN that the prune
+    # pressure actually ran instead of passing without it.
     while not os.path.exists(stop_path):
         hs.prune(directory, force=True)
+        passes.value += 1
+        if not ready.is_set():
+            ready.set()
         time.sleep(0.005)
 
 
@@ -283,9 +289,11 @@ class HookStoreTests(unittest.TestCase):
                                args=(self.store, marker, state_path,
                                      counter_path, self.dir, wid, k))
                    for wid in range(p)]
-        pruner = ctx.Process(target=_xproc_pruner, args=(self.dir, stop_path))
+        ready = ctx.Event()
+        passes = ctx.Value("i", 0)
+        pruner = ctx.Process(target=_xproc_pruner,
+                             args=(self.dir, stop_path, ready, passes))
         t0 = time.monotonic()
-        pruner.start()
         hung = []
 
         def _stop_everything():
@@ -310,6 +318,12 @@ class HookStoreTests(unittest.TestCase):
                 child.join(timeout=10)  # then reap (round-4 n-a wording)
 
         try:
+            # Ladder R2: start the pruner inside the guarded region — a
+            # pruner that dies at spawn bootstrap fails here via
+            # _stop_everything's cleanup instead of orphaning itself.
+            pruner.start()
+            self.assertTrue(ready.wait(timeout=60),
+                            "pruner never completed a pass")
             for proc in workers:
                 proc.start()
             try:
@@ -320,6 +334,27 @@ class HookStoreTests(unittest.TestCase):
                     if proc.is_alive():
                         proc.terminate()
                         hung.append(wid)
+                # Ladder R2: pin the pruner's participation BEFORE the inner
+                # finally's _stop_everything() terminates any live child —
+                # the pruner must exit cleanly on the stop file and have
+                # completed at least one pass. _stop_everything below stays
+                # as the exception-path safety net.
+                try:
+                    with open(stop_path, "w") as handle:
+                        handle.write("done")
+                except OSError:
+                    pass
+                pruner.join(timeout=10)
+                pruner_clean = not pruner.is_alive()
+                if not pruner_clean:
+                    pruner.terminate()
+                    pruner.join(timeout=10)
+                self.assertTrue(pruner_clean,
+                                "pruner did not exit on the stop file")
+                self.assertEqual(pruner.exitcode, 0,
+                                 "pruner died (exitcode=%r)" % pruner.exitcode)
+                self.assertGreaterEqual(passes.value, 1,
+                                        "pruner completed no passes")
             finally:
                 _stop_everything()
             if hung:
@@ -356,8 +391,9 @@ class HookStoreTests(unittest.TestCase):
             final = int(handle.read().strip())
         wall = time.monotonic() - t0
         print("[evidence] xproc P=%d K=%d cycles=%d wall=%.2fs violations=%d "
-              "timeouts=%d infra_errors=%d"
-              % (p, k, done, wall, violations, timeouts, infra))
+              "timeouts=%d infra_errors=%d prunes=%d"
+              % (p, k, done, wall, violations, timeouts, infra,
+                 passes.value))
         self.assertEqual(
             (violations, timeouts, final, done), (0, 0, p * k, p * k),
             "platform=%s P=%d K=%d: violations=%d timeouts=%d final=%s "
