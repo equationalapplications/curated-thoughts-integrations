@@ -233,6 +233,8 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   private targetFlags: boolean | null = null;
   /** Timestamp (performance.now) of the last confirmed flag-form failure, or null (spec 2026-12-04 D2). */
   private targetsFailedAt: number | null = null;
+  /** The path whose `--help` probe produced the current answer (spec 2026-12-04 D6). */
+  private probedPath: string | null = null;
   private warming: Promise<void> | null = null;
 
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
@@ -408,6 +410,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     // this answer (spec 2026-12-04 D6, owner fold 3).
     if (this.targetsFailedAt !== expectedMark) return null;
     // Non-zero exit: deterministic absence (CT < 3.3.0), latched OFF.
+    this.probedPath = path;
     this.capable = probe.code === 0;
     // Whether the same ct understands the `--<kind>=<query>` target form,
     // read from the same help output (CRLF help included; `--path-prefix`
@@ -436,6 +439,18 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     if (capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false }; // just latched OFF
     const path = capable === true ? await this.deps.locator.locate() : null;
     if (path === null) return { outcome: 'spawn', sentFlagForm: false }; // no ct, or the probe could not run
+    if (this.probedPath !== null && path !== this.probedPath) {
+      // `ct` moved since the probe: drop the answer and any mark; ready()
+      // re-probes the new path (spec 2026-12-04 D6, rung-1 fold).
+      this.targetsFailedAt = null;
+      this.probedPath = null;
+      this.capable = null;
+      this.targetFlags = null;
+      await this.ready();
+      const fresh = this.capable;
+      if (fresh === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+      if (fresh === null) return { outcome: 'spawn', sentFlagForm: false }; // the re-probe could not run
+    }
     // Flag form only when the probe advertised the flags; the env is read
     // per call (a missing one fails the root cwd check inside core, so a
     // `--path` target degrades to the positional form — never an unsafe cwd).
@@ -480,7 +495,8 @@ export class OpenClawWisdomAdapter implements HostAdapter {
    * swallowed, so the host never sees one.
    */
   private settleTargetsFailure(path: string, expectedMark: number): void {
-    void this.deps.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 })
+    void Promise.resolve()
+      .then(() => this.deps.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 }))
       .then((probe) => {
         if (this.targetsFailedAt !== expectedMark) return;
         if (probe.spawnError || probe.timedOut || probe.aborted === true) {

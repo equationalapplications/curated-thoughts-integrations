@@ -409,7 +409,8 @@ export class DshWisdomAdapter implements HostAdapter {
    * a rejection is swallowed (`.catch`), so the host never sees one.
    */
   private settleTargetsFailure(path: string, expectedMark: number): void {
-    void this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 })
+    void Promise.resolve()
+      .then(() => this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 }))
       .then((probe) => {
         if (this.targetsFailedAt !== expectedMark || this.probedPath !== path) return;
         if (probe.spawnError || probe.timedOut || probe.aborted === true) {

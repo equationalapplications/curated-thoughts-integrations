@@ -695,3 +695,47 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     }
   });
 });
+
+// ─── #117 fold (rung 1 MAJOR): path-change drop on the tracked path ─────────
+
+describe('#117 path change (spec D6, rung-1 fold)', () => {
+  const HELP_WITH_FLAGS = [
+    'Usage: ct wisdom match [options]',
+    '  --path <path>        match facts near a path',
+    '  --command <command>  match facts for a command',
+    '  --pattern <pattern>  match facts by pattern',
+  ].join('\n');
+  const TARGET = { kind: 'path' as const, root: tmpdir() };
+  const flush = async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  };
+
+  it('a ct path change drops the mark and re-probes the new path', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let ctPath = '/fake/ct';
+    let helpCalls = 0;
+    const fn: SpawnFn = async (spec) => {
+      if (spec.args[0] === '--help') {
+        // The locator's discovery probe: it accepts a candidate only when the
+        // output names Curated Thoughts.
+        return { code: 0, stdout: 'Curated Thoughts CLI', stderr: '', spawnError: false, timedOut: false };
+      }
+      if (spec.args.includes('--help')) {
+        helpCalls += 1;
+        return ok(HELP_WITH_FLAGS); // the adapter's capability probe
+      }
+      return { code: 1, stdout: '', stderr: '', spawnError: false, timedOut: false };
+    };
+    const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => [ctPath], usable: () => true });
+    const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
+    await a.ready(); // probe #1 on /fake/ct
+    await a.wisdomMatch('q', 2, [], undefined, TARGET); // flag form fails: mark + settle (probe #2)
+    await flush();
+    ctPath = '/opt/ct2'; // the binary moves
+    locator.invalidate(); // discovery notices the move (production: n3/PATH re-walk)
+    const res = await a.wisdomMatch('q', 2, [], undefined, TARGET); // drop + re-probe (probe #3)
+    await flush();
+    expect(helpCalls).toBe(4); // probe #1 + settle #2 + re-probe #3 + the fresh flag-form failure's settle #4
+    expect(res.sentFlagForm).toBe(true); // fresh probe answers flags: flag form retried on the new path
+  });
+});

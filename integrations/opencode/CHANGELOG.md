@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.9.0
+## 0.9.0 — 2026-12-04
 
 - Added: a flag-form `timeout_or_exit` records a "flags failed" mark: the
   adapter sends the positional form for one hour (`TARGETS_FAIL_TTL_MS`), one

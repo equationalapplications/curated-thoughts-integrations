@@ -174,7 +174,7 @@ The settle probe lands with the shape the adapters already compute
 | Answer | Stored state |
 | --- | --- |
 | passed, `hasTargetFlags(stdout)` true | The mark stays: `targetFlags` stays `false`, `targetsFailedAt` stays set. Positional until the TTL. |
-| passed, no flags | `targetFlags = false`, `targetsFailedAt = null`. The downgrade is stored; the loop ends until the path changes or the TTL expires. |
+| passed, no flags | `targetFlags = false`, `targetsFailedAt = null`. The downgrade is stored; the loop ends until the path changes or the process restarts (rung-1 fold: no mark remains, so no TTL applies). |
 | passed, probe reports not capable | The existing absence latch (`capabilityAbsent = true`, or `capable = false`); `targetsFailedAt = null`. |
 | failed, timed out, or aborted | Drop `targetsFailedAt` and the whole probe answer (`probedPath = null` / `capable = null`, `targetFlags` reset). The next call re-probes. |
 
@@ -206,7 +206,10 @@ probe whose `expectedMark` or path has moved writes nothing.
   Python disk layer only, which no TS port has.
 - **OpenClaw** probes once per process through the shared warm
   (`ready()`, `adapter.ts:369-384` [V]). Its mark is per-process by the same
-  construction; expiry drops it, and the next `ready()` re-probes.
+  construction; expiry drops it, and the next `ready()` re-probes. Rung-1
+  fold: OpenClaw also tracks `probedPath` beside the answer and, when a call
+  locates a different path, drops the answer and any mark and re-probes —
+  the D6 rule now holds on all three adapters.
 
 **OpenClaw `ready()` re-probe, verified (owner fold 3).** The warm memoizes
 only the in-flight attempt: `this.warming ??= ...` with
