@@ -34,12 +34,12 @@ convention). No new branch. No force-push. Commits use explicit
 "Out of scope stays out of scope" check (no signing surface). No
 INTENT.md edit in this lane (AGENTS.md rule 3).
 
-**Status:** executing — Tasks 0-4 complete. Suites at the bump heads:
-hermes 681 (2 env-fails == main baseline), claude-code 487 (19F+3E ==
-main baseline), deepseek 403 (4F == main), opencode 424 (3F == main,
-after workspace-core build), openclaw 379 all green, tests/tools 149 OK,
-ct_ci policy green. Zero new failures anywhere. Task 5 closeout: pushed,
-CI pending; merge/tag HELD for the owner.
+**Status:** executing — Tasks 0-4 complete; Task 5 pushed, CI in flight.
+Review ladder: Opus round satisfied (owner-stated); **T4-R1 (Fable):
+REQUEST CHANGES — 0 blockers, 4 majors, 7 minors — adjudicated and folded**
+(live-schema + CT-release re-verification before folding; see the spec
+Addendum "Tier-4 review round 1"). CodeRabbit round 1 pending. Merge/tag
+HELD for the owner (now double-gated: owner word + CT v3.29.0 published).
 
 ## Task outline (dependency order)
 

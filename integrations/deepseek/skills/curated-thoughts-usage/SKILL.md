@@ -1,6 +1,6 @@
 ---
 name: curated-thoughts-usage
-description: Use when a harness session needs Curated Thoughts memory — search, recall, or wisdom writes via the CT MCP sidecar.
+description: Use when a harness session needs Curated Thoughts memory — search, recall, wisdom writes and deposits via the CT MCP sidecar. Covers where each kind of writing goes — session records and handoffs, end-of-session lessons and decisions, and the person's corrections.
 ---
 
 # Curated Thoughts Usage
@@ -18,7 +18,7 @@ the sidecar's tools.
 
 ## Tool surface by tier
 
-The number of tools the sidecar exposes depends on its version
+The number of tools the sidecar exposes depends on its build
 (see `shared/compat.yaml` in the curated-thoughts-integrations repo for the
 authoritative matrix):
 
@@ -27,9 +27,13 @@ authoritative matrix):
   `wiki_get_ontology`, `vault_semantic_search`, `vault_related_chunks`,
   `vault_write_note`, `vault_upsert_index_entry`. Wisdom write tools are
   absent; the write path is dormant.
-- **14-tool tier (sidecar >= 2.5)** — adds the wisdom write path:
-  `curated_add_wisdom`, `curated_update_wisdom`, `curated_archive_wisdom`
-  and companions. All read tools remain.
+- **Deposit generation (sidecar >= 2.5)** — adds the recall/queue readers and
+  the deposit path: `curated_recall_context`, `curated_get_wiki_entry`,
+  `curated_search_code`, `curated_superpowers_setup`,
+  `curated_proposals_list`, `curated_queue_list`, `wisdom_deposit`,
+  `wisdom_deposit_status`, `wisdom_pending`, `wisdom_propose_supersession`.
+  The set grows as CT ships — list your tools at session start and route by
+  what is live, not by count.
 
 Check which tier you have by listing tools at session start; route accordingly.
 
@@ -47,10 +51,13 @@ graph walks, or when the digest is not enough.
 - **Vault notes** (`vault_write_note`, `vault_upsert_index_entry`) are
   available at both tiers. Notes require OKF frontmatter
   (`okf_version`, `profile`, `entity_type`, `created_at`).
-- **Wisdom writes** (`curated_add_wisdom` / `curated_update_wisdom` /
-  `curated_archive_wisdom`) exist only at the 14-tool tier. Updates use
-  If-Match on the entry's `updated_at`; on a stale-match error, re-read the
-  entry and retry once — do not loop.
+- **Wisdom deposits** (`wisdom_deposit`, `wisdom_propose_supersession`, and
+  their status/pending companions) exist only on the deposit generation.
+  Placement is ruled — see "Where things go" below. Some older builds instead
+  expose `curated_add_wisdom` / `curated_update_wisdom` /
+  `curated_archive_wisdom`; on those, updates use If-Match on the entry's
+  `updated_at` — on a stale-match error, re-read the entry and retry once,
+  do not loop.
 - Decide deliberately between a durable vault note and a wisdom entry; don't
   duplicate the same content in both.
 
@@ -63,12 +70,15 @@ lesson where the Librarian never reads it. Three placements cover it.
 **1. Session records and handoffs go to the working-memory folder.** Use
 the vault's configured working-memory folder when one is set. The
 convention default is `documents/records/`. Never use a plain root-level
-`records/`: CT's vault walker prunes it from ingestion, so nothing in it is
-ever searchable.
+`records/`: CT's vault walker prunes it from ingestion at depth one, so
+nothing in it is ever searchable. Write each record or handoff as an
+ordinary markdown file in that folder — that is the vault's normal deposit
+path, and CT ingests it; no brain write is involved.
 
 Before you write a session record or handoff there, confirm the folder is
-actually working memory. Read the brain's `config.json` (inside the brain
-directory) and check the `ingest` block:
+actually working memory. Read the brain's `config.json` and check the
+`ingest` block — reading it for this check is fine; editing it is not (see
+the golden rule below):
 
 ```json
 "ingest": {
@@ -77,37 +87,50 @@ directory) and check the `ingest` block:
 }
 ```
 
-`folder_tiers` must mark the folder `chunks-only`. An absent key means CT
-treats the folder as ordinary content, and the Librarian extracts
-bookkeeping facts from every handoff. If the tiering is missing, surface
-that to the person and offer to add it before you deposit. `folder_ages`
-(days) retires old records from search; the files stay in the vault and in
-git. Working memory never feeds the Librarian: a lesson left only inside a
-handoff is never promoted to a fact.
+(`90` is an example; CT has no default age.) `folder_tiers` must cover the
+folder with a `chunks-only` prefix — the deepest matching prefix wins. If no
+prefix covers it, CT treats the folder as ordinary content and the Librarian
+extracts bookkeeping facts from every handoff; never write handoffs into an
+untiered folder. Instead, set the tier through CT's own command —
+`ct librarian set --tier documents/records=chunks-only` — and ask the person
+to set `folder_ages` in the brain's `config.json`; the age has no CLI setter,
+and agents never edit CT config by hand. `folder_ages` (days) retires old
+records from search; the files stay in the vault and in git. Working memory
+never feeds the Librarian, so a lesson left only inside a handoff is never
+promoted.
 
 **2. Lessons and decisions are their own notes, deposited at session
 end.** At the end of a session, deposit each lesson and decision as its own
 note in the normal deposit folder (`immutable-source-files/agents/`),
 through the `wisdom_deposit` tool or `ct wisdom deposit --path <path>
 --title <title> --body <body> --kind rule|decision|lesson|trap --yes`.
-Deposit at session end, not mid-stream. A lesson left only inside a handoff
-is never promoted.
+Deposit at session end, not mid-stream.
 
 **3. A correction from the person is a supersession with attribution.**
 When the person corrects a stored fact, deposit a correction note naming
 what it replaces: the `wisdom_propose_supersession` tool or `ct wisdom
 propose-supersession`. On the tool, the fields are `target_source_ref` or
 `target_fact_id` (exactly one), `replacement_title`, `replacement_body`,
-`reason`, and `attribution` with `speaker`, `kind`, and `source`. On the
-CLI, the same travel as `--attributed-speaker`, `--attribution-kind`
-(`verbatim` or `restated_at_direction`), and `--attribution-source`.
-Attribute only what the person said or restated at their direction — never
-your own paraphrase. The correction takes effect at once, because the
-newest statement wins. It becomes protected only when the person signs it
-in the Curated Thoughts app. You never sign and never build a signing
-surface. If search finds no fact to supersede, the statement is new:
-deposit it through `wisdom_deposit` instead. Never invent a target token.
-
+and `reason`; on the CLI, the same travel as `--ref`/`--fact-id`, `--title`,
+`--body`, and `--reason`. Attribution needs a build that carries correction
+attribution (CT v3.29.0 or newer). Check the live
+`wisdom_propose_supersession` schema first: if it has an `attribution`
+field, fill it with `speaker`, `kind` (`verbatim` or
+`restated_at_direction`), and `source` — on the CLI, the same travel as
+`--attributed-speaker`, `--attribution-kind`, and `--attribution-source`.
+If the schema has no `attribution` field, this build cannot carry an
+attributed correction: say so and deposit nothing — an unattributed
+supersession reads as the agent's own claim. Attribute only what the person
+said or restated at their direction, never your own paraphrase. What
+happens next depends on the target: the Librarian applies agent-tier
+replacements automatically, while a human-tier target becomes a proposal
+the person resolves in the app. Either way the person's correction
+outranks the date, and it becomes protected only when the person signs it
+in the app; you never sign and never build a signing surface. In strict
+mode, a statement the person has signed cannot be retired by one nobody
+has signed. If search finds no fact to supersede, the statement is new:
+deposit it through `wisdom_deposit` instead, carrying the same
+`attribution` when the schema offers it. Never invent a target token.
 
 ## The golden rule
 

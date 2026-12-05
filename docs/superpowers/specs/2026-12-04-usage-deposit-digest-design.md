@@ -20,7 +20,9 @@ code is written.
 msg 1578420899298934906, gate condition = PR #438's merge). CT PR #438
 merged 2026-12-05T00:15:24Z at `9492cda1`; CT #347 shipped earlier
 (working-memory, v3.13.0). Both dependencies of #98 are now live, and the
-owner directed this pickup. This spec covers the issue's full scope and carries the owner-ruled
+owner directed this pickup. Tagging is further gated on CT publishing
+v3.29.0 — draft at review time, the first release carrying #346's
+correction attribution (T4-R1 M1). This spec covers the issue's full scope and carries the owner-ruled
 split where CT-side ground truth is missing (§B, Addendum).
 
 ## Problem
@@ -39,7 +41,8 @@ the issue), and adds one new duty for an executive agent: give the owner
 a short digest of the contradiction report, where the owner works, only
 when there is something new.
 
-Nothing is implemented yet. This spec is the first pass.
+Nothing was implemented when this spec was first written; the first pass
+is implemented on this branch (PR #123).
 
 ## Ground truth: what CT ships today (the skill only points at it)
 
@@ -114,10 +117,14 @@ The section teaches three placements, in the issue's ruled order:
    skill adds the untiered-fallback check: before writing session
    records or handoffs there, the agent checks the brain's `config.json`
    (the brain config file that carries the `ingest` block) and confirms
-   the folder is actually tiered `chunks-only`; an absent key means the
-   folder is ordinary Librarian-extracted content. If the tiering is
-   missing, the agent surfaces that to the person and offers to add it
-   before depositing — it never writes handoffs into an untiered folder.
+   a `chunks-only` prefix covers the folder — the deepest matching prefix
+   wins; if none does, the folder is ordinary Librarian-extracted
+   content. Reading that file for the check is fine; editing it is not.
+   If the tiering is missing, the agent sets the tier through CT's own
+   command (`ct librarian set --tier <prefix>=chunks-only`), asks the
+   person to set `ingest.folder_ages` in the brain's `config.json` — the
+   age has no CLI setter, and the agent never edits CT config by hand —
+   and it never writes handoffs into an untiered folder.
    CT makes a tiered folder searchable and extracts nothing from it. The
    skill keeps the explicit trap callout: a plain root-level `records/`
    folder is pruned from ingestion by CT's vault walker, so nobody
@@ -134,21 +141,25 @@ The section teaches three placements, in the issue's ruled order:
    through `wisdom_propose_supersession` (MCP) or `ct wisdom
    propose-supersession` (CLI) with the three attribution fields filled
    from the person's own words, naming the statement it replaces. The
-   skill states the two-step effect: the correction takes effect at once,
-   because the newest statement wins; it becomes protected only when the
+   skill states the two-step effect, refined against the shipped tool
+   semantics (T4-R1 M1): on an agent-tier target the Librarian applies
+   the replacement automatically; on a human-tier target it becomes a
+   proposal the person resolves in the app. Either way the person's
+   correction outranks the date, and it becomes protected only when the
    person signs it in the Curated Thoughts app. The agent never signs,
    never builds a signing surface, and never treats an unsigned
-   correction as weaker than a signed one for precedence. The skill
-   notes the tool-surface mapping and the no-target fallback: on the MCP
-   tool the fields are `target_source_ref` / `target_fact_id` (exactly
-   one), `replacement_title`, `replacement_body`, `reason`, and
-   `attribution` (`speaker`, `kind`, `source` — kind is `verbatim` or
-   `restated_at_direction` only, asserted from what the person actually
-   said, never the agent's own paraphrase); on the CLI the same travel as
-   the three `--attributed-*` flags. If a search finds no existing fact
-   to supersede — no `--ref`/`--fact-id` target exists — the statement
-   deposits as a new note through `wisdom_deposit` instead; the agent
-   never invents a target token.
+   correction as weaker than a signed one for precedence — with the
+   strict-mode caveat stated, because INTENT rules that in strict mode a
+   statement the person has signed cannot be retired by one nobody has
+   signed. The skill notes the tool-surface mapping, the attribution
+   version condition (the live schema check: attribution needs CT
+   v3.29.0 or newer — on an older build the agent says so and deposits
+   nothing, because an unattributed supersession reads as the agent's
+   own claim), and the no-target fallback: if a search finds no existing
+   fact to supersede — no `--ref`/`--fact-id` target exists — the
+   statement deposits as a new note through `wisdom_deposit` instead,
+   carrying the same attribution; the agent never invents a target
+   token.
 
 Each port's skill section is identical in substance. Only the frontmatter
 and prose voice match the port's existing skill conventions, as the #97
@@ -216,10 +227,10 @@ The executive skill (§B) lands in a follow-up lane, not this PR.
 1. **Policy gates.** `python3 tools/ct_ci.py policy --base origin/main`
    passes (G-POLICY). Tag-drift check passes (`tests/tools/test_check_tag_drift.py`).
 2. **Per-port suites.** The five ports' unit suites pass at the bump
-   heads. The skill change is content-only; no port's suite asserts usage
-   skill prose today (verified: `tests/tools/` pins no skill text except
-   the version/policy gates), so no test rewrite is expected — the plan
-   re-verifies this claim per port.
+   heads. The skill change is content-only; the suites that pin skill
+   prose (claude-code's golden-rule and frontmatter pins) are extended,
+   not rewritten — the lane adds a placement pin (T4-R1 m5), and the
+   plan re-verifies each port's suite at its bump head.
 3. **Content parity check.** A new lightweight check (or a plan-time
    manual diff) verifies the five skill sections carry the same three
    placements and the same two config keys, mirroring how the #97 lane
@@ -315,3 +326,47 @@ with four detail folds, all landed in the body above:
    tracked after merge.
 
 Merge and tagging are held for the owner's final word (standing gate).
+
+## Addendum — Tier-4 review round 1 (T4-R1) and its folds
+
+**Verdict: REQUEST CHANGES — no blockers, 4 majors (M1-M4), 7 minors**
+(Fable, 2026-12-04, $2.54, session `f6b8bc92`; full text at
+`/mnt/kv-work/review-cti-98/t4-r1.log`). All findings adjudicated against
+live ground truth and folded; the reviewer's own CT checkout was stale
+(behind `9492cda1`), so its M1 line-citations were re-verified at CT
+`origin/main` before folding:
+
+- **M1 (valid, refined).** The live sidecar's `wisdom_propose_supersession`
+  schema carries no `attribution` param (verified on this machine's
+  deployed sidecar), and CT Latest at review time was v3.28.2 — v3.29.0
+  (draft) is the first release carrying W6 attribution. Folded as the
+  version condition + live-schema check in §A item 3 and the tagging gate
+  in the header. The reviewer's "takes effect at once is wrong" is also
+  valid for human-tier targets: the live tool description says agent-tier
+  replacements apply automatically and human-tier targets become
+  proposals the person resolves in the app — §A item 3 refined
+  accordingly (the ruling's substance — the person's correction outranks
+  the date — is unchanged).
+- **M2 (valid).** The tier fix now names CT's own command
+  (`ct librarian set --tier`, verified at `9492cda1`, ct.rs LibrarianCmd::Set);
+  `folder_ages` has no CLI setter (verified: no grep hit in ct.rs), so the
+  person sets it; the read-only config check is carved out against the
+  golden rule. §A item 1 and the skill text carry it.
+- **M3 (valid).** The fallback `wisdom_deposit` now carries the same
+  attribution (the live `wisdom_deposit` schema accepts it — verified).
+- **M4 (valid).** The usage skill's trigger description now covers the
+  deposit-placement duties (same class as #97's T3-c2 M2).
+- **m1-m7 (all folded).** The stale 14-tool tier list is trued up in the
+  skill and in `shared/compat.yaml` (live 17-tool deposit generation;
+  pre-3.29 tool names noted); the strict-mode caveat is stated; the
+  deepest-prefix wording replaces "absent key"; the untiered-refusal and
+  the record write mechanism (ordinary markdown file, no brain write) are
+  named; the duplicate sentence, the double blank line, and the bare `90`
+  are fixed; a placement pin lands in claude-code's
+  `test_skills_content.py` (`WHERE_THINGS_GO_MARKERS`); the stale spec
+  lines and the inaccurate test-plan claim are corrected.
+
+Flagged for the owner (no ruling needed to merge, but worth eyes): §A
+item 3's refinement of "takes effect at once" to the shipped
+agent-tier/human-tier mechanics is a ground-truth refinement of the
+2026-11-13 ruling's wording, not a change to its substance.
