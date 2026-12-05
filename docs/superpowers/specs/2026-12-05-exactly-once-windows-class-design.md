@@ -1,10 +1,19 @@
 # Exactly-once evidence for the Windows lock path and true concurrency (#106 remainder) — design
 
 **Date:** 2026-12-05
-**Status:** Draft
+**Status:** Reviewed
 **Branch:** spec/106-windows-lock-path
 **Priority:** normal
 **Issue:** #106 (the remainder after PR #119)
+
+**Owner rulings folded (Kurt, msg 1578832875078418566, 2026-12-05).** Spec
+approved. D8: O1-O4 keep the default "not in this lane". On O1, product
+code stays untouched until W-T1 and W-T3's
+`[evidence] windows _same_file(fresh lock)=...` output lands on
+`windows-latest` (3.9 + 3.13). On O2/W2, the `CT_EO_FREE_CONTEND=1`
+Windows legs measure real `os.replace`-vs-unlocked-`load_store` behavior
+first; a real window there halts under D5. Three mechanical checks folded
+into D1, D4 and Testing item 13 (see the dated notes there).
 
 Evidence marks: `[V]` = read on disk in this worktree at `0d5af00` (the
 branch base, `origin/main`). A claim about Windows or GitHub behavior that
@@ -258,6 +267,15 @@ CT_EO_SESSION_SEEDS="$SESSION_SEEDS" CT_EO_SCHED_SEEDS="$SCHED_SEEDS" \
     -k test_randomized_sessions -v
 ```
 
+**Owner check (folded 2026-12-05, msg 1578832875078418566).** Step 3
+passes two `-k` flags. The plan must confirm on Python 3.9 AND 3.13 that
+`python -m unittest discover ... -k A -k B` runs BOTH tests (a repeated
+`-k` ANDs/accumulates rather than overwriting). The plan verifies this
+live on the CI runners (Step 0/D6 legs) or locally against both
+interpreters. If 3.9 overwrites the second `-k`, step 3 becomes two
+separate `unittest` invocations, one per test, and the plan records the
+change.
+
 Step 2 runs even when step 1 fails (`if: always()`), so one failure
 does not hide the other class. Each step's log keeps the tests'
 `[coverage]`, `[progress]` and `[evidence]` lines. The verdict (D7) reads
@@ -404,6 +422,27 @@ loop the worker:
    one violation;
 3. reads an integer from a counter file, and writes it back plus one;
 4. closes and removes the marker, then leaves the lock.
+
+**Owner check (folded 2026-12-05, msg 1578832875078418566): NTFS
+`DELETE_PENDING` must not manufacture a violation.** Creating and
+unlinking one `O_CREAT | O_EXCL` marker 8,000 times per leg lets a
+Defender/indexer handle (`DELETE_PENDING`) make the NEXT holder's
+`O_CREAT | O_EXCL` fail with `EACCES`/`EEXIST` even though mutual
+exclusion held. The marker protocol therefore carries BOTH guards:
+
+- **Holder state in the state file.** The marker mechanism tracks
+  lock-holder state in one persistent state file alongside the counter:
+  on entry a worker asserts `holder == none`, sets `holder = worker_id`,
+  and clears it before unlock. A violation is a state file that does not
+  say `holder == none` on entry (or a marker that already exists AND the
+  state file says a holder is active). This removes the create/unlink
+  churn as the sole violation signal.
+- **Error classification.** Any `PermissionError` (`winerror 5`) or
+  `EACCES`/`EEXIST` on the marker path is counted as
+  `infra_errors`, never as a violation, unless the state file ALSO shows
+  an active holder. The `[evidence]` line prints `infra_errors`
+  alongside the violation count, so a Defender-lag burst stays visible
+  but cannot fire the D5 stop rule on its own.
 
 A `LockTimeout` counts as a timeout, not a violation.
 
@@ -775,9 +814,12 @@ maps each one back to its source.
 12. **D4 parse.** A `CT_EO_XPROC_ITERS` value below 1, or not an integer,
     fails the test at once.
 13. **Copies identical (D3, D4).** After the change,
-    `integrations/docker-agent/tests/test_hook_store.py` and
-    `integrations/claude-code/tests/test_hook_store.py` are still
-    identical.
+    `diff -u integrations/docker-agent/tests/test_hook_store.py
+    integrations/claude-code/tests/test_hook_store.py` exits 0: the two
+    copies are byte-for-byte identical. The plan pins this exact
+    `diff -u` invocation as a plan checklist item and the implementation
+    re-runs it before every push (owner check folded 2026-12-05, msg
+    1578832875078418566).
 14. **Budget (D6).** Step M records the D4 time on every default-CI leg.
     Each is at most 15 s, or `K` drops to 20.
 15. **Baseline parity (D9).** The docker-agent suite on the draft PR has
