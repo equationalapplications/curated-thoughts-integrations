@@ -1,7 +1,10 @@
 # Activity targets: the "flags failed" marker on the three TypeScript hosts (#117) — design
 
 **Date:** 2026-12-04
-**Status:** Draft (owner review pending)
+**Status:** Reviewed (owner rulings OQ-1/OQ-2 and three detail folds signed
+2026-12-04 — Discord msg 1578605451157971020: immediate un-awaited settle
+probe; #108 transient-match parity cost confirmed; `markExpired` skew fix,
+settle-probe stale-write guard, OpenClaw `ready()` re-probe confirmation)
 **Branch:** spec/117-ts-flag-failure-ttl
 **Priority:** normal
 **Issue:** #117 (follow-up from #108, owner ruling Q1 of 2026-12-01)
@@ -94,7 +97,7 @@ export function isMarkFresh(mark: number | null, now: number): boolean {
 }
 
 export function markExpired(mark: number | null, now: number): boolean {
-  return mark !== null && now - mark >= TARGETS_FAIL_TTL_MS;
+  return mark !== null && !isMarkFresh(mark, now);
 }
 ```
 
@@ -103,6 +106,11 @@ one failed call and one charge per hour. It also bounds a transient failure
 at one hour of positional matching, which still delivers. `performance.now()`
 is the clock; it is monotonic, like the Python memo's `time.monotonic`.
 Vitest fake timers control it in tests.
+
+A mark dated in the future (`mark > now`) is never fresh and always expired:
+`isMarkFresh` rejects it on the `0 <=` lower bound, and `markExpired` drops
+it, so a wedged future mark cannot survive (owner fold 1). A fresh mark
+still means positional; an expired or future-dated mark means re-probe.
 
 ### D2. The mark field
 
@@ -140,9 +148,18 @@ On a trigger, the adapter:
    OpenCode) or `capable` (OpenClaw). The mark holds the probe answer; no
    probe overwrites it while fresh.
 3. Spawns one settle probe **without awaiting it**:
-   `ct wisdom match --help`, `timeoutMs: 3000` (`TIMEOUT_MS`), and applies
-   the answer matrix below when it lands. The adapter returns the failed
-   result at once; the settle probe costs no user-turn latency.
+   `ct wisdom match --help`, `timeoutMs: 3000`, and applies the answer
+   matrix below when it lands. The adapter returns the failed result at
+   once; the settle probe costs no user-turn latency.
+
+The settle probe is asynchronous, so it carries a **stale-write guard**
+(owner fold 2). At launch, the handler captures the probed path and the
+mark value at that moment (`expectedMark = this.targetsFailedAt`). When the
+probe lands, the write-back is a **no-op** when either captured value has
+moved: `this.targetsFailedAt !== expectedMark` (a newer failure, or a drop,
+already owns the state), or the adapter's resolved path has changed while
+`--help` was in flight. The detached promise carries `.catch(() => {})`, so
+an unexpected settle error can never surface as an unhandled rejection.
 
 A call that races inside the settle window reads the fresh mark and sends the
 positional form. The probe costs at most one `--help` per failed flag call.
@@ -167,11 +184,14 @@ probe failures from ever writing a mark.
 ### D5. Reading the mark
 
 While `isMarkFresh(targetsFailedAt, now)` is true, the adapter sends the
-positional form and does not re-probe. When `markExpired(...)` is true, the
-adapter drops the mark and the whole probe answer; the next call re-probes
-and stores a fresh answer with no mark. The `0 <=` lower bound in
-`isMarkFresh` is the clock-skew guard; it matches the Python read
-(`ct_wisdom_cc.py:750-753`).
+positional form and does not re-probe. When `markExpired(...)` is true — the
+TTL has passed, or the mark is future-dated — the adapter drops the mark and
+the whole probe answer; the next call re-probes and stores a fresh answer
+with no mark. The `0 <=` lower bound matches the Python read
+(`ct_wisdom_cc.py:750-753`), and the drop-on-future rule is owner fold 1.
+
+The same stale-write guard governs every matrix write-back (D3): a landing
+probe whose `expectedMark` or path has moved writes nothing.
 
 ### D6. Binary-change invalidation (owner check 1)
 
@@ -187,6 +207,21 @@ and stores a fresh answer with no mark. The `0 <=` lower bound in
 - **OpenClaw** probes once per process through the shared warm
   (`ready()`, `adapter.ts:369-384` [V]). Its mark is per-process by the same
   construction; expiry drops it, and the next `ready()` re-probes.
+
+**OpenClaw `ready()` re-probe, verified (owner fold 3).** The warm memoizes
+only the in-flight attempt: `this.warming ??= ...` with
+`.finally(() => { this.warming = null; })`
+(`integrations/openclaw/src/wisdom/adapter.ts:373-381` [V]), and `ready()`
+short-circuits on the answer, not the promise
+(`if (this.capable !== null) return Promise.resolve()`, `:372` [V]). So a
+completed or failed warm never leaves a stale memoized promise: once the
+drop (D4 row 4) or the expiry (D5, D6) sets `capable = null`, the next call
+re-enters the probe body and re-runs `--help`. One race remains and the
+design closes it: `probe()` writes `capable` and `targetFlags`
+unconditionally when it lands (`:403-407` [V]), so a probe launched before a
+drop or a mark could overwrite the newer state. OpenClaw's `probe()` and the
+settle probe both take the D3 guard: they capture the mark value at launch
+and write nothing when it has moved.
 
 Residual cost, accepted as in #108 Q4: a downgrade that lands inside the
 mark's hour keeps the adapter positional until the TTL ends. Positional
@@ -220,6 +255,16 @@ At ship, three minor bumps with changelog entries, one per host, per the
 tag-release lifecycle: DeepSeek, OpenCode, OpenClaw. Claude Code,
 Docker Agent, and Hermes are untouched; their Python mark already ships.
 
+**Core bundling, confirmed (owner fold 3).** Every port declares
+`@equational-applications/ct-wisdom-core` as a `file:` dependency, builds
+with `tsc`, then runs `scripts/vendor_core.mjs`, which copies the built core
+`lib/` into `lib/ct-wisdom-core/` and rewrites the bare import specifier
+(`integrations/openclaw/scripts/vendor_core.mjs:1-19` [V]; OpenCode vendors
+the same way and also bundles its install script with esbuild). A new core
+module exported through `src/index.ts` therefore ships in all three release
+artifacts through the existing build. No packaging change is needed, and the
+tests run against the same tree.
+
 ## Rejected alternatives
 
 - **Persist the mark in a file per host.** No TS port has a data-dir
@@ -250,23 +295,30 @@ matrix mirrors the Python tests of #108 (`tests/test_wisdom_cc.py:712-754`,
   call re-probes; no mark exists.
 - Boundary: positional at `TTL − 1`; at `TTL` the adapter re-probes and the
   fresh answer carries no mark.
-- Skew: a future-dated mark reads as expired.
+- Skew (fold 1): a future-dated mark is not fresh and is expired; the adapter
+  drops it and re-probes. It never wedges positional.
+- Race (fold 2): a settle probe in flight while the mark moves — a newer
+  failure, an expiry drop, or a path change — writes nothing on landing.
+- Rejection (fold 2): a settle probe that throws stays silent; no unhandled
+  rejection reaches the host process.
 - Path change: the mark is dropped and the adapter probes the new path.
 - DeepSeek regression: a positional-form failure leaves target state alone.
 - Abort: a cancelled call decides nothing and writes no mark.
 - Breaker: each failed flag call charges once; calls under a fresh mark
   charge nothing.
+- OpenClaw (fold 3): after a drop or expiry, `ready()` re-runs the probe
+  (no stale memoized promise); a probe launched before the drop discards its
+  write when it lands.
 
-## Open questions
+## Owner rulings (2026-12-04, Discord msg 1578605451157971020)
 
-- **OQ-1. Settle-probe placement.** This design spawns the settle probe at
-  once, fired without awaiting (CC/DA parity: at most one `--help` per
-  mark, downgrade detected in seconds). The alternative defers the probe to
-  mark expiry: no extra spawn per failure, but a downgrade costs a full hour
-  of positional matching before detection. Recommend the immediate probe.
-- **OQ-2. Transient match failures.** Confirm the parity cost: a transient
-  match-call failure trips the mark (flag form exited, settle probe passes)
-  and costs one hour of positional matching. This is #108's accepted cost,
-  restated for the TS hosts. The alternative — requiring repeated failures
-  before marking — costs one breaker charge per confirmation and returns to
-  a bounded loop under alternating transient failures.
+- **OQ-1, ruled:** the settle probe fires immediately, un-awaited. CC/DA
+  parity: at most one `--help` per mark, and a downgrade or uninstall is
+  detected in seconds.
+- **OQ-2, ruled:** the #108 parity cost is confirmed. One hour of positional
+  matching on a transient flag-form match failure is strictly better under
+  rule 4 than extra breaker charges and a possible five-minute full breaker
+  trip.
+- **Three folds, folded:** the `markExpired` skew fix (D1), the settle-probe
+  stale-write guard with `.catch(() => {})` (D3), and the OpenClaw
+  `ready()` re-probe verification plus core-bundling confirmation (D6, D8).
