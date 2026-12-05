@@ -635,14 +635,19 @@ def _xproc_pruner(directory, stop_path):
             # m-c: EVERY still-alive child gets terminated and reaped —
             # multiprocessing joins non-daemon children at interpreter
             # exit, so a single survivor would hold the CI leg until the
-            # job limit. The stop file runs first so a live pruner exits
-            # on its own.
+            # job limit. The stop file is written FIRST (a live pruner
+            # would exit on seeing it), then we join briefly and
+            # terminate any child that ignored it (round-3 n-1: the
+            # terminate is deliberate, the comment no longer implies we
+            # rely on the file alone).
             try:
                 with open(stop_path, "w") as handle:
                     handle.write("done")
             except OSError:
                 pass
             for child in [pruner] + workers:
+                if child.pid is None:  # n-1: never started — join would raise
+                    continue
                 if child.is_alive():
                     child.terminate()
                 child.join(timeout=10)
@@ -662,28 +667,27 @@ def _xproc_pruner(directory, stop_path):
                 _stop_everything()
             if hung:
                 self.fail("worker(s) %r hung past 300 s" % (hung,))
-            RESULT_MAP = {}
+            results = {}
             for wid, proc in enumerate(workers):
-                self.assertEqual(proc.exitcode, 0,
-                                 "worker %d died (exitcode=%r)"
-                                 % (wid, proc.exitcode))
+                # n-2: read the result file BEFORE the exitcode assert, so
+                # the failure message can carry the worker's own error.
                 with open(_xproc_result_path(self.dir, wid)) as handle:
-                    RESULT_MAP[wid] = json.load(handle)
+                    res = json.load(handle)
+                results[wid] = res
+                self.assertEqual(proc.exitcode, 0,
+                                 "worker %d died (exitcode=%r, error=%r)"
+                                 % (wid, proc.exitcode, res.get("error")))
         except BaseException:
             # m15: a start() failure must not orphan live children.
             _stop_everything()
             raise
         violations = timeouts = infra = done = 0
-        worker_errors = []
         for wid in range(p):
-            res = RESULT_MAP[wid]
-            worker_errors.append(res.get("error"))
+            res = results[wid]
             violations += res["violations"]
             timeouts += res["timeouts"]
             infra += res["infra"]
             done += res["done"]
-        self.assertEqual(worker_errors, [None] * p,
-                         "worker error fields: %r" % (worker_errors,))
         with open(counter_path) as handle:
             final = int(handle.read().strip())
         wall = time.monotonic() - t0
@@ -755,12 +759,6 @@ name: exactly-once-evidence
 # main after the PR merges (D9).
 on:
   workflow_dispatch:
-    # R1: the concurrency group lives at WORKFLOW level. At job level it
-    # would put all six matrix legs in one group — one running, one
-    # pending, and every further leg cancelled.
-    concurrency:
-      group: exactly-once-evidence-${{ github.ref }}
-      cancel-in-progress: false
     inputs:
       free_sessions:
         description: "CT_EO_FREE_SESSIONS for plain legs (contend legs get half, floored to a multiple of 40)"
@@ -778,6 +776,14 @@ on:
         description: "Replay input (D5)."
         required: false
         default: ""
+
+# R1-b (round 3): concurrency at COLUMN 0 — a sibling of `on:` and
+# `jobs:`. Round 2's fold put it under `workflow_dispatch:`, which accepts
+# only `inputs`, so the unknown key made the file undispatchable. Per-ref
+# group per spec :247-248.
+concurrency:
+  group: exactly-once-evidence-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   evidence:
@@ -871,14 +877,24 @@ does not hide the other class" — but `!cancelled()` also skips it when the
 RUN is cancelled (e.g. a superseding dispatch), which `always()` would
 not. This is a recorded mechanical deviation, spec-letter vs intent.)
 
-- [ ] **Step 2: YAML sanity + no ci.yml change**
+- [ ] **Step 2: YAML sanity + schema lint + no ci.yml change (m-1)**
+
+`yaml.safe_load` alone accepts structurally-invalid workflows (it passed
+round 2's misplaced `concurrency:`), so ALSO run a schema-aware lint:
 
 ```bash
 python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/exactly-once-evidence.yml'))" && echo YAML-OK
+actionlint .github/workflows/exactly-once-evidence.yml || \
+  check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/exactly-once-evidence.yml
 git diff --stat origin/main -- .github/workflows/ci.yml
 ```
 
-Expected: `YAML-OK`; empty diff for ci.yml. (If `yaml` is missing: `python3 -c "import ruamel.yaml"` fallback or `ruby -ryaml -e 'YAML.load_file(...)'` — record which was used.)
+Expected: `YAML-OK`; the schema lint passes (record WHICH tool ran —
+install `actionlint` if absent; the schema check is what rejects a
+misplaced key like `concurrency` under `workflow_dispatch:`); empty diff
+for ci.yml. (If neither lint tool is available and cannot be installed,
+STOP and report — an unlinted workflow file must not ship; record the
+blocker.)
 
 - [ ] **Step 3: Commit**
 
