@@ -29,6 +29,8 @@ import {
   onUserTurn as coreOnUserTurn,
   wisdomMatch as coreWisdomMatch,
   hasTargetFlags,
+  isMarkFresh,
+  markExpired,
   type HostAdapter,
   type Ledger,
   type MatchOutcome,
@@ -202,6 +204,8 @@ export class DshWisdomAdapter implements HostAdapter {
   private probedPath: string | null = null;
   /** True when the probe's help advertised the target flags (`--path/--command/--pattern`). */
   private targetFlags = false;
+  /** Timestamp (performance.now) of the last confirmed flag-form failure, or null (spec 2026-12-04 D2). */
+  private targetsFailedAt: number | null = null;
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
   declare readonly recordVerbose?: (turn: VerboseTurn) => void;
 
@@ -327,7 +331,16 @@ export class DshWisdomAdapter implements HostAdapter {
     if (this.capabilityAbsent) return { outcome: 'timeout_or_exit', sentFlagForm: false };
     const { path } = this.discover();
     if (path === null) return { outcome: 'spawn', sentFlagForm: false };
+    if (markExpired(this.targetsFailedAt, performance.now())) {
+      // The mark expired (or is future-dated): drop the whole probe answer
+      // so this same call re-probes (spec 2026-12-04 D5).
+      this.targetsFailedAt = null;
+      this.probedPath = null;
+      this.targetFlags = false;
+    }
     if (this.probedPath !== path) {
+      // A new ct path: any mark refers to the old binary. Drop it (D6).
+      this.targetsFailedAt = null;
       // Capability gate per the live-delivery spec: `ct wisdom match --help`
       // exits 0 (Hermes ct_wisdom_live.has_match_capability parity), once
       // per accepted path (OpenCode parity): a per-call probe would spend a
@@ -378,11 +391,51 @@ export class DshWisdomAdapter implements HostAdapter {
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
     // re-probe would spend the next query's budget.
-    if (res.outcome === 'timeout_or_exit' && !signal?.aborted) {
-      this.probedPath = null;
+    if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+      // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
+      // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).
+      // The mark holds the probe answer: no re-probe, no flag retry until TTL.
+      this.targetsFailedAt = performance.now();
       this.targetFlags = false;
+      this.settleTargetsFailure(path, this.targetsFailedAt);
     }
     return res;
+  }
+
+  /**
+   * One settle probe after a failed flag form (spec 2026-12-04 D3/D4; parity:
+   * settle_flag_exit, spec 2026-12-01 D1). Fired without awaiting; the
+   * write-back no-ops when the mark or the path has moved (owner fold 2);
+   * a rejection is swallowed (`.catch`), so the host never sees one.
+   */
+  private settleTargetsFailure(path: string, expectedMark: number): void {
+    void this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 })
+      .then((probe) => {
+        if (this.targetsFailedAt !== expectedMark || this.probedPath !== path) return;
+        if (probe.spawnError || probe.timedOut || probe.aborted === true) {
+          // No answer: forget the whole probe answer (today's rule; D4 row 4).
+          this.targetsFailedAt = null;
+          this.probedPath = null;
+          this.targetFlags = false;
+          return;
+        }
+        if (probe.code !== 0) {
+          // Deterministic absence: latch OFF, no mark (D4 row 3).
+          this.targetsFailedAt = null;
+          this.probedPath = null;
+          this.targetFlags = false;
+          this.capabilityAbsent = true;
+          return;
+        }
+        if (!hasTargetFlags(probe.stdout)) {
+          // Capable without the flags: the downgrade is stored, no mark (D4 row 2).
+          this.targetsFailedAt = null;
+          this.targetFlags = false;
+          return;
+        }
+        // Capable with the flags: the mark stands; positional until the TTL (D4 row 1).
+      })
+      .catch(() => {});
   }
 
   /** m4: N3 fires on the CT recall surface only, never get_wiki_entry. */
