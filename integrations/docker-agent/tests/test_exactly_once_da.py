@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import sys
 import threading
 import time
 import unittest
@@ -159,14 +160,37 @@ def _parse_seed_range(value, name):
     return range(lo, hi + 1)
 
 
+def _parse_free_sessions(raw):
+    # D2: the free-running lane may only GROW; the floor is SESSIONS.
+    n = int(raw)
+    if n < ExactlyOnceTests.SESSIONS:
+        raise ValueError(
+            "CT_EO_FREE_SESSIONS=%r is below the floor SESSIONS=%d"
+            % (raw, ExactlyOnceTests.SESSIONS))
+    return n
+
+
+def _parse_free_contend(raw):
+    if raw not in ("0", "1"):
+        raise ValueError("CT_EO_FREE_CONTEND=%r is not '0' or '1'" % (raw,))
+    return raw == "1"
+
+
 # The live SeededScheduler for the session under test, or None for the
 # free-running lanes (default). Host.batch hands its batch to the scheduler
 # when one is installed; see SeededSchedulerTests below.
 _SCHEDULER = None
+# D2: the contend knob's module-level default, so `batch()` can read it
+# before any setUpClass has run (m7: `-k SeededSchedulerTests` alone).
+_CONTEND = False
 
 
 class ExactlyOnceTests(unittest.TestCase):
     SESSIONS = 40
+    # D2 class-level defaults (m8): knob-reading tests do not depend on
+    # setUpClass having run.
+    free_sessions = SESSIONS
+    contend = False
     # D6.3: the CI schedule-seed set. Under budget pressure (Step M) only
     # this may shrink to `(0,)` — never the free-running stress count.
     CI_SCHED_SEEDS = (0, 1)
@@ -192,6 +216,19 @@ class ExactlyOnceTests(unittest.TestCase):
         # of `CT_EO_SCHED_SEEDS` (a sched-seed-only shard still renders both
         # sources across sessions).
         cls.env_narrowed = list(cls.session_seeds) != list(range(cls.SESSIONS))
+        # D2: evidence-run knobs. Unset -> today's lane. A bad value fails
+        # here, at class setup, before any session runs.
+        cls.free_sessions = cls.SESSIONS
+        env_val = os.environ.get("CT_EO_FREE_SESSIONS")
+        if env_val is not None:
+            cls.free_sessions = _parse_free_sessions(env_val)
+        env_val = os.environ.get("CT_EO_FREE_CONTEND")
+        parsed = False
+        if env_val is not None:
+            parsed = _parse_free_contend(env_val)
+        cls.contend = parsed
+        global _CONTEND
+        _CONTEND = parsed
 
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
@@ -988,6 +1025,24 @@ class SeededSchedulerTests(unittest.TestCase):
         finally:
             da._clock = real_clock
             e.cleanup()
+
+
+class KnobParseTests(unittest.TestCase):
+    def test_free_sessions_floor_and_garbage_fail(self):
+        for raw in ("39", "abc", ""):
+            with self.assertRaises((ValueError, TypeError)):
+                _parse_free_sessions(raw)
+
+    def test_free_sessions_floor_and_valid_pass(self):
+        self.assertEqual(_parse_free_sessions("40"), 40)
+        self.assertEqual(_parse_free_sessions("400"), 400)
+
+    def test_free_contend_only_0_or_1(self):
+        for raw in ("2", "yes"):
+            with self.assertRaises(ValueError):
+                _parse_free_contend(raw)
+        self.assertIs(_parse_free_contend("0"), False)
+        self.assertIs(_parse_free_contend("1"), True)
 
 
 if __name__ == "__main__":
