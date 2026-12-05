@@ -29,6 +29,8 @@
 import {
   EXCLUDE_MAX,
   hasTargetFlags,
+  isMarkFresh,
+  markExpired,
   marker,
   validId,
   scanIds,
@@ -229,6 +231,8 @@ export class OpenClawWisdomAdapter implements HostAdapter {
    * without them. Decided alongside `capable` from the same help output.
    */
   private targetFlags: boolean | null = null;
+  /** Timestamp (performance.now) of the last confirmed flag-form failure, or null (spec 2026-12-04 D2). */
+  private targetsFailedAt: number | null = null;
   private warming: Promise<void> | null = null;
 
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
@@ -391,6 +395,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   /** null when probed (capable decided), else the outcome that stopped it. */
   private async probe(path: string, signal?: AbortSignal): Promise<MatchOutcome | null> {
     if (this.capable !== null) return null;
+    const expectedMark = this.targetsFailedAt;
     const probe = await this.deps.spawnFn({
       command: path,
       args: ['wisdom', 'match', '--help'],
@@ -399,6 +404,9 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     });
     if (signal?.aborted) return 'spawn'; // abandoned: decide nothing
     if (probe.spawnError || probe.timedOut) return 'spawn';
+    // A mark set (or moved) while this probe ran owns the state; discard
+    // this answer (spec 2026-12-04 D6, owner fold 3).
+    if (this.targetsFailedAt !== expectedMark) return null;
     // Non-zero exit: deterministic absence (CT < 3.3.0), latched OFF.
     this.capable = probe.code === 0;
     // Whether the same ct understands the `--<kind>=<query>` target form,
@@ -415,6 +423,13 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     signal?: AbortSignal,
     target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
+    if (markExpired(this.targetsFailedAt, performance.now())) {
+      // Expired (or future-dated): drop the whole probe answer so ready()
+      // re-probes on this same call (spec 2026-12-04 D5, D6).
+      this.targetsFailedAt = null;
+      this.capable = null;
+      this.targetFlags = null;
+    }
     if (this.capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
     await this.ready(); // the shared in-flight warm: one probe, never a second
     const capable = this.capable as boolean | null;
@@ -446,10 +461,51 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     // opts?.kind — packages/ct-wisdom-core/src/match.ts), so this gates the
     // reset on a genuine flag-form call.
     if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
-      this.capable = null;
-      this.targetFlags = null;
+      // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
+      // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).
+      // The mark holds the probe answer: capable is KEPT, so no re-probe and
+      // no flag retry until the TTL; one settle probe decides the stored
+      // answer, and the breaker no longer opens from this cause alone.
+      this.targetsFailedAt = performance.now();
+      this.targetFlags = false;
+      this.settleTargetsFailure(path, this.targetsFailedAt);
     }
     return res;
+  }
+
+  /**
+   * One settle probe after a failed flag form (spec 2026-12-04 D3/D4; parity:
+   * settle_flag_exit, spec 2026-12-01 D1). Fired without awaiting; the
+   * write-back no-ops when the mark has moved (owner fold 2); a rejection is
+   * swallowed, so the host never sees one.
+   */
+  private settleTargetsFailure(path: string, expectedMark: number): void {
+    void this.deps.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 })
+      .then((probe) => {
+        if (this.targetsFailedAt !== expectedMark) return;
+        if (probe.spawnError || probe.timedOut || probe.aborted === true) {
+          // No answer: forget the whole probe answer (D4 row 4).
+          this.targetsFailedAt = null;
+          this.capable = null;
+          this.targetFlags = null;
+          return;
+        }
+        if (probe.code !== 0) {
+          // Deterministic absence: latch OFF, no mark (D4 row 3).
+          this.targetsFailedAt = null;
+          this.capable = false;
+          this.targetFlags = null;
+          return;
+        }
+        if (!hasTargetFlags(probe.stdout)) {
+          // Capable without the flags: the downgrade is stored, no mark (D4 row 2).
+          this.targetsFailedAt = null;
+          this.targetFlags = false;
+          return;
+        }
+        // Capable with the flags: the mark stands; positional until the TTL (D4 row 1).
+      })
+      .catch(() => {});
   }
 
   isCtRecallResult(result: unknown): boolean {
