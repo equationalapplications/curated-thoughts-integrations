@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-04
+
+- Added: the usage skill's "Where things go" section — where each kind of writing belongs: session records/handoffs to the working-memory folder (tiered `chunks-only` with `folder_ages`, default `documents/records/`, never a root-level `records/`), lessons/decisions as own notes at session end via `wisdom_deposit` / `ct wisdom deposit --kind`, and person corrections as attributed supersessions via `wisdom_propose_supersession` / `ct wisdom propose-supersession` (#98).
+
 ## 0.6.0 — 2026-12-02
 
 - Added: the fourth shipped skill, `curated-thoughts-areas`: create and maintain a repo's `.ct-areas.yaml` — draft, confirm, register via `ct wisdom areas set`, keep current, check (#97).

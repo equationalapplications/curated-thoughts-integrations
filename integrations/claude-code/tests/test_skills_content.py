@@ -203,10 +203,28 @@ class SkillContentRuleTests(unittest.TestCase):
         ("ops", "**Fail open.**"),
     )
 
+    # The #98 deposit-placement section (#98 T4-R1 m5): pin the section
+    # heading and its three placements so deleting the section and
+    # re-porting cannot pass. The hermes copy is pinned byte-for-byte by
+    # the parity tests; these markers travel with the shared body.
+    WHERE_THINGS_GO_MARKERS = (
+        "## Where things go",
+        "working-memory folder",
+        "deposited at session",
+        "supersession with attribution",
+        "`ct librarian set --tier",
+        "Never invent a target token",
+    )
+
     def test_each_rule_appears_in_the_skill_that_carries_it(self):
         for shipped, rule in self.RULES:
             body = read_skill(SKILLS_ROOT / shipped / "SKILL.md")
             self.assertIn(rule, body, "%s/SKILL.md lost the rule %r" % (shipped, rule))
+
+    def test_usage_keeps_the_deposit_placements(self):
+        body = read_skill(SKILLS_ROOT / "usage" / "SKILL.md")
+        for marker in self.WHERE_THINGS_GO_MARKERS:
+            self.assertIn(marker, body, "usage/SKILL.md lost %r" % marker)
 
     def test_no_hermes_registration_strings_remain(self):
         for shipped, _ in SKILLS:

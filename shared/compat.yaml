@@ -24,9 +24,14 @@ compat:
       tools: 14
       write_path: full
       notes: >-
-        Adds curated_recall_context, curated_get_wiki_entry,
-        curated_search_code, curated_add_wisdom, curated_update_wisdom and
-        curated_archive_wisdom. Write-tool rules active.
+        First 2.5 builds shipped 14 tools; current CT builds (3.29.x) ship
+        17 — adding curated_superpowers_setup, curated_proposals_list,
+        curated_queue_list, wisdom_deposit, wisdom_deposit_status,
+        wisdom_pending and wisdom_propose_supersession. The pre-3.29
+        generation exposed curated_add_wisdom / curated_update_wisdom /
+        curated_archive_wisdom instead of the deposit family. The count
+        here is the tier MINIMUM (the doctor's >= threshold); route by the
+        live tool list, not by count.
 
   # Engine versions decide whether the DATA SURVIVES. core-llm-wiki is the JS
   # engine the desktop app runs; it shares brain.db with the sidecar, and its
