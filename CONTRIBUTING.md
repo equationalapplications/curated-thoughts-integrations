@@ -48,7 +48,10 @@ Thanks for your interest in improving the Curated Thoughts integrations.
    neither finds a blocker or major issue, then merge. Unresolved questions
    hold the pull request.
 7. **Release hygiene.** Each integration gets a version bump, a CHANGELOG
-   entry, and its README row updated.
+   entry, and its README row updated. Changelogs carry no `Unreleased`
+   section: when you bump, add a `## <version> — <date>` heading directly
+   above the previous release entry (convention set by PR #126; historical
+   specs/plans that say "keep it empty" predate it).
 
 ## Review gates
 
