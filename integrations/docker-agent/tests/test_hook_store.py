@@ -145,5 +145,79 @@ class HookStoreTests(unittest.TestCase):
         self.assertFalse(b.is_open())
 
 
+WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None
+
+
+@unittest.skipUnless(WINDOWS_LOCK, "msvcrt lock path (Windows only)")
+class WindowsLockPathTests(unittest.TestCase):
+    """D3: pin the Windows lock-path asymmetry and its premise. On POSIX
+    every test here reports as skipped; no POSIX test changes."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="ct-hook-store-win-")
+        self.store = os.path.join(self.dir, "s1.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_free_lock_file_is_never_removed_on_windows(self):
+        # W-T1. Check 1 pins the OS premise itself (an open file cannot be
+        # unlinked); checks 2-3 pin our remover and the pruner against it.
+        with hs.locked(self.store):
+            pass
+        lock_path = self.store + ".lock"
+        self.assertTrue(os.path.exists(lock_path))
+        self.assertFalse(os.path.exists(self.store))
+        fd = os.open(lock_path, os.O_RDWR)
+        try:
+            with self.assertRaises(OSError):
+                os.remove(lock_path)
+        finally:
+            os.close(fd)
+        hs._remove_free_lock(lock_path)
+        self.assertTrue(os.path.exists(lock_path))
+        hs.prune(self.dir, force=True)
+        self.assertTrue(os.path.exists(lock_path))
+
+    def test_held_lock_survives_prune_and_stays_exclusive_on_windows(self):
+        # W-T2: the body of the POSIX test at the top of this file, on the
+        # msvcrt path.
+        with hs.locked(self.store):
+            hs.prune(self.dir, force=True)
+            self.assertTrue(os.path.exists(self.store + ".lock"))
+            with self.assertRaises(hs.LockTimeout):
+                with hs.locked(self.store, wait=0.1):
+                    pass
+
+    def test_locked_takes_no_same_file_recheck_on_windows(self):
+        # W-T3: pins ct_hook_store.py:131 as it reads today. If owner item
+        # O1 ever lands, this test fails on purpose and O1 must update it.
+        lock_path = self.store + ".lock"
+        with hs.locked(self.store):
+            pass
+        calls = []
+        real = hs._same_file
+
+        def spy(fd, path):
+            calls.append((fd, path))
+            return False
+
+        hs._same_file = spy
+        try:
+            with hs.locked(self.store, wait=0.2):
+                pass
+        finally:
+            hs._same_file = real
+        self.assertEqual(calls, [])
+        fd = os.open(lock_path, os.O_RDWR)
+        try:
+            truth = hs._same_file(fd, lock_path)
+        finally:
+            os.close(fd)
+        print("[evidence] windows _same_file(fresh lock)=%s python=%d.%d.%d"
+              % (truth, sys.version_info[0], sys.version_info[1],
+                 sys.version_info[2]))
+
+
 if __name__ == "__main__":
     unittest.main()
