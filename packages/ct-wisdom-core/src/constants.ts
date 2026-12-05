@@ -32,6 +32,10 @@ export const BREAKER_FAILS = 3;
 /** Breaker open duration in milliseconds. */
 export const BREAKER_PAUSE_MS = 300_000;
 
+/** Milliseconds a failed flag form stays off (spec 2026-12-04 D1; parity:
+ *  TARGETS_FAIL_TTL = 3600 s, spec 2026-12-01 D1). */
+export const TARGETS_FAIL_TTL_MS = 3_600_000;
+
 /** `ct-fact:` token that prefixes every fact-id marker. */
 export const FACT_TOKEN = 'ct-fact:';
 
