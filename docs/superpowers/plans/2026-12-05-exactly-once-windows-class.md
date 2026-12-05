@@ -29,33 +29,91 @@
 
 **Files:** none (reads + one plan tick).
 
-- [ ] **Step 1: Verify dual `-k` runs both tests on the local interpreter**
+- [ ] **Step 1: Verify dual `-k` runs BOTH tests on Python 3.9 AND 3.13 (owner check, M4)**
+
+The authoritative check runs both interpreters locally via `uv`; a single
+interpreter is NOT sufficient (plan round-1 finding M4). The narrowed seed
+set keeps the check to seconds instead of the full 80-session lane:
 
 ```bash
-cd integrations/docker-agent && python3 - <<'EOF'
-import subprocess, sys
+cd integrations/docker-agent
+for PY in 3.9 3.13; do
+  uv run --python "$PY" -- python - <<PYEOF
+import os, subprocess, sys
+os.environ["CT_EO_SESSION_SEEDS"] = "0-0"
+os.environ["CT_EO_SCHED_SEEDS"] = "0-0"
 cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests",
        "-p", "test_exactly_once_da.py",
        "-k", "test_no_fact_twice_with_a_target_capable_share",
        "-k", "test_randomized_sessions", "-v"]
-out = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+out = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 ran = [l for l in (out.stdout + out.stderr).splitlines() if "Ran " in l]
-print(ran)
-EOF
+print(sys.version.split()[0], ran)
+PYEOF
+done
 ```
 
-Expected: `Ran 2 tests`. Record the result in this file (tick + the printed count + the interpreter version). If the local interpreter is not 3.9, note that CI legs 3-4 (windows 3.9) give the authoritative answer at PR CI; until then step 3 of the workflow keeps the two-`-k` form only if THIS check passed on the closest available interpreter, else pre-emptively use two separate invocations and record the deviation. (unittest has accumulated `-k` flags since 3.7 — the check confirms, it does not assume.)
+Expected on BOTH lines: `Ran 2 tests`. Record both interpreter versions +
+counts in the Execution log. If 3.9 is unavailable locally (`uv` cannot
+fetch it) OR either interpreter shows `Ran 1 tests`, step 3 of the
+workflow becomes TWO separate `unittest` invocations, one per test, and
+that deviation is recorded here — the check does NOT wait for CI, because
+PR CI (`ci.yml`) runs plain `unittest discover` with no `-k`
+(`integration.yaml` `checks: test:`) and the evidence workflow runs only
+post-merge, so CI cannot answer this before the code ships.
 
-- [ ] **Step 2: Duplicate-coverage grep (spec self-check 1)**
+- [ ] **Step 2: Compute the D6 budget from the last green main run (M3)**
 
 ```bash
-grep -rn "msvcrt\|_same_file\|cross.process\|DELETE_PENDING" \
+RUN=$(gh run list -R equationalapplications/curated-thoughts-integrations \
+  --workflow ci.yml --branch main --status success -L1 --json databaseId \
+  --jq '.[0].databaseId')
+gh run view "$RUN" -R equationalapplications/curated-thoughts-integrations --log \
+  | grep -E 'sessions=80 wall=' | grep -E 'windows|Windows'
+```
+
+From the two windows `[coverage] … sessions=80 wall=<X>s` lines (3.9,
+3.13) take the larger `X` as `t_w` (seconds per 40-session shape pair →
+per-session `t = X/80`). Apply the spec's D6 rules verbatim: if the
+computed default `N` (from `free_sessions=400`, contend legs at half,
+floored to a multiple of 40) risks the 45-minute job cap or the "stop if
+N < 200 / set default to N if 200-360" ladder, adjust the workflow's
+`free_sessions` DEFAULT in Task 5 to the spec-derived value and record the
+computation here. The spec's verdict text needs this `t` for its "search
+size and measured t" field.
+
+- [ ] **Step 3: Record the billing case (m14, spec :534)**
+
+```bash
+gh repo view equationalapplications/curated-thoughts-integrations --json visibility --jq .visibility
+```
+
+Record `PUBLIC` or `PRIVATE` in the Execution log — the spec requires the
+plan to record which case applies, because Windows runner-minute billing
+differs between them and the D6 worst-case (585 runner-minutes, ≤405
+Windows) is priced accordingly.
+
+- [ ] **Step 4: Duplicate-coverage grep with the spec's token list (m13)**
+
+```bash
+grep -rn "_remove_free_lock\|_same_file\|msvcrt\|multiprocessing\|setswitchinterval" \
   integrations/docker-agent/tests integrations/claude-code/tests
 ```
 
-Expected: no existing test pins the Windows lock path or a cross-process lock contest (spec says the `0d5af00` grep finds none; re-confirm on the branch head).
+Expected: no existing test pins the Windows lock path, cross-process lock
+contestation, or the contend interval (spec's self-check grep at
+`2026-12-05-…-design.md` Testing preamble; round-1 review confirms none at
+`0d5af00` — re-confirm on the branch head).
 
-- [ ] **Step 3: Commit nothing.** Tick the boxes, note the outcomes in the Execution log at the bottom of this file.
+- [ ] **Step 5: Re-verify the plan's own `[V]`-grade claims (M3b)**
+
+Spot-read every line the plan cites in
+`test_exactly_once_da.py` (:169, :174-194, :93-135, :329-377, :343,
+:350-354, :356-360, :368-369, :375-377) and `test_hook_store.py` (:26,
+:61-67, :6-12) — the round-1 review verified these at `0d5af00`; confirm
+nothing moved on the branch head. Record "cites re-verified" here.
+
+- [ ] **Step 6: Commit nothing.** Tick the boxes, note the outcomes in the Execution log at the bottom of this file.
 
 ### Task 1: D2 parse helpers + class-knob reads (TDD)
 
@@ -111,6 +169,23 @@ def _parse_free_contend(raw):
     return raw == "1"
 ```
 
+ALSO add the module-level default next to the existing `_SCHEDULER = None`
+(`:165`), so `batch()` can read `_CONTEND` before any `setUpClass` has run
+(m7 — without it, `-k SeededSchedulerTests` alone raises `NameError`):
+
+```python
+_CONTEND = False
+```
+
+And declare the class-level defaults on `ExactlyOnceTests` (next to
+`SESSIONS = 40` at `:169`), so knob-reading tests do not depend on
+`setUpClass` having run (m8):
+
+```python
+    free_sessions = SESSIONS
+    contend = False
+```
+
 In `setUpClass` after `cls.env_narrowed = ...` (`:194`), add:
 
 ```python
@@ -120,15 +195,17 @@ In `setUpClass` after `cls.env_narrowed = ...` (`:194`), add:
         env_val = os.environ.get("CT_EO_FREE_SESSIONS")
         if env_val is not None:
             cls.free_sessions = _parse_free_sessions(env_val)
-        cls.contend = False
-        global _CONTEND
         env_val = os.environ.get("CT_EO_FREE_CONTEND")
+        parsed = False
         if env_val is not None:
-            cls.contend = _parse_free_contend(env_val)
-        _CONTEND = cls.contend
+            parsed = _parse_free_contend(env_val)
+        cls.contend = parsed
+        global _CONTEND
+        _CONTEND = parsed
 ```
 
-Set `contend` BEFORE the `global _CONTEND` assignment line so a bad value fails before the module global flips (order: parse both knobs first, then assign `_CONTEND`). Final order inside the added block: read+parse `CT_EO_FREE_SESSIONS`; read+parse `CT_EO_FREE_CONTEND` into `cls.contend`; then `_CONTEND = cls.contend`.
+Both knobs parse BEFORE the module global flips, so a bad `CONTEND` value
+never half-configures the class.
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -214,14 +291,21 @@ Expected: FAIL (`_free_range` not defined).
             sys.setswitchinterval(old_interval)
 ```
 
-  - barrier in `batch()` (`:93-118`): before the thread block, and only on the free-running path —
+  - barrier in `batch()` (`:93-118`): AT FUNCTION SCOPE, immediately after
+    `sched = _SCHEDULER` (`:108`) — NOT inside the `else:` branch (m6: a
+    barrier variable created in the `else` branch leaves the scheduled
+    path's `run` closure referencing an unbound name, and the
+    `except BaseException` at `:102` converts that `NameError` into a
+    silent per-call failure of every scheduled batch) —
 
 ```python
         barrier = None
-        if _CONTEND and _SCHEDULER is None and n > 1:
+        if _CONTEND and sched is None and n > 1:
             # D2 contend: align the batch's threads at one start line. The
             # wait sits inside run()'s try, so a broken barrier fails the
-            # batch loudly through the existing errors path.
+            # batch loudly through the existing errors path. The sched
+            # guard keeps scheduled lanes barrier-free: a barrier under the
+            # scheduler would wait for threads the scheduler never runs.
             barrier = threading.Barrier(n)
 ```
 
@@ -239,7 +323,11 @@ and inside `run(i)`, first line of its `try`:
 - [ ] **Step 4: Run to verify pass**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p test_exactly_once_da.py -k test_free_running_batches_exactly_once -k KnobParseTests -k test_free_lane_range_follows_knob -v`
-Expected: PASS. The free lane prints two `[progress]` lines per shape mode=plain N=40 and both `[coverage]` lines show mode=plain N=40.
+Expected: PASS. With N=40 the lane prints one `[progress]` line per shape
+(two total — the counter is per shape and 40 is the first multiple; spec
+erratum recorded for the controller: the spec's "two `[progress]` lines
+per shape" at :331/:516 overcounts by 2x at N=40), and both `[coverage]`
+lines show mode=plain N=40.
 
 - [ ] **Step 5: Contend smoke locally** (POSIX exercises the barrier too — the barrier is not Windows-specific):
 
@@ -256,7 +344,7 @@ git commit -m "test(#106): D2 free-running lane — N growth knob, contend barri
 ### Task 3: D3 Windows lock-path tests (both copies, byte-identical)
 
 **Files:**
-- Modify: `integrations/docker-agent/tests/test_hook_store.py` (new class at file end)
+- Modify: `integrations/docker-agent/tests/test_hook_store.py` (new class BEFORE the `if __name__ == "__main__":` guard at the file's end, `:148-149`)
 - Modify: `integrations/claude-code/tests/test_hook_store.py` (SAME edit, byte-identical)
 
 **Interfaces:**
@@ -375,27 +463,36 @@ git commit -m "test(#106): D3 Windows lock-path pins W-T1/W-T2/W-T3 + _same_file
 - Consumes: `hs.locked`, `hs.prune`, `hs.LockTimeout`, `hs.atomic_write` (unused here — writes are plain, all under the lock).
 - Produces: `test_lock_excludes_across_processes_under_prune` in `HookStoreTests`; module-level `_xproc_worker`, `_xproc_pruner`, `_xproc_read_state`, `_xproc_write_state`, `_xproc_result_path`; env knob `CT_EO_XPROC_ITERS`.
 
-- [ ] **Step 1: Module-level functions** (before `HookStoreTests`; spawn pickles by module reference, so they MUST be module-level):
+- [ ] **Step 1: Module-level functions** (before `HookStoreTests`; spawn pickles by module reference, so they MUST be module-level). FIRST add `errno`, `json` and `multiprocessing` to the TOP import block (`:6-12`) — imports live at the top, not mid-file (n19; `json` is new to this file, so no `_json` alias is needed):
 
 ```python
-import errno
-import json as _json
-import multiprocessing
-
-
 def _xproc_write_state(path, holder):
     # All reads/writes happen while the caller holds the lock, so plain
-    # writes cannot interleave.
-    with open(path, "w") as handle:
-        _json.dump({"holder": holder}, handle)
+    # writes cannot interleave. One bounded retry rides out a transient
+    # Windows sharing error (m10: an OSError here must not kill the worker).
+    last = None
+    for _ in range(3):
+        try:
+            with open(path, "w") as handle:
+                json.dump({"holder": holder}, handle)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(0.01)
+    raise last
 
 
 def _xproc_read_state(path):
-    try:
-        with open(path) as handle:
-            return _json.load(handle).get("holder", "none")
-    except (OSError, ValueError):
-        return "unreadable"
+    # Returns the holder id, "none", or "unreadable". ONLY a parsed holder
+    # other than "none" counts as a violation (m10); "unreadable" is
+    # classified infra by the caller.
+    for _ in range(3):
+        try:
+            with open(path) as handle:
+                return json.load(handle).get("holder", "none")
+        except (OSError, ValueError):
+            time.sleep(0.01)
+    return "unreadable"
 
 
 def _xproc_result_path(directory, wid):
@@ -406,56 +503,66 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
     # D4 worker: contend for the lock K times; classify errors per the
     # folded owner check (DELETE_PENDING infra vs real violation).
     violations = timeouts = infra = 0
-    infra_notes = []
+    notes = []
     done = 0
-    for _ in range(k):
-        try:
-            lock = hs.locked(store, wait=10)
-        except hs.LockTimeout:
-            timeouts += 1
-            continue
-        with lock:
-            st = _xproc_read_state(state_path)
-            marker_exists = os.path.exists(marker)
-            if st != "none":
-                violations += 1
-                infra_notes.append("entry holder=%r wid=%d" % (st, wid))
-            elif marker_exists:
-                # leftover marker with no recorded holder: infra, never a
-                # violation
-                infra += 1
-                infra_notes.append("leftover marker wid=%d" % wid)
-            _xproc_write_state(state_path, str(wid))
-            fd = None
+    try:
+        for _ in range(k):
             try:
-                fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                infra += 1
-                infra_notes.append("marker EEXIST wid=%d" % wid)
-            except OSError as exc:
-                if getattr(exc, "winerror", None) == 5 or exc.errno in (
-                        errno.EACCES, errno.EEXIST):
-                    infra += 1
-                    infra_notes.append("marker errno=%s wid=%d" % (exc.errno, wid))
-                else:
-                    raise
-            if fd is not None:
-                os.close(fd)
-                try:
-                    os.remove(marker)
-                except OSError as exc:
-                    infra += 1
-                    infra_notes.append("remove errno=%s wid=%d" % (exc.errno, wid))
-            with open(counter_path) as handle:
-                n = int(handle.read().strip() or "0")
-            with open(counter_path, "w") as handle:
-                handle.write(str(n + 1))
-            _xproc_write_state(state_path, "none")
-        done += 1
-    with open(_xproc_result_path(directory, wid), "w") as handle:
-        _json.dump({"violations": violations, "timeouts": timeouts,
-                    "infra": infra, "done": done,
-                    "notes": infra_notes[:20]}, handle)
+                # hs.locked(...) BUILDS a context manager; the wait loop and
+                # LockTimeout fire inside the with (round-1 finding M1).
+                with hs.locked(store, wait=10):
+                    st = _xproc_read_state(state_path)
+                    marker_exists = os.path.exists(marker)
+                    if st not in ("none", "unreadable"):
+                        violations += 1
+                        notes.append("entry holder=%r wid=%d" % (st, wid))
+                    elif st == "unreadable":
+                        infra += 1
+                        notes.append("state unreadable wid=%d" % wid)
+                    elif marker_exists:
+                        # leftover marker with no recorded holder: infra,
+                        # never a violation
+                        infra += 1
+                        notes.append("leftover marker wid=%d" % wid)
+                    _xproc_write_state(state_path, str(wid))
+                    fd = None
+                    try:
+                        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    except FileExistsError:
+                        infra += 1
+                        notes.append("marker EEXIST wid=%d" % wid)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) == 5 or exc.errno in (
+                                errno.EACCES, errno.EEXIST):
+                            infra += 1
+                            notes.append("marker errno=%s wid=%d" % (exc.errno, wid))
+                        else:
+                            raise
+                    if fd is not None:
+                        os.close(fd)
+                        try:
+                            os.remove(marker)
+                        except OSError as exc:
+                            infra += 1
+                            notes.append("remove errno=%s wid=%d" % (exc.errno, wid))
+                    with open(counter_path) as handle:
+                        n = int(handle.read().strip() or "0")
+                    with open(counter_path, "w") as handle:
+                        handle.write(str(n + 1))
+                    _xproc_write_state(state_path, "none")
+                    done += 1
+                    # m11: a 10 ms poll can starve waiters when one worker
+                    # re-acquires instantly at K=2000; give the poll a
+                    # window so a timeout stays a real-exclusion signal.
+                    time.sleep(0.001)
+            except hs.LockTimeout:
+                timeouts += 1
+    finally:
+        # M1: the result file is written even if the worker dies mid-loop.
+        with open(_xproc_result_path(directory, wid), "w") as handle:
+            json.dump({"violations": violations, "timeouts": timeouts,
+                       "infra": infra, "done": done,
+                       "error": None, "notes": notes[:20]}, handle)
 
 
 def _xproc_pruner(directory, stop_path):
@@ -466,7 +573,7 @@ def _xproc_pruner(directory, stop_path):
         time.sleep(0.005)
 ```
 
-- [ ] **Step 2: The failing test** — add `K` parsing and the test to `HookStoreTests` (write the test first, watch it fail on `NameError: _xproc_worker` if functions were accidentally nested — then confirm the functions are module-level and re-run):
+- [ ] **Step 2: The test (n17, honest label: this test CHARACTERIZES existing primitives — it passes on its first run; its TDD value is the parse-guard and the fixture, and its real evidence duty starts on the Windows CI legs)** — add `K` parsing and the test to `HookStoreTests`:
 
 ```python
     def test_lock_excludes_across_processes_under_prune(self):
@@ -492,19 +599,37 @@ def _xproc_pruner(directory, stop_path):
         pruner = ctx.Process(target=_xproc_pruner, args=(self.dir, stop_path))
         t0 = time.monotonic()
         pruner.start()
-        for proc in workers:
-            proc.start()
-        for proc in workers:
-            proc.join()
-        with open(stop_path, "w") as handle:
-            handle.write("done")
-        pruner.join()
+        try:
+            for proc in workers:
+                proc.start()
+            try:
+                for proc in workers:
+                    # m15: a hung worker must not hold a CI leg (ci.yml sets
+                    # no timeout-minutes; GitHub's default is 360 min).
+                    proc.join(timeout=300)
+                    if proc.is_alive():
+                        proc.terminate()
+                        self.fail("worker %d hung past 300 s" % proc.pid)
+            finally:
+                with open(stop_path, "w") as handle:
+                    handle.write("done")
+                pruner.join(timeout=30)
+                if pruner.is_alive():
+                    pruner.terminate()
+        except BaseException:
+            # m15: a start() failure must not orphan a live pruner.
+            with open(stop_path, "w") as handle:
+                handle.write("done")
+            pruner.join(timeout=30)
+            if pruner.is_alive():
+                pruner.terminate()
+            raise
         violations = timeouts = infra = done = 0
         for wid, proc in enumerate(workers):
             self.assertEqual(proc.exitcode, 0,
                              "worker %d died (exitcode=%r)" % (wid, proc.exitcode))
             with open(_xproc_result_path(self.dir, wid)) as handle:
-                res = _json.load(handle)
+                res = json.load(handle)
             violations += res["violations"]
             timeouts += res["timeouts"]
             infra += res["infra"]
@@ -529,10 +654,16 @@ Note: `int(raw)` raising `ValueError` on garbage fails the test at once (spec: "
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p "test_hook_store.py" -k test_lock_excludes_across_processes_under_prune -v`
 Expected: PASS; one `[evidence] xproc P=4 K=50 cycles=200 wall=...` line.
 
-- [ ] **Step 4: Budget smoke at the evidence value**
+- [ ] **Step 4: Budget smoke (M5 correction: the 15 s cap applies to the DEFAULT K=50 on default-CI legs, not to K=2000)**
+
+Step 3's run IS the default-K budget number: record its wall time in the
+Execution log — it must be well under 15 s (D6 Testing item 14); if not,
+stop and consult the spec's K-drop rule, do not silently shrink anything.
+Also a K=2000 local smoke for the evidence workflow's own runtime
+expectation:
 
 Run: `cd integrations/docker-agent && CT_EO_XPROC_ITERS=2000 python3 -m unittest discover -s tests -p "test_hook_store.py" -k test_lock_excludes_across_processes_under_prune -v`
-Expected: PASS; wall well under the 15 s budget statement (D6 Testing item 14; if over, the spec's K-drop-to-20 rule is a Step M decision, not a silent change).
+Expected: PASS; record the wall time in the Execution log (informational; the evidence leg budget is a Step M measurement).
 Also verify the parse failure:
 
 Run: `cd integrations/docker-agent && CT_EO_XPROC_ITERS=0 python3 -m unittest discover -s tests -p "test_hook_store.py" -k test_lock_excludes -v 2>&1 | tail -3`
@@ -594,6 +725,15 @@ on:
 
 jobs:
   evidence:
+    # M2: least privilege, one dispatch at a time, and the D6 hard cap
+    # (GitHub's default job limit is 360 min, which would blow the
+    # 270-runner-minute budget).
+    permissions:
+      contents: read
+    concurrency:
+      group: exactly-once-evidence-${{ github.ref }}
+      cancel-in-progress: false
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -618,21 +758,38 @@ jobs:
       - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0 (pinned, same as ci.yml:134)
         with:
           python-version: ${{ matrix.python }}
-      - name: Compute leg knobs
+      - name: Validate and compute leg knobs
+        # m12: inputs NEVER interpolate into run: scripts (injection
+        # surface); they pass through env: and get validated here. A
+        # free_sessions below 80 would give contend legs N=0, which the
+        # D2 parse rejects at class setup — so require >= 80 up front.
+        env:
+          FREE_SESSIONS: ${{ inputs.free_sessions }}
+          XPROC_ITERS: ${{ inputs.xproc_iters }}
         run: |
+          case "$FREE_SESSIONS" in
+            ''|*[!0-9]*) echo "free_sessions must be digits" >&2; exit 1 ;;
+          esac
+          case "$XPROC_ITERS" in
+            ''|*[!0-9]*) echo "xproc_iters must be digits" >&2; exit 1 ;;
+          esac
+          if [ "$FREE_SESSIONS" -lt 80 ]; then
+            echo "free_sessions must be >= 80 (contend legs need >= 40)" >&2
+            exit 1
+          fi
           if [ "${{ matrix.mode }}" = "contend" ]; then
-            N=$(( ( $((${{ inputs.free_sessions }} / 2)) / 40 ) * 40 ))
+            N=$(( ( (FREE_SESSIONS / 2) / 40 ) * 40 ))
           else
-            N=${{ inputs.free_sessions }}
+            N=$FREE_SESSIONS
           fi
           echo "CT_EO_FREE_SESSIONS=$N" >> "$GITHUB_ENV"
-          echo "CT_EO_XPROC_ITERS=${{ inputs.xproc_iters }}" >> "$GITHUB_ENV"
+          echo "CT_EO_XPROC_ITERS=$XPROC_ITERS" >> "$GITHUB_ENV"
       - name: "Step 1: lock primitives (D3 Windows legs, D4 every leg)"
         if: inputs.session_seeds == '' || inputs.sched_seeds == ''
         run: |
           python -m unittest discover -s tests -p "test_hook_store.py" -v
       - name: "Step 2: free-running lane (grown; contended on contend legs)"
-        if: always() && (inputs.session_seeds == '' || inputs.sched_seeds == '')
+        if: ${{ !cancelled() && (inputs.session_seeds == '' || inputs.sched_seeds == '') }}
         run: |
           python -m unittest discover -s tests -p "test_exactly_once_da.py" \
             -k test_free_running_batches_exactly_once -v
@@ -649,7 +806,12 @@ jobs:
 
 (`<PIN-FROM-ci.yml>` was resolved: the pinned SHAs above are read from
 `ci.yml:130`/`:134`. The dual `-k` form in step 3 depends on Task 0 Step 1's
-recorded result; if it failed, step 3 becomes two `run:` blocks.)
+recorded result; if it failed, step 3 becomes two `run:` blocks. Step 2
+uses `!cancelled()` rather than the spec's literal `if: always()` (n20):
+both run the lane after a step-1 failure — the spec's intent, "one failure
+does not hide the other class" — but `!cancelled()` also skips it when the
+RUN is cancelled (e.g. a superseding dispatch), which `always()` would
+not. This is a recorded mechanical deviation, spec-letter vs intent.)
 
 - [ ] **Step 2: YAML sanity + no ci.yml change**
 
@@ -714,6 +876,55 @@ gh api repos/equationalapplications/curated-thoughts-integrations/issues/127 -X 
 ```
 
 PR stays DRAFT. **Merge + post-merge D1 dispatch held for owner word.**
+
+### Task 7: Step M — post-push CI measurements (M5)
+
+**Files:** none new; reads the draft PR's `ci.yml` run + records results.
+The spec's D9 step 3 makes this a REQUIRED lane step, not a nicety.
+
+- [ ] **Step 1: Wait for the draft PR's CI run to complete, then collect the D4 times on all 12 legs**
+
+```bash
+gh pr checks 127 -R equationalapplications/curated-thoughts-integrations
+RUN=$(gh run list -R equationalapplications/curated-thoughts-integrations \
+  --branch spec/106-windows-lock-path --workflow ci.yml --status success -L1 \
+  --json databaseId --jq '.[0].databaseId')
+gh run view "$RUN" -R equationalapplications/curated-thoughts-integrations --log \
+  | grep -E '\[evidence\] xproc'
+```
+
+Rule (D6 / Testing item 14): every leg's D4 time must be at most 15 s at
+default K=50. If any leg exceeds it, K drops to 20 as a RECORDED change
+(new commit, message states the leg and the measured time) — never silent.
+
+- [ ] **Step 2: Record the first Windows results**
+
+From the same run's logs, grep and record in the Execution log:
+`W-T1`/`W-T2`/`W-T3` outcomes on windows 3.9 and 3.13, and the
+`[evidence] windows _same_file(fresh lock)=...` line from each. These are
+the FIRST Windows data points; they are not yet the verdict (the verdict
+comes from the post-merge D1 dispatch).
+
+- [ ] **Step 3: Apply the stop gate before merge (D5)**
+
+If W-T1 or W-T2 failed on any leg (a false premise), or any exactly-once
+lane reported a window, or D4 counted a violation / wrong final counter:
+STOP — record the case per D5, open the linked issue, route the product
+fix to the owner, and do NOT ask for merge. If clean: baseline parity
+confirmed (Task 6 Step 1 vs this run), proceed to the merge ask (HELD FOR
+OWNER WORD).
+
+- [ ] **Step 4: Post-merge (on owner word only): dispatch the D1 evidence run**
+
+```bash
+gh workflow run exactly-once-evidence.yml \
+  -R equationalapplications/curated-thoughts-integrations
+```
+
+One run (D6 "Expected number of evidence runs: One"). Then draft the D7
+verdict from the run's `[coverage]`/`[progress]`/`[evidence]` lines and
+post it to #106 for the owner. THE DISPATCH ITSELF IS HELD FOR OWNER WORD
+(Kurt, msg 1578832875078418566).
 
 ## Execution log
 
