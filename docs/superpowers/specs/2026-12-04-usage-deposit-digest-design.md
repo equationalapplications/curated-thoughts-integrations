@@ -1,8 +1,9 @@
 # The usage-skill deposit rules and the executive digest — design
 
 **Date:** 2026-12-04
-**Status:** Draft — owner rulings OQ-1/OQ-2 folded 2026-12-04 (Discord msg
-1578570402865741948); awaiting owner sign-off (Addendum)
+**Status:** Reviewed — owner sign-off 2026-12-04 (Discord msg
+1578572187991023657, "Approved"); rulings + four detail folds in the
+Addendum. Plan phase opens; merge/tag held for the owner's final word.
 **Branch:** spec/98-usage-deposit-digest
 **Priority:** normal
 **Issue:** #98
@@ -109,12 +110,20 @@ The section teaches three placements, in the issue's ruled order:
    convention prefix **`documents/records/`** when it is not. The skill
    states the one configuration pair that makes the folder working
    memory: `ingest.folder_tiers` set to `chunks-only` on the folder's
-   prefix, and `ingest.folder_ages` set to the folder's age in days. CT
-   makes the folder searchable and extracts nothing from it. The skill
-   keeps the explicit trap callout: a plain root-level `records/` folder
-   is pruned from ingestion by CT's vault walker, so nobody configures a
-   dead path. It also states what working memory never does: a lesson
-   left only inside a handoff is never promoted to a fact.
+   prefix, and `ingest.folder_ages` set to the folder's age in days. The
+   skill adds the untiered-fallback check: before writing session
+   records or handoffs there, the agent checks the brain's `config.json`
+   (the brain config file that carries the `ingest` block) and confirms
+   the folder is actually tiered `chunks-only`; an absent key means the
+   folder is ordinary Librarian-extracted content. If the tiering is
+   missing, the agent surfaces that to the person and offers to add it
+   before depositing — it never writes handoffs into an untiered folder.
+   CT makes a tiered folder searchable and extracts nothing from it. The
+   skill keeps the explicit trap callout: a plain root-level `records/`
+   folder is pruned from ingestion by CT's vault walker, so nobody
+   configures a dead path. It also states what working memory never
+   does: a lesson left only inside a handoff is never promoted to a
+   fact.
 2. **Lessons and decisions are deposited as their own notes at the end of
    a session**, in the normal deposit folder (`immutable-source-files/agents/`),
    through `wisdom_deposit` (MCP) or `ct wisdom deposit --kind` (CLI),
@@ -123,13 +132,23 @@ The section teaches three placements, in the issue's ruled order:
    session end, not mid-stream.
 3. **A correction from the person is deposited as a correction note**,
    through `wisdom_propose_supersession` (MCP) or `ct wisdom
-   propose-supersession` (CLI) with the three attribution flags filled
+   propose-supersession` (CLI) with the three attribution fields filled
    from the person's own words, naming the statement it replaces. The
    skill states the two-step effect: the correction takes effect at once,
    because the newest statement wins; it becomes protected only when the
    person signs it in the Curated Thoughts app. The agent never signs,
    never builds a signing surface, and never treats an unsigned
-   correction as weaker than a signed one for precedence.
+   correction as weaker than a signed one for precedence. The skill
+   notes the tool-surface mapping and the no-target fallback: on the MCP
+   tool the fields are `target_source_ref` / `target_fact_id` (exactly
+   one), `replacement_title`, `replacement_body`, `reason`, and
+   `attribution` (`speaker`, `kind`, `source` — kind is `verbatim` or
+   `restated_at_direction` only, asserted from what the person actually
+   said, never the agent's own paraphrase); on the CLI the same travel as
+   the three `--attributed-*` flags. If a search finds no existing fact
+   to supersede — no `--ref`/`--fact-id` target exists — the statement
+   deposits as a new note through `wisdom_deposit` instead; the agent
+   never invents a target token.
 
 Each port's skill section is identical in substance. Only the frontmatter
 and prose voice match the port's existing skill conventions, as the #97
@@ -250,11 +269,11 @@ The executive skill (§B) lands in a follow-up lane, not this PR.
 - **Have the skill tell the agent to deposit session records as wisdom
   facts instead.** This is the exact failure #347 exists to stop:
   bookkeeping facts pollute the wisdom layer forever. Rejected.
-- **Fold the digest and the deposit rules into two separate PRs from the
-  start.** The deposit rules are a small, complete, owner-ruled unit; the
-  digest waits on a CT lane with its own schedule. One PR per unblocked
-  pass (the #116 precedent) covers this PR; the digest gets its own when
-  its gate opens. Rejected folding them into one forever-PR.
+- **Hold both halves in one PR until CT ships the read surface.** The
+  deposit rules are a small, complete, owner-ruled unit; the digest
+  waits on a CT lane with its own schedule. One PR per unblocked pass
+  (the #116 precedent) covers this PR; the digest gets its own when its
+  gate opens. Rejected holding the merge hostage to the CT lane.
 
 ## Addendum — owner rulings (2026-12-04, Discord msg 1578570402865741948)
 
@@ -273,5 +292,26 @@ The executive skill (§B) lands in a follow-up lane, not this PR.
   from CT's walk so nobody configures a dead path (folded into §A item
   1).
 
-With this addendum folded, the spec is complete and awaits the owner's
-sign-off; sign-off flips Status to Reviewed and opens the plan phase.
+With this addendum folded, the spec is complete.
+
+**Approved** — owner sign-off 2026-12-04, Discord msg 1578572187991023657,
+with four detail folds, all landed in the body above:
+
+1. **Untiered-fallback check (§A item 1).** The skill must have the agent
+   confirm `chunks-only` is configured in the brain's `config.json`
+   before writing session handoffs to the working-memory folder, and
+   surface/configure it if missing — CT treats an untiered
+   `documents/records/` as ordinary Librarian-extracted content. Plan
+   Step 0 pins the exact config file path.
+2. **MCP field names + no-target fallback (§A item 3).** Step 0 verifies
+   the exact `wisdom_propose_supersession` MCP field names alongside the
+   CLI flags; the skill notes the fallback to `wisdom_deposit` when no
+   existing fact offers a supersede target.
+3. **Rejected-alternatives lead-in (bullet 5)** retitled to "Hold both
+   halves in one PR until CT ships the read surface" to match the body.
+4. **Tracker hygiene.** The upstream curated-thoughts read-only-surface
+   issue and the gated CTI executive-digest follow-up issue are opened at
+   lane start, and PR #123 is linked as Part of #98 so items 4-5 stay
+   tracked after merge.
+
+Merge and tagging are held for the owner's final word (standing gate).
