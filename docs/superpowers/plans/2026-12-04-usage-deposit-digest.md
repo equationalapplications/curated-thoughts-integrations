@@ -34,8 +34,12 @@ convention). No new branch. No force-push. Commits use explicit
 "Out of scope stays out of scope" check (no signing surface). No
 INTENT.md edit in this lane (AGENTS.md rule 3).
 
-**Status:** executing — Tasks 0-1 landed; owner approval received before
-Task 2 (skill bodies).
+**Status:** executing — Tasks 0-4 complete. Suites at the bump heads:
+hermes 681 (2 env-fails == main baseline), claude-code 487 (19F+3E ==
+main baseline), deepseek 403 (4F == main), opencode 424 (3F == main,
+after workspace-core build), openclaw 379 all green, tests/tools 149 OK,
+ct_ci policy green. Zero new failures anywhere. Task 5 closeout: pushed,
+CI pending; merge/tag HELD for the owner.
 
 ## Task outline (dependency order)
 
@@ -84,7 +88,7 @@ Task 2 (skill bodies).
         issue; reference PR #123 as Part of #98.
   - [x] Verify issue numbers and states read back after creation.
 - **Task 2 — The "Where things go" section (five ports).**
-  - [ ] Write the section into
+  - [x] Write the section into
         `integrations/hermes/skills/curated-thoughts-usage/SKILL.md`
         (reference body), then port byte-identically to deepseek,
         openclaw, opencode (`curated-thoughts-usage`), and claude-code
@@ -98,30 +102,30 @@ Task 2 (skill bodies).
         mapping, the at-once/protected-on-signature effect, and the
         `wisdom_deposit` no-target fallback). MD5 parity check across
         the four `curated-thoughts-usage` copies after the write.
-  - [ ] Commit with explicit paths.
+  - [x] Commit with explicit paths.
 - **Task 3 — Version bumps + changelogs.**
-  - [ ] Bump one minor per port, mirror files included:
+  - [x] Bump one minor per port, mirror files included:
         claude-code `0.8.0 → 0.9.0` (mirror
         `.claude-plugin/plugin.json`), deepseek `0.9.0 → 0.10.0`
         (mirror `package.json`), hermes `0.11.0 → 0.12.0` (mirror
         `plugin.yaml`), openclaw `0.6.0 → 0.7.0` (mirror
         `package.json`), opencode `0.7.0 → 0.8.0` (mirror
         `package.json`).
-  - [ ] One CHANGELOG entry per port under the existing heading
+  - [x] One CHANGELOG entry per port under the existing heading
         convention (`## <version> — <date>` is load-bearing per the
         hermes CHANGELOG header note); describe the deposit-placement
         guidance.
-  - [ ] README pass: the "Four skills" enumerations stay correct (no
+  - [x] README pass: the "Four skills" enumerations stay correct (no
         skill count change); touch a README only if the version-policy
         gate requires the version triple there.
-  - [ ] Commit with explicit paths.
+  - [x] Commit with explicit paths.
 - **Task 4 — Gates.**
-  - [ ] `python3 tools/ct_ci.py policy --base origin/main` green.
-  - [ ] `tests/tools/test_check_tag_drift.py` green.
-  - [ ] Per-port suites green at the bump heads (claude-code, deepseek,
+  - [x] `python3 tools/ct_ci.py policy --base origin/main` green.
+  - [x] `tests/tools/test_check_tag_drift.py` green.
+  - [x] Per-port suites green at the bump heads (claude-code, deepseek,
         hermes, openclaw, opencode); re-verify the spec's claim that no
         port suite pins usage-skill prose.
-  - [ ] `python3 tools/ct_ci.py doctor` smoke if the repo wires it into
+  - [x] `python3 tools/ct_ci.py doctor` smoke if the repo wires it into
         CI for content-only lanes (checked at run time; not load-bearing
         if not wired).
 - **Task 5 — Closeout (merge/tag held).**
