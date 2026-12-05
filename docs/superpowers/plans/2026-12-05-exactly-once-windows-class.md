@@ -1169,11 +1169,15 @@ recorded here.)
   seed inputs (fail-loud, matching the D2 knob philosophy).
 - Execution-log CORRECTION (T3 m1): the evidence field is
   `prune_calls=N` (not `prunes=N` as written above), and the plan's
-  Task 4 code block is superseded by the shipped code at `dc68526`,
-  `db03d7b` and the T3 fix commit — the shipped tests are the source of
-  truth for the classifier (`st2 not in ("none", "unreadable", str(wid))`,
-  spec :440-445) and the pruner participation pins (ready signal, pass
-  count, clean exit). The plan text above is the converged review
+  Task 4 and Task 5 code blocks are superseded by the shipped code at
+  `dc68526`-`4730d1f` — the shipped tests are the source of
+  truth for the marker classifier and the pruner participation pins
+  (ready signal, pass count, clean exit). T4 M1 REORDERED the protocol:
+  the marker create runs BEFORE the worker self-writes the state file,
+  so the spec :440-445 classifier re-read reflects what OTHER holders
+  wrote (a self-write first made the violation branch unreachable —
+  caught by the T4 review, pinned by the new reclassification unit
+  test). The plan text above is the converged review
   artifact and is kept as-written for the record. T3 also added a
   `tearDownClass` that resets the `_CONTEND` module global (m2) and a
   workflow comment noting the claude-code copy is covered by the

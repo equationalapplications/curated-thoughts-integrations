@@ -85,7 +85,11 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         # never a violation
                         infra += 1
                         notes.append("leftover marker wid=%d" % wid)
-                    _xproc_write_state(state_path, str(wid))
+                    # T4 M1: the marker create runs BEFORE the self-write,
+                    # so the classifier re-read (spec :440-445) reflects
+                    # what OTHER holders wrote — self-writing first made
+                    # the re-read always name ourselves and reduced the
+                    # violation branch to a no-op.
                     fd = None
                     try:
                         fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -95,15 +99,12 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         if not marker_err:
                             raise
                         # Spec :440-445: marker create errors are infra
-                        # UNLESS the state file ALSO shows an ACTIVE
-                        # OTHER holder — re-read before classifying
-                        # (ladder R3; covers FileExistsError and
-                        # winerror 5/EACCES). T3 fix: exclude the
-                        # worker's OWN id — this worker wrote it above,
-                        # so a plain re-read always names itself and
-                        # would turn every infra error into a violation.
+                        # UNLESS the state file ALSO shows an ACTIVE other
+                        # holder at this moment — the state still holds
+                        # whatever other workers wrote (we have not
+                        # self-written yet this cycle).
                         st2 = _xproc_read_state(state_path)
-                        if st2 not in ("none", "unreadable", str(wid)):
+                        if st2 not in ("none", "unreadable"):
                             violations += 1
                             notes.append("marker errno=%s wid=%d while "
                                          "holder=%r" % (exc.errno, wid, st2))
@@ -117,10 +118,27 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         except OSError as exc:
                             infra += 1
                             notes.append("remove errno=%s wid=%d" % (exc.errno, wid))
-                    with open(counter_path) as handle:
-                        n = int(handle.read().strip() or "0")
-                    with open(counter_path, "w") as handle:
-                        handle.write(str(n + 1))
+                    # T4 m3: the counter gets the same transient-error
+                    # tolerance as the state file (m10) — a sharing error
+                    # here would kill the worker with the state still
+                    # naming it.
+                    last_err = None
+                    for _ in range(3):
+                        try:
+                            with open(counter_path) as handle:
+                                n = int(handle.read().strip() or "0")
+                            with open(counter_path, "w") as handle:
+                                handle.write(str(n + 1))
+                            last_err = None
+                            break
+                        except OSError as exc:
+                            last_err = exc
+                            time.sleep(0.01)
+                    if last_err is not None:
+                        raise last_err
+                    # Holder protocol (spec :433-439): record THIS worker
+                    # as the marker's holder, then clear before unlock.
+                    _xproc_write_state(state_path, str(wid))
                     _xproc_write_state(state_path, "none")
                     done += 1
                 # R2: the sleep sits OUTSIDE the with (one indent level
@@ -337,6 +355,7 @@ class HookStoreTests(unittest.TestCase):
                             "pruner never completed a pass")
             for proc in workers:
                 proc.start()
+            passes_before_workers = passes.value
             try:
                 for wid, proc in enumerate(workers):
                     # m15: a hung worker must not hold a CI leg (ci.yml sets
@@ -364,8 +383,8 @@ class HookStoreTests(unittest.TestCase):
                                 "pruner did not exit on the stop file")
                 self.assertEqual(pruner.exitcode, 0,
                                  "pruner died (exitcode=%r)" % pruner.exitcode)
-                self.assertGreaterEqual(passes.value, 1,
-                                        "pruner completed no passes")
+                self.assertGreater(passes.value, passes_before_workers,
+                                   "pruner made no passes while the workers ran")
             finally:
                 _stop_everything()
             if hung:
@@ -401,6 +420,13 @@ class HookStoreTests(unittest.TestCase):
         with open(counter_path) as handle:
             final = int(handle.read().strip())
         wall = time.monotonic() - t0
+        if violations or infra:
+            # T4 m2: notes are the only record of WHICH worker saw WHAT
+            # (tearDown removes the directory) — surface them whenever
+            # the run is not perfectly clean.
+            for wid in range(p):
+                for note in results[wid].get("notes") or []:
+                    print("[xproc-note] wid=%d %s" % (wid, note))
         print("[evidence] xproc P=%d K=%d cycles=%d wall=%.2fs violations=%d "
               "timeouts=%d infra_errors=%d prune_calls=%d"
               % (p, k, done, wall, violations, timeouts, infra,
@@ -410,6 +436,11 @@ class HookStoreTests(unittest.TestCase):
             "platform=%s P=%d K=%d: violations=%d timeouts=%d final=%s "
             "done=%d infra=%d"
             % (sys.platform, p, k, violations, timeouts, final, done, infra))
+        if hs.fcntl is not None:
+            # T4 m1: on POSIX a marker error has no delete-pending
+            # excuse — the stress path itself must be clean, not just
+            # reported.
+            self.assertEqual(infra, 0, "POSIX infra errors=%d" % infra)
 
     def _run_xproc_worker_once(self, wid, holder_state, pre_marker):
         # Ladder T3: deterministic in-process harness for the marker
@@ -439,11 +470,34 @@ class HookStoreTests(unittest.TestCase):
         self.assertEqual(res["done"], 1)
 
     def test_marker_create_error_while_other_holder_is_violation(self):
-        # Same forced EEXIST, but the entry state named ANOTHER holder:
-        # both the entry check and the classifier re-read must count
-        # violations.
+        # Forced EEXIST with the entry state naming ANOTHER holder: with
+        # the create BEFORE the self-write (T4 M1) the classifier re-read
+        # still sees "9", so BOTH the entry check and the classifier
+        # count the violation.
         res = self._run_xproc_worker_once(0, "9", pre_marker=True)
-        self.assertGreaterEqual(res["violations"], 1)
+        self.assertGreaterEqual(res["violations"], 2)
+
+    def test_marker_error_reclassifies_to_violation_when_other_holder_writes(self):
+        # T4 M1's exact gap: entry state "none", but ANOTHER holder's id
+        # appears before the marker attempt completes — simulated by a
+        # state reader that answers "none" on entry and "7" at the
+        # classifier re-read. The CLASSIFIER (not the entry check) must
+        # count the violation.
+        real_read = globals()["_xproc_read_state"]
+        calls = {"n": 0}
+
+        def fake_read(path):
+            calls["n"] += 1
+            return "7" if calls["n"] > 1 else "none"
+
+        globals()["_xproc_read_state"] = fake_read
+        try:
+            res = self._run_xproc_worker_once(0, "none", pre_marker=True)
+        finally:
+            globals()["_xproc_read_state"] = real_read
+        self.assertEqual(res["violations"], 1)
+        self.assertGreaterEqual(res["infra"], 1)
+        self.assertEqual(res["done"], 1)
 
 
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None

@@ -85,6 +85,10 @@ jobs:
           case "$XPROC_ITERS" in
             ''|*[!0-9]*|0*) echo "xproc_iters must be digits, no leading zero" >&2; exit 1 ;;
           esac
+          if [ "$XPROC_ITERS" -gt 2000 ]; then
+            echo "xproc_iters must be <= 2000 (D6 cap)" >&2
+            exit 1
+          fi
           if [ "$FREE_SESSIONS" -lt 80 ]; then
             echo "free_sessions must be >= 80 (contend legs need >= 40)" >&2
             exit 1
@@ -120,7 +124,7 @@ jobs:
           python -m unittest discover -s tests -p "test_exactly_once_da.py" \
             -k test_free_running_batches_exactly_once -v
       - name: "Step 3: scheduled replay only (D5)"
-        if: inputs.session_seeds != '' && inputs.sched_seeds != ''
+        if: inputs.session_seeds != '' && inputs.sched_seeds != '' && matrix.mode == 'plain'
         env:
           CT_EO_SESSION_SEEDS: ${{ inputs.session_seeds }}
           CT_EO_SCHED_SEEDS: ${{ inputs.sched_seeds }}
