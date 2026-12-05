@@ -3,6 +3,9 @@ safe lock / tmp housekeeping, bounded waits, the persisted breaker."""
 
 from __future__ import annotations
 
+import errno
+import json
+import multiprocessing
 import os
 import shutil
 import sys
@@ -21,6 +24,122 @@ for _p in (str(SCRIPTS), str(HOOKS)):
 import ct_hook_store as hs  # noqa: E402
 
 POSIX = hs.fcntl is not None
+
+
+def _xproc_write_state(path, holder):
+    # All reads/writes happen while the caller holds the lock, so plain
+    # writes cannot interleave. One bounded retry rides out a transient
+    # Windows sharing error (m10: an OSError here must not kill the worker).
+    last = None
+    for _ in range(3):
+        try:
+            with open(path, "w") as handle:
+                json.dump({"holder": holder}, handle)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(0.01)
+    raise last
+
+
+def _xproc_read_state(path):
+    # Returns the holder id, "none", or "unreadable". ONLY a parsed holder
+    # other than "none" counts as a violation (m10); "unreadable" is
+    # classified infra by the caller.
+    for _ in range(3):
+        try:
+            with open(path) as handle:
+                return json.load(handle).get("holder", "none")
+        except (OSError, ValueError):
+            time.sleep(0.01)
+    return "unreadable"
+
+
+def _xproc_result_path(directory, wid):
+    return os.path.join(directory, "worker-result-%d.json" % wid)
+
+
+def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
+    # D4 worker: contend for the lock K times; classify errors per the
+    # folded owner check (DELETE_PENDING infra vs real violation).
+    violations = timeouts = infra = 0
+    notes = []
+    done = 0
+    _worker_error = None
+    try:
+        for _ in range(k):
+            try:
+                # hs.locked(...) BUILDS a context manager; the wait loop and
+                # LockTimeout fire inside the with (round-1 finding M1).
+                with hs.locked(store, wait=10):
+                    st = _xproc_read_state(state_path)
+                    marker_exists = os.path.exists(marker)
+                    if st not in ("none", "unreadable"):
+                        violations += 1
+                        notes.append("entry holder=%r wid=%d" % (st, wid))
+                    elif st == "unreadable":
+                        infra += 1
+                        notes.append("state unreadable wid=%d" % wid)
+                    elif marker_exists:
+                        # leftover marker with no recorded holder: infra,
+                        # never a violation
+                        infra += 1
+                        notes.append("leftover marker wid=%d" % wid)
+                    _xproc_write_state(state_path, str(wid))
+                    fd = None
+                    try:
+                        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    except FileExistsError:
+                        infra += 1
+                        notes.append("marker EEXIST wid=%d" % wid)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) == 5 or exc.errno in (
+                                errno.EACCES, errno.EEXIST):
+                            infra += 1
+                            notes.append("marker errno=%s wid=%d" % (exc.errno, wid))
+                        else:
+                            raise
+                    if fd is not None:
+                        os.close(fd)
+                        try:
+                            os.remove(marker)
+                        except OSError as exc:
+                            infra += 1
+                            notes.append("remove errno=%s wid=%d" % (exc.errno, wid))
+                    with open(counter_path) as handle:
+                        n = int(handle.read().strip() or "0")
+                    with open(counter_path, "w") as handle:
+                        handle.write(str(n + 1))
+                    _xproc_write_state(state_path, "none")
+                    done += 1
+                # R2: the sleep sits OUTSIDE the with (one indent level
+                # out): it opens a gap AFTER release in which a 10 ms
+                # poller can win. Inside the lock it only lengthens the
+                # hold and starves waiters worse (Windows 3.9 rounds a
+                # 1 ms sleep up to ~15 ms of hold time).
+                time.sleep(0.001)
+            except hs.LockTimeout:
+                timeouts += 1
+    except BaseException as exc:
+        # n-d: record WHY the worker died; the re-raise still sets a
+        # nonzero exitcode so the parent's exitcode check fires too.
+        _worker_error = repr(exc)
+        raise
+    finally:
+        # M1: the result file is written even if the worker dies mid-loop.
+        # n-d: a dying worker records the exception repr, not a bare None.
+        with open(_xproc_result_path(directory, wid), "w") as handle:
+            json.dump({"violations": violations, "timeouts": timeouts,
+                       "infra": infra, "done": done,
+                       "error": _worker_error, "notes": notes[:20]}, handle)
+
+
+def _xproc_pruner(directory, stop_path):
+    # Drives the same-file retry on POSIX (unlink free lock files); on
+    # Windows the removes fail (W-T1) and the files stay.
+    while not os.path.exists(stop_path):
+        hs.prune(directory, force=True)
+        time.sleep(0.005)
 
 
 class HookStoreTests(unittest.TestCase):
@@ -143,6 +262,107 @@ class HookStoreTests(unittest.TestCase):
         self.assertTrue(b.is_open())
         now[0] += 11
         self.assertFalse(b.is_open())
+
+    def test_lock_excludes_across_processes_under_prune(self):
+        raw = os.environ.get("CT_EO_XPROC_ITERS")
+        if raw is None:
+            k = 50
+        else:
+            k = int(raw)  # not an integer -> the test fails right here
+            self.assertGreaterEqual(k, 1, "CT_EO_XPROC_ITERS=%r is below 1" % raw)
+        p = 4
+        ctx = multiprocessing.get_context("spawn")
+        marker = os.path.join(self.dir, "inside")
+        state_path = os.path.join(self.dir, "holder-state.json")
+        counter_path = os.path.join(self.dir, "counter")
+        stop_path = os.path.join(self.dir, "workers-done")
+        with open(counter_path, "w") as handle:
+            handle.write("0")
+        _xproc_write_state(state_path, "none")
+        workers = [ctx.Process(target=_xproc_worker,
+                               args=(self.store, marker, state_path,
+                                     counter_path, self.dir, wid, k))
+                   for wid in range(p)]
+        pruner = ctx.Process(target=_xproc_pruner, args=(self.dir, stop_path))
+        t0 = time.monotonic()
+        pruner.start()
+        hung = []
+
+        def _stop_everything():
+            # m-c: EVERY still-alive child gets terminated and reaped —
+            # multiprocessing joins non-daemon children at interpreter
+            # exit, so a single survivor would hold the CI leg until the
+            # job limit. The stop file is written FIRST (a live pruner
+            # would exit on seeing it), then we join briefly and
+            # terminate any child that ignored it (round-3 n-1: the
+            # terminate is deliberate, the comment no longer implies we
+            # rely on the file alone).
+            try:
+                with open(stop_path, "w") as handle:
+                    handle.write("done")
+            except OSError:
+                pass
+            for child in [pruner] + workers:
+                if child.pid is None:  # n-1: never started — join would raise
+                    continue
+                if child.is_alive():
+                    child.terminate()  # terminate live children first,
+                child.join(timeout=10)  # then reap (round-4 n-a wording)
+
+        try:
+            for proc in workers:
+                proc.start()
+            try:
+                for wid, proc in enumerate(workers):
+                    # m15: a hung worker must not hold a CI leg (ci.yml sets
+                    # no timeout-minutes; GitHub's default is 360 min).
+                    proc.join(timeout=300)
+                    if proc.is_alive():
+                        proc.terminate()
+                        hung.append(wid)
+            finally:
+                _stop_everything()
+            if hung:
+                self.fail("worker(s) %r hung past 300 s" % (hung,))
+            results = {}
+            for wid, proc in enumerate(workers):
+                # n-2 (round-4): read the result file IF IT EXISTS before
+                # the exitcode assert, so the failure message carries the
+                # worker's own error. A worker killed before its bootstrap
+                # (spawn failure, unpickle error) writes no file — then
+                # res is empty and the exitcode assertion fires.
+                path = _xproc_result_path(self.dir, wid)
+                if os.path.exists(path):
+                    with open(path) as handle:
+                        res = json.load(handle)
+                else:
+                    res = {"error": "no result file"}
+                results[wid] = res
+                self.assertEqual(proc.exitcode, 0,
+                                 "worker %d died (exitcode=%r, error=%r)"
+                                 % (wid, proc.exitcode, res.get("error")))
+        except BaseException:
+            # m15: a start() failure must not orphan live children.
+            _stop_everything()
+            raise
+        violations = timeouts = infra = done = 0
+        for wid in range(p):
+            res = results[wid]
+            violations += res["violations"]
+            timeouts += res["timeouts"]
+            infra += res["infra"]
+            done += res["done"]
+        with open(counter_path) as handle:
+            final = int(handle.read().strip())
+        wall = time.monotonic() - t0
+        print("[evidence] xproc P=%d K=%d cycles=%d wall=%.2fs violations=%d "
+              "timeouts=%d infra_errors=%d"
+              % (p, k, done, wall, violations, timeouts, infra))
+        self.assertEqual(
+            (violations, timeouts, final, done), (0, 0, p * k, p * k),
+            "platform=%s P=%d K=%d: violations=%d timeouts=%d final=%s "
+            "done=%d infra=%d"
+            % (sys.platform, p, k, violations, timeouts, final, done, infra))
 
 
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None
