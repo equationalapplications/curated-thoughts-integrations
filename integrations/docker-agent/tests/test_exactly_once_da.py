@@ -422,8 +422,7 @@ class ExactlyOnceTests(unittest.TestCase):
                     if done % 40 == 0:
                         print("[progress] test_free_running_batches_exactly_once "
                               "shape=%s mode=%s N=%d done=%d"
-                              % (shape, "contend" if self.contend else "plain",
-                                 self.free_sessions, done))
+                              % (shape, mode, self.free_sessions, done))
                 print("[coverage] test_free_running_batches_exactly_once shape=%s: "
                       "mode=%s sessions=%d positional=%d from_brief=%d "
                       "from_recall=%d flag_facts&delivered=%d kinds=%s"

@@ -972,7 +972,7 @@ PR stays DRAFT. **Merge + post-merge D1 dispatch held for owner word.**
 **Files:** none new; reads the draft PR's `ci.yml` run + records results.
 The spec's D9 step 3 makes this a REQUIRED lane step, not a nicety.
 
-- [ ] **Step 1: Wait for the draft PR's CI run to complete, then collect the D4 times on all 12 legs**
+- [x] **Step 1: Wait for the draft PR's CI run to complete, then collect the D4 times on all 12 legs**
 
 ```bash
 COMMIT=$(git rev-parse HEAD)
@@ -996,7 +996,7 @@ default K=50. If any leg exceeds it, K drops to 20 as a RECORDED change
 If a leg is STILL over 15 s at K=20, Step M STOPS and reports the times
 to the owner (spec `:526-527`).
 
-- [ ] **Step 2: Record the first Windows results**
+- [x] **Step 2: Record the first Windows results**
 
 From the same run's logs, grep and record in the Execution log:
 `W-T1`/`W-T2`/`W-T3` outcomes on windows 3.9 and 3.13, and the
@@ -1004,7 +1004,7 @@ From the same run's logs, grep and record in the Execution log:
 the FIRST Windows data points; they are not yet the verdict (the verdict
 comes from the post-merge D1 dispatch).
 
-- [ ] **Step 3: Apply the stop gate before merge (D5)**
+- [x] **Step 3: Apply the stop gate before merge (D5)**
 
 If W-T1 or W-T2 failed on any leg (a false premise), or any exactly-once
 lane reported a window, or D4 counted a violation / wrong final counter:
@@ -1101,8 +1101,14 @@ recorded here.)
   MINOR non-blocking (quote verbatim fixed; 3504d87 lacks Co-Authored-By
   trailer — accepted, plan does not require it).
 - **Task 6 gate receipts (controller-run):** Step 1 full docker-agent
-  suite `Ran 251 tests in 49.998s / OK (skipped=3)` exit 0 (main baseline
-  230 + 21 new tests; ANY-failure rule respected, zero failures). Step 2
+  suite `Ran 251 tests in 49.998s / OK (skipped=3)` exit 0 — suite green,
+  zero failures, parity holds by the D9 rule (same failure count as
+  main's green runs). CORRECTION (T4c2 m4): the earlier shorthand
+  "main baseline 230 + 21 new" does not decompose against `origin/main`
+  (which has 249 `def test_` in `integrations/docker-agent/tests`, 243
+  outside the non-discovered `tests/host`) — the parity claim rests on
+  the RUN receipts (green, zero failures, same-discovery suite), not
+  that arithmetic. Step 2
   claude-code copy `Ran 13 tests in 1.160s / OK (skipped=3)` exit 0.
   Step 3 policy `ok [architecture] / ok [compat] / ok [versions]` exit 0
   — confirms no version bump / no CHANGELOG needed. Step 4 `diff -u`

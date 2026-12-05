@@ -889,3 +889,18 @@ grow the lane (Alignment).
 - **O3.** Keep the evidence workflow after #106 closes? Default: keep
   (D8).
 - **O4.** Close or keep #106, per the D7 verdict.
+
+## Errata (2026-12-05, recorded at implementation time — ladder T4 cycle 2)
+
+1. `:331`/`:516` say two `[progress]` lines per shape. The progress
+   counter is per shape and 40 is the first multiple, so at the default
+   `N = 40` each shape prints ONE `[progress]` line, not two.
+2. Step 2's `if:` in the evidence workflow ships as
+   `!cancelled() && steps.knobs.outcome == 'success'`, not the literal
+   `always()` — a cancelled run or a failed knob-validation step no
+   longer burns runner minutes, while a step-1 failure still does not
+   hide step 2's evidence class.
+3. `:433-439` (holder protocol: set `holder = worker_id` on entry, clear
+   before unlock) IS shipped as written — the implementation initially
+   drifted from it twice and both drifts were caught and fixed in the
+   review ladder (commits `dc68526`..`91caea8`).

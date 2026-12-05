@@ -85,11 +85,11 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         # never a violation
                         infra += 1
                         notes.append("leftover marker wid=%d" % wid)
-                    # T4 M1: the marker create runs BEFORE the self-write,
-                    # so the classifier re-read (spec :440-445) reflects
-                    # what OTHER holders wrote — self-writing first made
-                    # the re-read always name ourselves and reduced the
-                    # violation branch to a no-op.
+                    # Spec :433-439 (restored by T4c2 M1): self-write ON
+                    # ENTRY, so concurrent workers' entry checks and the
+                    # marker classifier see the real holder for the whole
+                    # critical section.
+                    _xproc_write_state(state_path, str(wid))
                     fd = None
                     try:
                         fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -99,12 +99,11 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         if not marker_err:
                             raise
                         # Spec :440-445: marker create errors are infra
-                        # UNLESS the state file ALSO shows an ACTIVE other
-                        # holder at this moment — the state still holds
-                        # whatever other workers wrote (we have not
-                        # self-written yet this cycle).
+                        # UNLESS the state shows an active OTHER holder at
+                        # this moment — our own id is the expected value
+                        # (we hold the lock and self-wrote on entry).
                         st2 = _xproc_read_state(state_path)
-                        if st2 not in ("none", "unreadable"):
+                        if st2 not in ("none", "unreadable", str(wid)):
                             violations += 1
                             notes.append("marker errno=%s wid=%d while "
                                          "holder=%r" % (exc.errno, wid, st2))
@@ -136,9 +135,13 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                             time.sleep(0.01)
                     if last_err is not None:
                         raise last_err
-                    # Holder protocol (spec :433-439): record THIS worker
-                    # as the marker's holder, then clear before unlock.
-                    _xproc_write_state(state_path, str(wid))
+                    # T4c2 M1: our id must survive the whole section — any
+                    # other value means a concurrent holder overwrote it
+                    # mid-section (broken exclusion).
+                    st3 = _xproc_read_state(state_path)
+                    if st3 != str(wid):
+                        violations += 1
+                        notes.append("exit holder=%r wid=%d" % (st3, wid))
                     _xproc_write_state(state_path, "none")
                     done += 1
                 # R2: the sleep sits OUTSIDE the with (one indent level
@@ -462,33 +465,34 @@ class HookStoreTests(unittest.TestCase):
 
     def test_marker_create_error_with_no_other_holder_is_infra(self):
         # Pre-existing marker -> the worker's O_CREAT|O_EXCL fails with
-        # EEXIST; the state file names nobody but the worker itself, so
-        # the spec classifies the error as infra, never a violation.
+        # EEXIST; the state names nobody but the worker itself, so the
+        # spec classifies the error as infra, never a violation.
         res = self._run_xproc_worker_once(0, "none", pre_marker=True)
         self.assertEqual(res["violations"], 0)
         self.assertGreaterEqual(res["infra"], 1)
         self.assertEqual(res["done"], 1)
 
     def test_marker_create_error_while_other_holder_is_violation(self):
-        # Forced EEXIST with the entry state naming ANOTHER holder: with
-        # the create BEFORE the self-write (T4 M1) the classifier re-read
-        # still sees "9", so BOTH the entry check and the classifier
-        # count the violation.
+        # Forced EEXIST with the entry state naming ANOTHER holder: the
+        # ENTRY check counts the violation (the classifier sees our own
+        # id — we self-wrote on entry per spec :433-439 — which is the
+        # expected holder).
         res = self._run_xproc_worker_once(0, "9", pre_marker=True)
-        self.assertGreaterEqual(res["violations"], 2)
+        self.assertGreaterEqual(res["violations"], 1)
+        self.assertGreaterEqual(res["infra"], 1)
 
     def test_marker_error_reclassifies_to_violation_when_other_holder_writes(self):
-        # T4 M1's exact gap: entry state "none", but ANOTHER holder's id
-        # appears before the marker attempt completes — simulated by a
-        # state reader that answers "none" on entry and "7" at the
-        # classifier re-read. The CLASSIFIER (not the entry check) must
-        # count the violation.
+        # T4c2 M1: entry state "none", but ANOTHER holder's id appears at
+        # the marker-error classifier re-read — simulated by a state
+        # reader that answers "none" on entry, "7" at the classifier, and
+        # our own id at the pre-clear guard. The CLASSIFIER (not the
+        # entry check) must count the violation.
         real_read = globals()["_xproc_read_state"]
         calls = {"n": 0}
 
         def fake_read(path):
             calls["n"] += 1
-            return "7" if calls["n"] > 1 else "none"
+            return {1: "none", 2: "7"}.get(calls["n"], "0")
 
         globals()["_xproc_read_state"] = fake_read
         try:
@@ -497,6 +501,26 @@ class HookStoreTests(unittest.TestCase):
             globals()["_xproc_read_state"] = real_read
         self.assertEqual(res["violations"], 1)
         self.assertGreaterEqual(res["infra"], 1)
+        self.assertEqual(res["done"], 1)
+
+    def test_exit_holder_overwrite_is_violation(self):
+        # The pre-clear guard: our id was overwritten mid-section (the
+        # third read returns "7") while the marker error itself stayed
+        # infra (the second read returned our own id). The exit check
+        # must count the violation.
+        real_read = globals()["_xproc_read_state"]
+        calls = {"n": 0}
+
+        def fake_read(path):
+            calls["n"] += 1
+            return {1: "none", 2: "0"}.get(calls["n"], "7")
+
+        globals()["_xproc_read_state"] = fake_read
+        try:
+            res = self._run_xproc_worker_once(0, "none", pre_marker=True)
+        finally:
+            globals()["_xproc_read_state"] = real_read
+        self.assertEqual(res["violations"], 1)
         self.assertEqual(res["done"], 1)
 
 
