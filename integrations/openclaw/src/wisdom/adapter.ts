@@ -526,6 +526,13 @@ export class OpenClawWisdomAdapter implements HostAdapter {
       // answer, and the breaker no longer opens from this cause alone.
       this.targetsFailedAt = performance.now();
       this.targetFlags = false;
+      // Hold the answer beside the mark (T4 m1 fold; parity: mark_targets_failed
+      // `_capability.setdefault(ct_path, True)`): a reset landing during the
+      // failed call may have cleared capable/probedPath — restore them so the
+      // mark's positional bound survives for the next call instead of a fresh
+      // warm re-advertising the flag form under a live mark.
+      this.capable ??= true;
+      this.probedPath = path;
       this.settleTargetsFailure(path, this.targetsFailedAt);
     }
     return res;

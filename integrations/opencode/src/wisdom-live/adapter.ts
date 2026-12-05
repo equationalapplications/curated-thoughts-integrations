@@ -394,6 +394,10 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     this.capabilityAbsent = false;
     this.probedPath = null;
     this.targetFlags = false;
+    // Test hygiene (T4 m6 fold): a test reset must drop the mark and the
+    // drop counter too, not just the probe caches.
+    this.targetsFailedAt = null;
+    this.probeEpoch = 0;
   }
 
   // ── session kind (LD7) ────────────────────────────────────────────────
@@ -723,6 +727,12 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       this.targetsFailedAt = performance.now();
       this.targetFlags = false;
+      // Hold the answer beside the mark (T4 m1 fold; parity: mark_targets_failed
+      // `_capability.setdefault(ct_path, True)`): a reset landing during the
+      // failed call may have left probedPath null — caching the path here
+      // keeps the mark's positional bound intact for the next call instead of
+      // letting a fresh probe re-advertise the flag form under a live mark.
+      this.probedPath = path;
       this.settleTargetsFailure(path, this.targetsFailedAt);
     }
     return res;

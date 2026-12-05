@@ -141,8 +141,11 @@ relevant fact per model step, keyed to what it is doing
   [curated-thoughts#282](https://github.com/equationalapplications/curated-thoughts/issues/282)):
   a path target is scoped with `--path=` in the project root, command and
   search targets run `--command=`/`--pattern=` from home, an older `ct`
-  gets the positional form, and a downgrade at the same path re-probes on
-  the next call. Concept-level reach still needs a calibrated activity
+  gets the positional form, and a confirmed flag-form failure marks the
+  target positional for one hour (`TARGETS_FAIL_TTL_MS`) — one settle probe
+  decides the stored answer, and an in-place downgrade surfaced only through
+  positional failures stays flagged until the TTL ends (accepted residual).
+  Concept-level reach still needs a calibrated activity
   floor for the brain's embedding profile.
 
 ### Verbose mode

@@ -247,11 +247,13 @@ bumped by every `resetDiscoveryAndProbeCaches()`, captured beside
 latch — so a reset's "retry next turn" is never undone by an in-flight
 arrival on any host. The same fold guards the DeepSeek/OpenCode mark drop on
 a null `probedPath`: only a real path change clears a mark, matching the
-OpenClaw drop guard.) The expiry drops (D5) bump
-the epoch too, and OpenClaw's `ready()` drops the expired answer itself with
-`capabilityKnown()` returning false on an expired mark — the activity warm
-re-probes outside the match budget instead of leaving the re-probe inside
-`wisdomMatch`.
+OpenClaw drop guard.) The expiry drops (D5) bump the epoch on OpenClaw —
+whose `ready()` drops the expired answer itself, with `capabilityKnown()`
+returning false on an expired mark so the activity warm re-probes outside
+the match budget instead of leaving the re-probe inside `wisdomMatch`. The
+DeepSeek/OpenCode expiry drops clear the mark to null without an epoch bump:
+no separate counter is needed there, because the null mark trips the
+mark-moved guard on any arrival in flight (T4 m6 scope note).
 
 Second residual, accepted and recorded not coded (rung-2): DeepSeek's
 pre-#117 any-failure re-probe quietly latched OFF on an in-place downgrade

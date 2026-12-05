@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { SpawnFn, SpawnOutcome } from '@equational-applications/ct-wisdom-core';
 import {
   OpenClawWisdomAdapter,
@@ -488,6 +488,11 @@ function helpAdapterWith117(
 }
 
 describe('#117 targets-fail mark (spec 2026-12-04)', () => {
+  // T4 m4 fold: fake `performance` leaks across tests without this.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('a flag-form failure marks positional: one failed flag call, no re-probe, no retry until the TTL', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
     const root = realRoot117('ocl-ttl-loop-');
@@ -754,6 +759,52 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
       expect(res.sentFlagForm).toBe(true);
       await flush117(); // the settle lands and confirms the mark
       expect(capabilityHelps()).toBe(3); // warm + re-warm + the failure's settle — bounded, no extra
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the failure handler holds the answer beside the mark: no flag form under a live mark (T4 m1 fold)', async () => {
+    // A reset lands while the flag form is in flight, so capable and
+    // probedPath are null when the failure handler sets the mark. Pre-fold,
+    // the next call re-warmed and re-advertised the flag form under the live
+    // mark; the fold restores capable/probedPath beside the mark (parity:
+    // mark_targets_failed `_capability.setdefault(ct_path, True)`).
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const root = realRoot117('ocl-ttl-hold-');
+    try {
+      let releaseFlag!: (o: SpawnOutcome) => void;
+      const flagGate = new Promise<SpawnOutcome>((r) => {
+        releaseFlag = r;
+      });
+      let flagCalls = 0;
+      let helpCount = 0;
+      const fn: SpawnFn = async (spec) => {
+        if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+        if (spec.args[2] === '--help') {
+          helpCount += 1;
+          return ok(HELP_WITH_FLAGS_117);
+        }
+        if (spec.args.some((a) => /^--(path|command|pattern)=/.test(a))) {
+          flagCalls += 1;
+          if (flagCalls === 1) return flagGate; // the first flag form: held across the reset
+          return { code: 1, stdout: '', stderr: '', spawnError: false, timedOut: false };
+        }
+        return ok(JSON.stringify({ entries: [], corrections: [] }));
+      };
+      const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => ['/fake/ct'], usable: () => true });
+      const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
+      const p = a.wisdomMatch('q', 2, [], undefined, target117(root)); // warm → flags → parks on the flag gate
+      await flush117(); // the flag form spawn is initiated
+      a.resetDiscoveryAndProbeCaches(); // the reset lands MID-FLAG-CALL: capable=null, probedPath=null
+      releaseFlag({ code: 1, stdout: '', stderr: '', spawnError: false, timedOut: false }); // fails → mark set
+      const res = await p;
+      expect(res.sentFlagForm).toBe(true);
+      await flush117(); // the settle lands
+      const res2 = await a.wisdomMatch('q', 2, [], undefined, target117(root));
+      // Post-fold the answer is held beside the mark: positional, no re-warm.
+      expect(res2.sentFlagForm).toBe(false);
+      expect(helpCount).toBe(2); // warm probe + settle only — no re-warm under the live mark
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

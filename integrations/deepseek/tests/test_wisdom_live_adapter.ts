@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 
 import {
   DshWisdomAdapter,
@@ -1059,6 +1059,11 @@ const flush = async () => {
 };
 
 describe('#117 targets-fail mark (spec 2026-12-04)', () => {
+  // T4 m4 fold: fake `performance` leaks across tests without this.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('a flag-form failure marks positional: one failed flag call, no re-probe, no retry until the TTL', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
     const { spawns, spawnFn } = helpScenario(HELP_WITH_FLAGS);
@@ -1140,7 +1145,16 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
 
   it('a positional-form failure does not reset the probe state (regression: adapter.ts:381-384)', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
-    const { spawns, spawnFn } = helpScenario(HELP_WITH_FLAGS);
+    // Every match call fails — flag form AND positional — so the loop really
+    // exercises positional failures (T4 m3 fold: the flag-form-only stub made
+    // the old body vacuous; the flag-form-only case is covered by the
+    // 'only a flag-form timeout_or_exit resets' test).
+    const spawns: string[][] = [];
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return spawnOutcome({ stdout: HELP_WITH_FLAGS });
+      return spawnOutcome({ code: 1, stdout: '' });
+    };
     const { a } = adapter({ spawnFn });
     // First call: flag form fails (mark set, settle confirms).
     await a.wisdomMatch('q', 2, [], undefined, mkTarget());
@@ -1150,6 +1164,7 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     for (let i = 0; i < 3; i += 1) {
       const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
       expect(res.sentFlagForm).toBe(false);
+      expect(res.outcome).toBe('timeout_or_exit'); // the positional failure actually surfaced
     }
     expect(spawns.filter((s) => s[2] === '--help').length).toBe(helpsBefore);
   });
@@ -1241,6 +1256,53 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     expect(res2.sentFlagForm).toBe(true); // the fresh answer decides
   });
 
+  it('the failure handler holds the answer beside the mark: no flag form under a live mark (T4 m1 fold)', async () => {
+    // A reset lands while the flag form is in flight, so probedPath is null
+    // when the failure handler sets the mark. Pre-fold, the next call
+    // re-probed and re-advertised the flag form under the live mark; the
+    // fold caches probedPath beside the mark (parity: mark_targets_failed
+    // `_capability.setdefault(ct_path, True)`).
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let releaseFlag!: (o: SpawnOutcome) => void;
+    const flagGate = new Promise<SpawnOutcome>((r) => {
+      releaseFlag = r;
+    });
+    const spawns: string[][] = [];
+    let flagCalls = 0;
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return spawnOutcome({ stdout: HELP_WITH_FLAGS });
+      if (spec.args.some((a) => /^--(path|command|pattern)=/.test(a))) {
+        flagCalls += 1;
+        if (flagCalls === 1) return flagGate; // the first flag form: held across the reset
+        return spawnOutcome({ code: 1, stdout: '' });
+      }
+      return spawnOutcome({ stdout: '{"entries": [], "corrections": []}' });
+    };
+    const { a } = adapter({ spawnFn });
+    const p = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // probe → flags → parks on the gated flag form
+    await flush(); // the flag form spawn is initiated
+    a.resetDiscoveryAndProbeCaches(); // the reset lands MID-FLAG-CALL: probedPath=null
+    releaseFlag(spawnOutcome({ code: 1, stdout: '' })); // the flag form fails under the reset
+    const res = await p; // the handler sets the mark
+    expect(res.sentFlagForm).toBe(true);
+    await flush(); // the settle lands (post-fold it confirms; pre-fold it no-ops)
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    // Post-fold the answer is held beside the mark: positional, no re-probe.
+    expect(res2.sentFlagForm).toBe(false);
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(2); // probe + settle only
+  });
+
+  it('at TTL − 1 the mark still bounds the flag form (spec testing list, T4 m5 fold)', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const { spawnFn } = helpScenario(HELP_WITH_FLAGS);
+    const { a } = adapter({ spawnFn });
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // flag form fails → mark at T0
+    await flush(); // +1ms; the settle confirms without re-stamping
+    await vi.advanceTimersByTimeAsync(3_599_998); // now = T0 + TTL − 1: the mark is still fresh
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(false);
+  });
+
   it('a throwing settle probe stays silent (fold 2: no unhandled rejection)', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
     const { spawns, spawnFn } = helpScenario(HELP_WITH_FLAGS, [
@@ -1270,6 +1332,6 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     await flush();
     const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
     expect(spawns.filter((s) => s[2] === '--help').length).toBeGreaterThan(helpsBefore); // re-probed the new path
-    void res;
+    expect(res.sentFlagForm).toBe(true); // the new path's capability is decided, not bounded by the old mark
   });
 });
