@@ -43,7 +43,10 @@ The TS design mirrors the reference's **in-process memo layer**. Its rules:
 
 1. `TARGETS_FAIL_TTL = 3600` seconds, one value for all hosts.
 2. A flag-form exit sets a **provisional mark** and sends no flag form while
-   the mark is fresh.
+   the mark is fresh. (In the TS hosts this means any failed flag-form call —
+   non-zero exit, timeout, or unparseable output; deliberate departure from
+   the reference's exit-only trigger, acknowledged by the owner — see the D7
+   departure note.)
 3. One check probe (`ct wisdom match --help`, returncode-gated) settles the
    mark: `(capable, flags)` → keep the mark; `(capable, no flags)` → store
    the downgrade, no mark; `(not capable)` → store the absence, no mark;
@@ -285,6 +288,20 @@ exited and its settle probe passes. That is the reference's own accepted
 cost: one hour of positional matching, which still delivers. What transient
 errors never do is write the mark directly, clear capability knowledge, or
 bring the flag form back inside the mark's hour. See OQ-2.
+
+**Departure from the reference, deliberate (owner-acknowledged 2026-12-05,
+Kurt, Discord msg 1578735324710834249 — T4 M1 resolution, option 1).**
+Core's `timeout_or_exit` outcome covers three cases: a non-zero exit, a
+spawn timeout, and an exit 0 with unparseable output. The TS hosts set the
+mark on all three; the Python reference marks only on a non-zero exit
+(`rclass == "exit" and flag_call` in `ct_wisdom_cc.py`) and merely charges
+the breaker on its `timeout` and `parse_error` classes. The wider trigger
+is kept on purpose: a slow or garbled flag answer is exactly when scoped
+matching should not be trusted, the cost is the class OQ-2 already accepted
+(at most one hour of positional matching on a transient failure), and
+narrowing would require a new core outcome-classification API on a
+release-ready lane. The parity restatement's "flag-form exit" (rule 2
+above) reads as "any failed flag-form call" in the TS hosts.
 
 ### D8. Releases
 
