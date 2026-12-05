@@ -54,6 +54,61 @@ graph walks, or when the digest is not enough.
 - Decide deliberately between a durable vault note and a wisdom entry; don't
   duplicate the same content in both.
 
+## Where things go
+
+CT holds different kinds of writing in different places. A deposit in the
+wrong place either pollutes the wisdom layer with bookkeeping or buries a
+lesson where the Librarian never reads it. Three placements cover it.
+
+**1. Session records and handoffs go to the working-memory folder.** Use
+the vault's configured working-memory folder when one is set. The
+convention default is `documents/records/`. Never use a plain root-level
+`records/`: CT's vault walker prunes it from ingestion, so nothing in it is
+ever searchable.
+
+Before you write a session record or handoff there, confirm the folder is
+actually working memory. Read the brain's `config.json` (inside the brain
+directory) and check the `ingest` block:
+
+```json
+"ingest": {
+  "folder_tiers": { "documents/records": "chunks-only" },
+  "folder_ages": { "documents/records": 90 }
+}
+```
+
+`folder_tiers` must mark the folder `chunks-only`. An absent key means CT
+treats the folder as ordinary content, and the Librarian extracts
+bookkeeping facts from every handoff. If the tiering is missing, surface
+that to the person and offer to add it before you deposit. `folder_ages`
+(days) retires old records from search; the files stay in the vault and in
+git. Working memory never feeds the Librarian: a lesson left only inside a
+handoff is never promoted to a fact.
+
+**2. Lessons and decisions are their own notes, deposited at session
+end.** At the end of a session, deposit each lesson and decision as its own
+note in the normal deposit folder (`immutable-source-files/agents/`),
+through the `wisdom_deposit` tool or `ct wisdom deposit --path <path>
+--title <title> --body <body> --kind rule|decision|lesson|trap --yes`.
+Deposit at session end, not mid-stream. A lesson left only inside a handoff
+is never promoted.
+
+**3. A correction from the person is a supersession with attribution.**
+When the person corrects a stored fact, deposit a correction note naming
+what it replaces: the `wisdom_propose_supersession` tool or `ct wisdom
+propose-supersession`. On the tool, the fields are `target_source_ref` or
+`target_fact_id` (exactly one), `replacement_title`, `replacement_body`,
+`reason`, and `attribution` with `speaker`, `kind`, and `source`. On the
+CLI, the same travel as `--attributed-speaker`, `--attribution-kind`
+(`verbatim` or `restated_at_direction`), and `--attribution-source`.
+Attribute only what the person said or restated at their direction — never
+your own paraphrase. The correction takes effect at once, because the
+newest statement wins. It becomes protected only when the person signs it
+in the Curated Thoughts app. You never sign and never build a signing
+surface. If search finds no fact to supersede, the statement is new:
+deposit it through `wisdom_deposit` instead. Never invent a target token.
+
+
 ## The golden rule
 
 **Never touch the vault out-of-band.** No direct SQLite access, no hand-editing
