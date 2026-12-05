@@ -142,10 +142,13 @@ relevant fact per model step, keyed to what it is doing
   a path target is scoped with `--path=` in the project root, command and
   search targets run `--command=`/`--pattern=` from home, an older `ct`
   gets the positional form, and a confirmed flag-form failure marks the
-  target positional for one hour (`TARGETS_FAIL_TTL_MS`) — one settle probe
-  decides the stored answer, and an in-place downgrade surfaced only through
-  positional failures stays flagged until the TTL ends (accepted residual).
-  Concept-level reach still needs a calibrated activity
+  target positional for one hour (`TARGETS_FAIL_TTL_MS`) — the mark applies
+  to every activity target for the current binary. One settle probe decides
+  the stored answer: flags confirmed → the hour holds; the settle reports no
+  flags → positional without a TTL; the settle cannot answer → the mark
+  clears and the next match re-probes. An in-place downgrade surfaced only
+  through positional failures stays flagged until the TTL ends (accepted
+  residual). Concept-level reach still needs a calibrated activity
   floor for the brain's embedding profile.
 
 ### Verbose mode

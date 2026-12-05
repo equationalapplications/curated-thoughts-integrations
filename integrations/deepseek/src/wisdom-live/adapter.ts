@@ -333,9 +333,17 @@ export class DshWisdomAdapter implements HostAdapter {
     signal?: AbortSignal,
     target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
-    if (this.capabilityAbsent) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+    // The absence latch is bound to the binary it probed (T4-CR Major fold):
+    // it blocks only that path. A different current path clears the latch and
+    // re-probes, so a superseded binary's absence answer can never block a
+    // working new one.
     const { path } = this.discover();
     if (path === null) return { outcome: 'spawn', sentFlagForm: false };
+    if (this.capabilityAbsent) {
+      if (this.probedPath === path) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+      this.capabilityAbsent = false;
+      this.probedPath = null;
+    }
     if (markExpired(this.targetsFailedAt, performance.now())) {
       // The mark expired (or is future-dated): drop the whole probe answer
       // so this same call re-probes (spec 2026-12-04 D5).
@@ -388,13 +396,22 @@ export class DshWisdomAdapter implements HostAdapter {
         // Deterministic absence of the subcommand: latch OFF for the process
         // (n3 retry-next-turn does not apply — the binary answered). Skipped
         // when the mark moved or a reset dropped the state mid-probe: the
-        // fresh state owns the answer.
-        if (!markMoved && !dropped) this.capabilityAbsent = true;
+        // fresh state owns the answer. The latch is bound to the binary it
+        // answered via probedPath (T4-CR Major fold): a different current
+        // path clears it and re-probes instead of blocking a working binary.
+        if (!markMoved && !dropped) {
+          this.capabilityAbsent = true;
+          this.probedPath = path;
+        }
         return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
     }
+    // Flag form only when the probe advertised the flags AND the cached flag
+    // answer belongs to the command path (T4-CR minor fold, opencode:704): a
+    // discarded arrival must not ride a newer binary's flag knowledge — the
+    // command query degrades to the positional form instead.
     const opts =
-      target && this.targetFlags
+      target && this.targetFlags && this.probedPath === path
         ? {
             kind: target.kind,
             ...(target.root ? { cwd: target.root } : {}),
@@ -416,15 +433,20 @@ export class DshWisdomAdapter implements HostAdapter {
       // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
       // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).
       // The mark holds the probe answer: no re-probe, no flag retry until TTL.
-      this.targetsFailedAt = performance.now();
-      this.targetFlags = false;
-      // Hold the answer beside the mark (T4 m1 fold; parity: mark_targets_failed
-      // `_capability.setdefault(ct_path, True)`): a reset landing during the
-      // failed call may have left probedPath null — caching the path here
-      // keeps the mark's positional bound intact for the next call instead of
-      // letting a fresh probe re-advertise the flag form under a live mark.
-      this.probedPath = path;
-      this.settleTargetsFailure(path, this.targetsFailedAt);
+      // A newer executable's cached answer owns probedPath: this stale
+      // failure touches NOTHING — no mark, no settle — because the mark
+      // would wrongly send the new binary positional and its settle could
+      // latch absence over a working answer (T4-CR Major fold). Same path,
+      // or a discarded arrival (probedPath null): mark, hold the answer
+      // beside it, and advance the drop counter so any probe in flight
+      // across this failure cannot re-advertise flags over the fresh state.
+      if (this.probedPath === null || this.probedPath === path) {
+        this.targetsFailedAt = performance.now();
+        this.targetFlags = false;
+        this.probeEpoch += 1;
+        this.probedPath ??= path;
+        this.settleTargetsFailure(path, this.targetsFailedAt);
+      }
     }
     return res;
   }
@@ -436,29 +458,37 @@ export class DshWisdomAdapter implements HostAdapter {
    * a rejection is swallowed (`.catch`), so the host never sees one.
    */
   private settleTargetsFailure(path: string, expectedMark: number): void {
+    // Each settle is bound to the mark generation that scheduled it (T4-CR
+    // folds): the landing is rejected when the mark value moved OR the drop
+    // counter advanced — timestamp equality alone never identifies a mark.
+    const expectedEpoch = this.probeEpoch;
     void Promise.resolve()
       .then(() => this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 }))
       .then((probe) => {
-        if (this.targetsFailedAt !== expectedMark || this.probedPath !== path) return;
+        if (this.targetsFailedAt !== expectedMark || this.probeEpoch !== expectedEpoch || this.probedPath !== path) return;
         if (probe.spawnError || probe.timedOut || probe.aborted === true) {
           // No answer: forget the whole probe answer (today's rule; D4 row 4).
           this.targetsFailedAt = null;
           this.probedPath = null;
           this.targetFlags = false;
+          this.probeEpoch += 1;
           return;
         }
         if (probe.code !== 0) {
-          // Deterministic absence: latch OFF, no mark (D4 row 3).
+          // Deterministic absence: latch OFF, no mark (D4 row 3). The latch
+          // is bound to the binary it answered via probedPath.
           this.targetsFailedAt = null;
-          this.probedPath = null;
+          this.probedPath = path;
           this.targetFlags = false;
           this.capabilityAbsent = true;
+          this.probeEpoch += 1;
           return;
         }
         if (!hasTargetFlags(probe.stdout)) {
           // Capable without the flags: the downgrade is stored, no mark (D4 row 2).
           this.targetsFailedAt = null;
           this.targetFlags = false;
+          this.probeEpoch += 1;
           return;
         }
         // Capable with the flags: the mark stands; positional until the TTL (D4 row 1).

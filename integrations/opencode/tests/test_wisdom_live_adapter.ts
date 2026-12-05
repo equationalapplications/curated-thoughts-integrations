@@ -1103,6 +1103,79 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     expect(spawns.filter((s) => s[2] === '--help').length).toBe(2); // probe + settle only
   });
 
+  it('a failure on a superseded binary touches nothing: the newer answer stands (T4-CR Major fold)', async () => {
+    // Mirror of the deepseek fold test: A's flag match is held in flight
+    // while discovery switches to B; B is probed and its flag form fails
+    // (fresh mark, probedPath=B). A then fails — ignored outright post-fold.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let releaseFlag!: (o: SpawnOutcome) => void;
+    const flagGate = new Promise<SpawnOutcome>((r) => {
+      releaseFlag = r;
+    });
+    let path = '/bin/ct-a';
+    const spawns: string[][] = [];
+    let flagCalls = 0;
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return Promise.resolve(out({ stdout: HELP_WITH_FLAGS_117 }));
+      if (/^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '')) {
+        flagCalls += 1;
+        if (flagCalls === 1) return flagGate; // A's flag form: held across the switch
+        return Promise.resolve(out({ code: 1, stdout: '' })); // B's flag form fails → B's mark
+      }
+      return Promise.resolve(out({ stdout: '{"entries": [], "corrections": []}' }));
+    };
+    const { a } = make({ spawnFn, discover: () => ({ path, failure: null }) });
+    const pA = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // A: probe → flags → parks on the flag gate
+    await flush(); // A's flag form spawn is initiated
+    path = '/bin/ct-b'; // discovery switches to B
+    const pB = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probes B → flags → B's flag form fails → B's mark
+    await pB;
+    await flush(); // B's settle lands and confirms B's mark
+    releaseFlag(out({ code: 1, stdout: '' })); // A's flag form fails — A is superseded
+    await pA;
+    await flush(); // (pre-fold: A's settle would land here)
+    const helps = spawns.filter((s) => s[2] === '--help').length;
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // B's mark bounds this call
+    expect(res.sentFlagForm).toBe(false);
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(helps); // no re-probe: B's answer stands
+    expect(helps).toBe(3); // A probe + B probe + B settle — A's settle never ran
+  });
+
+  it('a stale settle cannot latch absence onto a same-timestamp mark (T4-CR minor fold)', async () => {
+    // CodeRabbit recipe, frozen clock: two marks share a timestamp. The
+    // first failure's settle is held across a reset and a second full
+    // failure (re-probe → flag form → settle confirms). Releasing the first
+    // settle with exit 1 must write nothing — timestamp equality alone does
+    // not identify the mark; the drop counter does. The clock is frozen
+    // (only microtasks drain — no timer advance), so both marks read the
+    // same performance.now().
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const drain = async () => {
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    };
+    let releaseSettle1!: (o: SpawnOutcome) => void;
+    const settleGate = new Promise<SpawnOutcome>((r) => {
+      releaseSettle1 = r;
+    });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }), // call-1 probe: flags
+      settleGate, // call-1's settle: held across the reset + second failure
+      out({ stdout: HELP_WITH_FLAGS_117 }), // post-reset re-probe: flags
+      out({ stdout: HELP_WITH_FLAGS_117 }), // second failure's settle: confirms
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // flag form fails → mark m1; settle in flight
+    a.resetDiscoveryAndProbeCaches(); // reset: the drop counter advances, caches drop
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probe → flags → flag form fails → mark m2 === m1 (frozen clock)
+    expect(res2.sentFlagForm).toBe(true);
+    await drain(); // the second settle lands and confirms
+    releaseSettle1(out({ code: 1, stdout: '' })); // the STALE settle lands: exit 1
+    await drain();
+    expect(a.wisdomMatchAbsent()).toBe(false); // the stale settle wrote nothing
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(false); // the fresh mark still bounds
+  });
+
   it('at TTL − 1 the mark still bounds the flag form (spec testing list, T4 m5 fold)', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
     const spawns: string[][] = [];

@@ -82,9 +82,12 @@ works as before.
   a path target is sent as `--path=` with the project root as cwd, command
   and search targets as `--command=`/`--pattern=` from home; an older `ct`
   gets the positional form, and a confirmed flag-form failure marks the
-  target positional for one hour (`TARGETS_FAIL_TTL_MS`) — one settle probe
-  decides the stored answer, and an in-place downgrade surfaced only through
-  positional failures stays flagged until the TTL ends (a user-turn
+  target positional for one hour (`TARGETS_FAIL_TTL_MS`) — the mark applies
+  to every activity target for the current binary. One settle probe decides
+  the stored answer: flags confirmed → the hour holds; the settle reports no
+  flags → positional without a TTL; the settle cannot answer → the mark
+  clears and the next match re-probes. An in-place downgrade surfaced only
+  through positional failures stays flagged until the TTL ends (a user-turn
   match never requests the target probe). Concept-level reach still needs a calibrated activity
   floor for the brain's embedding profile. `apply_patch` calls give no
   activity.

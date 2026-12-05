@@ -3,10 +3,17 @@
 ## 0.8.0 — 2026-12-04
 
 - Added: a flag-form `timeout_or_exit` records a "flags failed" mark instead
-  of resetting the probe caches: the adapter sends the positional form for one
-  hour (`TARGETS_FAIL_TTL_MS`), one `ct wisdom match --help` settle probe
-  decides the stored answer, and the breaker no longer opens from this cause
-  alone (#117).
+  of resetting the probe caches: while the mark stands the adapter sends the
+  positional form — the hour (`TARGETS_FAIL_TTL_MS`) is the lifetime of that
+  retained mark, bounded by the settle answer (flags confirmed → the hour
+  holds; the settle reports no flags → positional without a TTL; the settle
+  cannot answer → the mark clears and the next match re-probes). One
+  `ct wisdom match --help` settle probe decides the stored answer.
+  Flag-form failures still charge the shared breaker like any other timeout,
+  so repeated flag-form timeouts can still open it — including three
+  in-flight flag matches launched before the first failure lands; what
+  changes is the retry rate — while the mark stands there is no flag retry
+  at all (#117).
 
 ## 0.7.0 — 2026-12-04
 

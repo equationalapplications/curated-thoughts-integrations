@@ -1293,6 +1293,47 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     expect(spawns.filter((s) => s[2] === '--help').length).toBe(2); // probe + settle only
   });
 
+  it('a failure on a superseded binary touches nothing: the newer answer stands (T4-CR Major fold)', async () => {
+    // A's flag match is held in flight while discovery switches to B. B is
+    // probed and its flag form fails (fresh mark, probedPath=B). A then
+    // fails: pre-fold the handler installed A's path over B and ran A's
+    // settle, so the next call re-probed and re-failed on B; post-fold the
+    // superseded failure is ignored outright and B's state stands.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let releaseFlag!: (o: SpawnOutcome) => void;
+    const flagGate = new Promise<SpawnOutcome>((r) => {
+      releaseFlag = r;
+    });
+    let path = '/bin/ct-a';
+    const spawns: string[][] = [];
+    let flagCalls = 0;
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return spawnOutcome({ stdout: HELP_WITH_FLAGS });
+      if (spec.args.some((a) => /^--(path|command|pattern)=/.test(a))) {
+        flagCalls += 1;
+        if (flagCalls === 1) return flagGate; // A's flag form: held across the switch
+        return spawnOutcome({ code: 1, stdout: '' }); // B's flag form fails → B's mark
+      }
+      return spawnOutcome({ stdout: '{"entries": [], "corrections": []}' });
+    };
+    const { a } = adapter({ spawnFn, discover: () => ({ path, failure: null }) });
+    const pA = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // A: probe → flags → parks on the flag gate
+    await flush(); // A's flag form spawn is initiated
+    path = '/bin/ct-b'; // discovery switches to B
+    const pB = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probes B → flags → B's flag form fails → B's mark
+    await pB;
+    await flush(); // B's settle lands and confirms B's mark
+    releaseFlag(spawnOutcome({ code: 1, stdout: '' })); // A's flag form fails — A is superseded
+    await pA;
+    await flush(); // (pre-fold: A's settle would land here)
+    const helps = spawns.filter((s) => s[2] === '--help').length;
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // B's mark bounds this call
+    expect(res.sentFlagForm).toBe(false);
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(helps); // no re-probe: B's answer stands
+    expect(helps).toBe(3); // A probe + B probe + B settle — A's settle never ran
+  });
+
   it('at TTL − 1 the mark still bounds the flag form (spec testing list, T4 m5 fold)', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
     const { spawnFn } = helpScenario(HELP_WITH_FLAGS);

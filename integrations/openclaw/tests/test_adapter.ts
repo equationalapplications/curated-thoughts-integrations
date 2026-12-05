@@ -809,6 +809,76 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('a settle result from a superseded discovery generation writes nothing (T4-CR Major fold)', async () => {
+    // A's settle is held in flight; bootstrap invalidates the shared locator
+    // and discovery accepts B (B probed, B's flag form fails, fresh mark).
+    // Releasing A's settle with exit 1 must not latch absence over B's
+    // working answer — the settle is bound to the discovery generation.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const root = realRoot117('ocl-gen-');
+    try {
+      let candidates = '/fake/ct-a';
+      let releaseSettle!: (o: SpawnOutcome) => void;
+      const settleGate = new Promise<SpawnOutcome>((r) => {
+        releaseSettle = r;
+      });
+      let helpCount = 0;
+      const fn: SpawnFn = async (spec) => {
+        if (spec.args.length === 1 && spec.args[0] === '--help') return ok('Curated Thoughts CLI'); // locator identity probe
+        if (spec.args[2] === '--help') {
+          helpCount += 1;
+          if (helpCount === 2) return settleGate; // A's settle: held across the discovery change
+          return ok(HELP_WITH_FLAGS_117);
+        }
+        if (spec.args.some((a) => /^--(path|command|pattern)=/.test(a))) {
+          return { code: 1, stdout: '', stderr: '', spawnError: false, timedOut: false }; // flag forms fail
+        }
+        return ok(JSON.stringify({ entries: [], corrections: [] }));
+      };
+      const locator = new CtLocator({ env: {}, spawnFn: fn, candidates: () => [candidates], usable: () => true });
+      const a = new OpenClawWisdomAdapter({ spawnFn: fn, locator, env: () => ({}) });
+      await a.wisdomMatch('q', 2, [], undefined, target117(root)); // A: warm → flags → flag form fails → mark + settle (gated)
+      locator.invalidate(); // bootstrap invalidates the shared locator
+      candidates = '/fake/ct-b'; // discovery accepts B on the next walk
+      const res2 = await a.wisdomMatch('q', 2, [], undefined, target117(root)); // stale answer dropped → re-warm B → flags → flag form fails → fresh mark
+      expect(res2.sentFlagForm).toBe(true);
+      releaseSettle({ code: 1, stdout: '', stderr: '', spawnError: false, timedOut: false }); // A's stale settle: exit 1
+      await flush117(); // (A's settle rejected; B's settle lands and confirms)
+      expect(a.wisdomMatchAbsent()).toBe(false); // the stale settle wrote nothing
+      const res3 = await a.wisdomMatch('q', 2, [], undefined, target117(root));
+      expect(res3.sentFlagForm).toBe(false); // B's fresh mark still bounds
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a signal-ended settle (code null) forgets instead of latching absence (T4-CR minor fold)', async () => {
+    // The production binding reports a signal-ended settle child as
+    // `code: null` with no spawnError/timedOut/aborted flag. That is "no
+    // answer" (D4 row 4), never a deterministic absence.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const root = realRoot117('ocl-null-');
+    try {
+      let releaseSettle!: (o: SpawnOutcome) => void;
+      const settleGate = new Promise<SpawnOutcome>((r) => {
+        releaseSettle = r;
+      });
+      const { a } = helpAdapterWith117([
+        ok(HELP_WITH_FLAGS_117), // probe: flags
+        settleGate, // the settle: released with code null
+        ok(HELP_WITH_FLAGS_117), // the forget's next warm probe: flags
+      ]);
+      await a.wisdomMatch('q', 2, [], undefined, target117(root)); // flag form fails → mark + settle (gated)
+      releaseSettle({ code: null, stdout: '', stderr: '', spawnError: false, timedOut: false });
+      await flush117(); // the forget lands
+      expect(a.wisdomMatchAbsent()).toBe(false); // no absence latch from an unanswered probe
+      const res = await a.wisdomMatch('q', 2, [], undefined, target117(root));
+      expect(res.sentFlagForm).toBe(true); // the forget's re-warm re-decides: flags again
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // ─── #117 fold (rung 1 MAJOR): path-change drop on the tracked path ─────────

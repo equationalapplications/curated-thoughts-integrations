@@ -241,6 +241,14 @@ export class OpenClawWisdomAdapter implements HostAdapter {
    * 2026-12-04 D3/D6, rung-2 fold).
    */
   private probeEpoch = 0;
+  /**
+   * The locator generation the stored answer was computed against. Bootstrap
+   * can invalidate the shared locator without touching the adapter; when the
+   * generation has moved, the whole answer (including an absence latch) is
+   * stale for the new binary and is dropped before it can block anything
+   * (T4-CR Major fold).
+   */
+  private answerGeneration = 0;
   private warming: Promise<void> | null = null;
 
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
@@ -374,11 +382,26 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   }
 
   /**
-   * Locate `ct` and probe `ct wisdom match --help` (both cached), so a
-   * caller's match budget covers the match alone (review of PR #67). Warmed
-   * at prompt time; concurrent callers share one attempt. Never throws.
+   * Drop the stored answer when discovery has moved on since it was written:
+   * an answer — including an absence latch — computed against a superseded
+   * binary must never block the new one (T4-CR Major fold).
+   */
+  private dropStaleAnswer(): void {
+    if (this.answerGeneration === this.deps.locator.generation) return;
+    this.targetsFailedAt = null;
+    this.probedPath = null;
+    this.capable = null;
+    this.targetFlags = null;
+    this.probeEpoch += 1;
+  }
+
+  /**
+   * Warm the capability probe outside the caller's match budget covers the
+   * match alone (review of PR #67). Warmed at prompt time; concurrent callers
+   * share one attempt. Never throws.
    */
   ready(signal?: AbortSignal): Promise<void> {
+    this.dropStaleAnswer();
     if (markExpired(this.targetsFailedAt, performance.now())) {
       // Expired (or future-dated): drop the answer here too, so the warm
       // re-probes even on the activity path (which calls ready() without a
@@ -409,8 +432,13 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     // An expired mark means the stored answer is stale: report it unknown so
     // the activity warm (activity.ts: capabilityKnown) re-probes OUTSIDE the
     // match budget instead of leaving the re-probe inside wisdomMatch
-    // (spec 2026-12-04 D5, rung-2 fold).
-    return this.capable !== null && !markExpired(this.targetsFailedAt, performance.now());
+    // (spec 2026-12-04 D5, rung-2 fold). An answer from a superseded
+    // discovery generation is stale for the same reason (T4-CR Major fold).
+    return (
+      this.capable !== null &&
+      this.answerGeneration === this.deps.locator.generation &&
+      !markExpired(this.targetsFailedAt, performance.now())
+    );
   }
 
   /**
@@ -424,6 +452,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     if (this.capable !== null) return null;
     const expectedMark = this.targetsFailedAt;
     const epoch = this.probeEpoch;
+    const gen = this.deps.locator.generation;
     const probe = await this.deps.spawnFn({
       command: path,
       args: ['wisdom', 'match', '--help'],
@@ -432,14 +461,17 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     });
     if (signal?.aborted) return 'spawn'; // abandoned: decide nothing
     if (probe.spawnError || probe.timedOut) return 'spawn';
-    // A drop (reset, expiry: epoch) or a mark set/moved while this probe ran
-    // owns the state; discard this answer (spec 2026-12-04 D6, owner fold 3;
+    // A drop (reset, expiry: epoch), a mark set/moved while this probe ran,
+    // or a discovery change (bootstrap invalidated the shared locator) owns
+    // the state; discard this answer (spec 2026-12-04 D6, owner fold 3;
     // rung-2 fold adds the epoch so a probe launched before a drop cannot
-    // overwrite the fresh state).
-    if (this.probeEpoch !== epoch || this.targetsFailedAt !== expectedMark) return null;
+    // overwrite the fresh state; T4-CR Major fold adds the locator
+    // generation).
+    if (this.probeEpoch !== epoch || this.targetsFailedAt !== expectedMark || this.deps.locator.generation !== gen) return null;
     // Non-zero exit: deterministic absence (CT < 3.3.0), latched OFF.
     this.probedPath = path;
     this.capable = probe.code === 0;
+    this.answerGeneration = gen;
     // Whether the same ct understands the `--<kind>=<query>` target form,
     // read from the same help output (CRLF help included; `--path-prefix`
     // does not count as `--path`).
@@ -454,6 +486,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     signal?: AbortSignal,
     target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
+    this.dropStaleAnswer();
     if (markExpired(this.targetsFailedAt, performance.now())) {
       // Expired (or future-dated): drop the whole probe answer so ready()
       // re-probes on this same call (spec 2026-12-04 D5, D6; rung-2 fold
@@ -478,7 +511,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
       capable = this.capable as boolean | null;
     }
     if (capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false }; // just latched OFF
-    const path = capable === true ? await this.deps.locator.locate() : null;
+    let path = capable === true ? await this.deps.locator.locate() : null;
     if (path === null) return { outcome: 'spawn', sentFlagForm: false }; // no ct, or the probe could not run
     if (this.probedPath !== null && path !== this.probedPath) {
       // `ct` moved since the probe: drop the answer and any mark; ready()
@@ -492,6 +525,10 @@ export class OpenClawWisdomAdapter implements HostAdapter {
       const fresh = this.capable;
       if (fresh === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
       if (fresh === null) return { outcome: 'spawn', sentFlagForm: false }; // the re-probe could not run
+      // The re-warm probed the locator's CURRENT path; spawn that one, not
+      // this call's stale outer binding — the flag answer must belong to the
+      // binary the command goes to (T4-CR minor fold, openclaw:491).
+      path = this.probedPath ?? path;
     }
     // Flag form only when the probe advertised the flags; the env is read
     // per call (a missing one fails the root cwd check inside core, so a
@@ -524,16 +561,22 @@ export class OpenClawWisdomAdapter implements HostAdapter {
       // The mark holds the probe answer: capable is KEPT, so no re-probe and
       // no flag retry until the TTL; one settle probe decides the stored
       // answer, and the breaker no longer opens from this cause alone.
-      this.targetsFailedAt = performance.now();
-      this.targetFlags = false;
-      // Hold the answer beside the mark (T4 m1 fold; parity: mark_targets_failed
-      // `_capability.setdefault(ct_path, True)`): a reset landing during the
-      // failed call may have cleared capable/probedPath — restore them so the
-      // mark's positional bound survives for the next call instead of a fresh
-      // warm re-advertising the flag form under a live mark.
-      this.capable ??= true;
-      this.probedPath = path;
-      this.settleTargetsFailure(path, this.targetsFailedAt);
+      // A newer executable's cached answer owns probedPath: this stale
+      // failure touches NOTHING (T4-CR Major fold) — the mark would wrongly
+      // send the new binary positional and its settle could latch absence
+      // over a working answer. Same path, or a discarded arrival (null):
+      // mark, hold the answer beside it, and advance the drop counter so any
+      // probe in flight across this failure cannot re-advertise flags over
+      // the fresh state.
+      if (this.probedPath === null || this.probedPath === path) {
+        this.targetsFailedAt = performance.now();
+        this.targetFlags = false;
+        this.probeEpoch += 1;
+        this.capable ??= true;
+        this.probedPath ??= path;
+        this.answerGeneration = this.deps.locator.generation;
+        this.settleTargetsFailure(path, this.targetsFailedAt);
+      }
     }
     return res;
   }
@@ -545,12 +588,21 @@ export class OpenClawWisdomAdapter implements HostAdapter {
    * swallowed, so the host never sees one.
    */
   private settleTargetsFailure(path: string, expectedMark: number): void {
+    // Bound to the mark generation that scheduled it (T4-CR folds): the
+    // landing is rejected when the mark value moved, the drop counter
+    // advanced, or discovery changed (bootstrap invalidated the shared
+    // locator) — a superseded binary's settle result writes nothing.
+    const expectedEpoch = this.probeEpoch;
+    const expectedGen = this.deps.locator.generation;
     void Promise.resolve()
       .then(() => this.deps.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 }))
       .then((probe) => {
-        if (this.targetsFailedAt !== expectedMark) return;
-        if (probe.spawnError || probe.timedOut || probe.aborted === true) {
-          // No answer: forget the whole probe answer (D4 row 4).
+        if (this.targetsFailedAt !== expectedMark || this.probeEpoch !== expectedEpoch || this.deps.locator.generation !== expectedGen) return;
+        if (probe.spawnError || probe.timedOut || probe.aborted === true || probe.code === null) {
+          // No answer: forget the whole probe answer (D4 row 4). A null code
+          // is a signal-ended child — no answer, never a deterministic
+          // absence (T4-CR minor fold; bootstrap.ts already treats it as a
+          // failed probe).
           this.targetsFailedAt = null;
           this.capable = null;
           this.targetFlags = null;
@@ -558,19 +610,25 @@ export class OpenClawWisdomAdapter implements HostAdapter {
           // answer bumps the epoch — so does this one, keeping any future
           // in-flight warm from writing across the forget.
           this.probeEpoch += 1;
+          this.answerGeneration = this.deps.locator.generation;
           return;
         }
         if (probe.code !== 0) {
-          // Deterministic absence: latch OFF, no mark (D4 row 3).
+          // Deterministic absence: latch OFF, no mark (D4 row 3). The latch
+          // is bound to the binary it answered via probedPath + the
+          // answer generation.
           this.targetsFailedAt = null;
+          this.probedPath ??= path;
           this.capable = false;
           this.targetFlags = null;
+          this.answerGeneration = this.deps.locator.generation;
           return;
         }
         if (!hasTargetFlags(probe.stdout)) {
           // Capable without the flags: the downgrade is stored, no mark (D4 row 2).
           this.targetsFailedAt = null;
           this.targetFlags = false;
+          this.answerGeneration = this.deps.locator.generation;
           return;
         }
         // Capable with the flags: the mark stands; positional until the TTL (D4 row 1).
