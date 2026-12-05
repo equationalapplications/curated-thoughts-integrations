@@ -29,7 +29,7 @@
 
 **Files:** none (reads + one plan tick).
 
-- [ ] **Step 1: Verify dual `-k` runs BOTH tests on Python 3.9 AND 3.13 (owner check, M4)**
+- [x] **Step 1: Verify dual `-k` runs BOTH tests on Python 3.9 AND 3.13 (owner check, M4)**
 
 The authoritative check runs both interpreters locally via `uv`; a single
 interpreter is NOT sufficient (plan round-1 finding M4). The narrowed seed
@@ -63,7 +63,7 @@ PR CI (`ci.yml`) runs plain `unittest discover` with no `-k`
 (`integration.yaml` `checks: test:`) and the evidence workflow runs only
 post-merge, so CI cannot answer this before the code ships.
 
-- [ ] **Step 2: Compute the D6 budget from the last green main run (M3)**
+- [x] **Step 2: Compute the D6 budget from the last green main run (M3)**
 
 The spec's formula (spec `:536-555`, quoted — do NOT re-derive):
 
@@ -95,7 +95,7 @@ leg skipped docker-agent — round-2 finding m-a. Record which run id, both
 `X` values, the computed `t_w` and `N`, and the resulting workflow default
 in the Execution log.)
 
-- [ ] **Step 3: Record the billing case (m14, spec :534)**
+- [x] **Step 3: Record the billing case (m14, spec :534)**
 
 ```bash
 gh repo view equationalapplications/curated-thoughts-integrations --json visibility --jq .visibility
@@ -106,7 +106,7 @@ plan to record which case applies, because Windows runner-minute billing
 differs between them and the D6 worst-case (585 runner-minutes, ≤405
 Windows) is priced accordingly.
 
-- [ ] **Step 4: Duplicate-coverage grep with the spec's token list (m13)**
+- [x] **Step 4: Duplicate-coverage grep with the spec's token list (m13)**
 
 ```bash
 grep -rn "_remove_free_lock\|_same_file\|msvcrt\|multiprocessing\|setswitchinterval" \
@@ -118,7 +118,7 @@ contestation, or the contend interval (spec's self-check grep at
 `2026-12-05-…-design.md` Testing preamble; round-1 review confirms none at
 `0d5af00` — re-confirm on the branch head).
 
-- [ ] **Step 5: Re-verify the `[V]`-grade claims (M3b)**
+- [x] **Step 5: Re-verify the `[V]`-grade claims (M3b)**
 
 Verify EVERY `[V]` cite in the SPEC (spec D9 step 1, not only the plan's
 own anchors — round-2 finding m-a narrowed this once already): re-read
@@ -129,7 +129,7 @@ against the branch-head tree, then do the same for the plan's own anchors
 :350-354, :356-360, :368-369, :375-377; `test_hook_store.py` :26, :61-67,
 :6-12). Record "cites re-verified" here.
 
-- [ ] **Step 6: Commit nothing.** Tick the boxes, note the outcomes in the Execution log at the bottom of this file.
+- [x] **Step 6: Commit nothing.** Tick the boxes, note the outcomes in the Execution log at the bottom of this file.
 
 ### Task 1: D2 parse helpers + class-knob reads (TDD)
 
@@ -1043,3 +1043,44 @@ recorded here.)
   spec intent "one failure does not hide the other class" is preserved;
   a cancelled RUN and a failed knob-validation step no longer burn
   runner minutes. Carry into the PR #127 body at Task 6 Step 6.
+
+**Execution log — Task 0 (Step 0 verifications), 2026-12-05, controller-run:**
+
+- Step 1 (dual `-k`, owner check M4): PASS on BOTH interpreters via `uv` —
+  Python 3.9.25: `Ran 2 tests in 0.126s` rc=0; Python 3.13.15: `Ran 2 tests
+  in 0.150s` rc=0 (narrowed seeds `0-0`, sanitized env). No deviation:
+  workflow step 3 keeps the SINGLE dual-`-k` invocation.
+- Step 2 (D6 budget, M3): source run `47529324218` — the newest green
+  `ci.yml` run on main whose docker-agent discover legs carry the line
+  (merge commit of PR #125, 2026-12-05T14:13Z; runs `-L20` scan: only this
+  run's windows legs print the `[coverage]` line). Windows values:
+  3.9 `wall=16.45s`, 3.13 `wall=13.35s` → larger `X = 16.45`;
+  `t_w = 16.45/80 = 0.205625 s/session`; `N_raw = floor(1800/(2·t_w)) =
+  4376` → floored to 4360 → capped at 2000 → **`N = 2000`**. `N >= 400` →
+  **Task 5 workflow default stays `"400"`** (no adjustment needed; no
+  STOP — `t_w` is ~15x under the N<200 threshold). Measurement note:
+  `gh run view --log` returns EMPTY (rc=0) for these runs; logs were read
+  per-job via the jobs API (`gh api .../actions/jobs/<id>/logs`) — 3.9 job
+  `145702799186`, 3.13 job `145702799249`.
+- Step 3 (billing case, m14): repo visibility = **PUBLIC** — the D6
+  worst-case (585 runner-minutes, ≤405 Windows) prices at public-repo
+  Windows runner minutes (×2 multiplier vs Linux).
+- Step 4 (duplicate-coverage grep, m13): grep returned ZERO matches (rc=1)
+  across `integrations/docker-agent/tests` + `integrations/claude-code/tests`
+  at branch head `3cf950e` — no existing test pins the Windows lock path,
+  cross-process lock contestation, or the contend interval. Confirms the
+  round-1 review finding at `0d5af00`.
+- Step 5 (`[V]` cite re-verification, M3b): ALL spec `[V]` cites re-verified
+  at head `3cf950e` — 73 unique cites (58 automated path:line-range
+  resolution + 15 re-resolved manually after the checker's bare-`:N`
+  inheritance mis-assigned sibling paths; every re-resolved cite confirmed
+  OK against the real file, incl. the `hooks/ct_wisdom_da.py` and
+  `hooks/ct_hook_store.py` homes and the 2026-12-01 spec doc). Plan's own
+  anchors verified line-exact: `test_exactly_once_da.py` :169 (`SESSIONS =
+  40`), :174-194 (setUpClass), :93-135 (batch/run), :329-377, :343, :350-354,
+  :356-360, :368-369, :375-377; `test_hook_store.py` :26 (`HookStoreTests`
+  class), :61-67 (POSIX held-lock test), :6-12 (import block), guard at
+  :148-149. **Cites re-verified — zero drift.**
+- Step 6: per the task text, NOTHING committed for Task 0; the ticks +
+  this log fold into the branch at the Task 6 docs commit. Task 0 outcome:
+  **all green — proceed to Task 1.**
