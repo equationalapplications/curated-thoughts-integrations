@@ -49,9 +49,12 @@ Thanks for your interest in improving the Curated Thoughts integrations.
    hold the pull request.
 7. **Release hygiene.** Each integration gets a version bump, a CHANGELOG
    entry, and its README row updated. Changelogs carry no `Unreleased`
-   section: when you bump, add a `## <version> — <date>` heading directly
-   above the previous release entry (convention set by PR #126; historical
-   specs/plans that say "keep it empty" predate it).
+   section: when you bump, add a `## <version> — <date>` section as the
+   first `##` heading in the file, above the previous release entry
+   (convention set 2026-12-05, PR #126 — owner-directed, T3-reviewed on the
+   PR; it supersedes the keep-the-heading convention recorded in
+   `docs/superpowers/specs/2026-12-02-areas-file-skill-design.md`, which
+   carries a dated pointer).
 
 ## Review gates
 

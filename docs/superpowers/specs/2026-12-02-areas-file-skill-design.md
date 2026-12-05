@@ -521,6 +521,12 @@ reported to the owner with this revision and are called out inline.
    `## Unreleased` heading) — the repo convention keeps the heading
    across bumps (present before this PR in all five changelogs, e.g.
    deepseek at bump e583c8b).
+   **2026-12-05 note — this rejection is superseded:** the changelog
+   convention changed — changelogs no longer carry an `Unreleased`
+   section; a bump adds a `## <version> — <date>` section as the first
+   `##` heading (PR #126, owner-directed; rule recorded in
+   CONTRIBUTING.md Release hygiene). The text above stands as the
+   record of the 2026-12-02 decision.
 6. **First-time setup sequence pinned** (owner-directed Task 0
    verification, 2026-12-02): `areas set`'s candidate travels on
    `--stdin` or inline `--area/--pattern` pairs; `--file` is destination
