@@ -55,7 +55,8 @@ done
 
 Expected on BOTH lines: `Ran 2 tests`. Record both interpreter versions +
 counts in the Execution log. If 3.9 is unavailable locally (`uv` cannot
-fetch it) OR either interpreter shows `Ran 1 tests`, step 3 of the
+fetch it) OR either interpreter shows `Ran 1 test` (unittest prints
+the singular), step 3 of the
 workflow becomes TWO separate `unittest` invocations, one per test, and
 that deviation is recorded here — the check does NOT wait for CI, because
 PR CI (`ci.yml`) runs plain `unittest discover` with no `-k`
@@ -64,23 +65,35 @@ post-merge, so CI cannot answer this before the code ships.
 
 - [ ] **Step 2: Compute the D6 budget from the last green main run (M3)**
 
+The spec's formula (spec `:536-555`, quoted — do NOT re-derive):
+
+1. From the docker-agent `windows-latest` legs (3.9 AND 3.13) of the last
+   green main run, read
+   `[coverage] test_free_running_batches_exactly_once: sessions=80 wall=<X>s`
+   and take the larger `X`.
+2. `t_w = X / 80` (seconds per session).
+3. Plain-leg count `N = floor(1800 / (2 × t_w))`, rounded down to a
+   multiple of 40, capped at 2,000.
+4. `N < 200` → STOP and report `t_w` to the owner (not an adjust-and-go).
+5. `N >= 400` → workflow default stays `"400"`. `N` in 200-360 → set the
+   Task 5 `free_sessions` default to `N`.
+6. Contend legs run half the plain count, floored to a multiple of 40.
+
 ```bash
 RUN=$(gh run list -R equationalapplications/curated-thoughts-integrations \
-  --workflow ci.yml --branch main --status success -L1 --json databaseId \
-  --jq '.[0].databaseId')
-gh run view "$RUN" -R equationalapplications/curated-thoughts-integrations --log \
-  | grep -E 'sessions=80 wall=' | grep -E 'windows|Windows'
+  --workflow ci.yml --branch main --status success -L20 --json databaseId,headBranch \
+  --jq '.[] | select(.headBranch == "main") | .databaseId')
+for id in $RUN; do
+  gh run view "$id" -R equationalapplications/curated-thoughts-integrations --log \
+    | grep -E 'test_free_running_batches_exactly_once: sessions=80 wall=' \
+    | grep -Ei 'windows' && break
+done
 ```
 
-From the two windows `[coverage] … sessions=80 wall=<X>s` lines (3.9,
-3.13) take the larger `X` as `t_w` (seconds per 40-session shape pair →
-per-session `t = X/80`). Apply the spec's D6 rules verbatim: if the
-computed default `N` (from `free_sessions=400`, contend legs at half,
-floored to a multiple of 40) risks the 45-minute job cap or the "stop if
-N < 200 / set default to N if 200-360" ladder, adjust the workflow's
-`free_sessions` DEFAULT in Task 5 to the spec-derived value and record the
-computation here. The spec's verdict text needs this `t` for its "search
-size and measured t" field.
+(The `-L20` loop skips the case where the newest success run's discover
+leg skipped docker-agent — round-2 finding m-a. Record which run id, both
+`X` values, the computed `t_w` and `N`, and the resulting workflow default
+in the Execution log.)
 
 - [ ] **Step 3: Record the billing case (m14, spec :534)**
 
@@ -105,13 +118,16 @@ contestation, or the contend interval (spec's self-check grep at
 `2026-12-05-…-design.md` Testing preamble; round-1 review confirms none at
 `0d5af00` — re-confirm on the branch head).
 
-- [ ] **Step 5: Re-verify the plan's own `[V]`-grade claims (M3b)**
+- [ ] **Step 5: Re-verify the `[V]`-grade claims (M3b)**
 
-Spot-read every line the plan cites in
-`test_exactly_once_da.py` (:169, :174-194, :93-135, :329-377, :343,
-:350-354, :356-360, :368-369, :375-377) and `test_hook_store.py` (:26,
-:61-67, :6-12) — the round-1 review verified these at `0d5af00`; confirm
-nothing moved on the branch head. Record "cites re-verified" here.
+Verify EVERY `[V]` cite in the SPEC (spec D9 step 1, not only the plan's
+own anchors — round-2 finding m-a narrowed this once already): re-read
+each `path:line-range [V]` in
+`docs/superpowers/specs/2026-12-05-exactly-once-windows-class-design.md`
+against the branch-head tree, then do the same for the plan's own anchors
+(`test_exactly_once_da.py` :169, :174-194, :93-135, :329-377, :343,
+:350-354, :356-360, :368-369, :375-377; `test_hook_store.py` :26, :61-67,
+:6-12). Record "cites re-verified" here.
 
 - [ ] **Step 6: Commit nothing.** Tick the boxes, note the outcomes in the Execution log at the bottom of this file.
 
@@ -124,7 +140,7 @@ nothing moved on the branch head. Record "cites re-verified" here.
 **Interfaces:**
 - Produces: module globals `_CONTEND: bool`; class attrs `ExactlyOnceTests.free_sessions: int`, `ExactlyOnceTests.contend: bool`; helpers `_parse_free_sessions(raw: str) -> int`, `_parse_free_contend(raw: str) -> bool`. Task 2 consumes `_CONTEND`, `free_sessions`, `contend`.
 
-- [ ] **Step 1: Write the failing parse tests** (new class after `ExactlyOnceTests`' knob code lands; place the class at file end)
+- [ ] **Step 1: Write the failing parse tests** (new class after `ExactlyOnceTests`' knob code lands; place the class BEFORE the `if __name__ == "__main__":` guard at the file's end, `:992-994`)
 
 ```python
 class KnobParseTests(unittest.TestCase):
@@ -318,7 +334,12 @@ and inside `run(i)`, first line of its `try`:
                 results[i] = da.handle(payloads[i], self.env)
 ```
 
-  The `_SCHEDULER is None` guard is load-bearing: a barrier under the scheduler would wait for threads the scheduler never runs (spec `:321-324`).
+  The `sched is None` local guard is load-bearing (the module global is
+  read once into `sched` at `:108`): a barrier under the scheduler would
+  wait for threads the scheduler never runs, so the scheduled lanes must
+  never see it. And the failure is LOUD, not silent: a `NameError` on an
+  unbound barrier name would land in the `errors` path at `:119-130`
+  and fail the batch visibly (round-2 n-b wording fix).
 
 - [ ] **Step 4: Run to verify pass**
 
@@ -351,7 +372,7 @@ git commit -m "test(#106): D2 free-running lane — N growth knob, contend barri
 - Consumes: `hs.fcntl`, `hs.msvcrt`, `hs.locked`, `hs.prune`, `hs._remove_free_lock`, `hs._same_file`, `hs.LockTimeout` (all module-level in `ct_hook_store.py`).
 - Produces: `WINDOWS_LOCK` gate + `WindowsLockPathTests` (3 tests) in both copies. Task 4 appends to the same file and must keep byte-identity.
 
-- [ ] **Step 1: Write the class** at the end of `integrations/docker-agent/tests/test_hook_store.py`:
+- [ ] **Step 1: Write the class** in `integrations/docker-agent/tests/test_hook_store.py`, immediately BEFORE the `if __name__ == "__main__":` guard (`:148-149`, n16):
 
 ```python
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None
@@ -505,6 +526,7 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
     violations = timeouts = infra = 0
     notes = []
     done = 0
+    _worker_error = None
     try:
         for _ in range(k):
             try:
@@ -551,18 +573,26 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         handle.write(str(n + 1))
                     _xproc_write_state(state_path, "none")
                     done += 1
-                    # m11: a 10 ms poll can starve waiters when one worker
-                    # re-acquires instantly at K=2000; give the poll a
-                    # window so a timeout stays a real-exclusion signal.
-                    time.sleep(0.001)
+                # R2: the sleep sits OUTSIDE the with (one indent level
+                # out): it opens a gap AFTER release in which a 10 ms
+                # poller can win. Inside the lock it only lengthens the
+                # hold and starves waiters worse (Windows 3.9 rounds a
+                # 1 ms sleep up to ~15 ms of hold time).
+                time.sleep(0.001)
             except hs.LockTimeout:
                 timeouts += 1
+    except BaseException as exc:
+        # n-d: record WHY the worker died; the re-raise still sets a
+        # nonzero exitcode so the parent's exitcode check fires too.
+        _worker_error = repr(exc)
+        raise
     finally:
         # M1: the result file is written even if the worker dies mid-loop.
+        # n-d: a dying worker records the exception repr, not a bare None.
         with open(_xproc_result_path(directory, wid), "w") as handle:
             json.dump({"violations": violations, "timeouts": timeouts,
                        "infra": infra, "done": done,
-                       "error": None, "notes": notes[:20]}, handle)
+                       "error": _worker_error, "notes": notes[:20]}, handle)
 
 
 def _xproc_pruner(directory, stop_path):
@@ -599,41 +629,61 @@ def _xproc_pruner(directory, stop_path):
         pruner = ctx.Process(target=_xproc_pruner, args=(self.dir, stop_path))
         t0 = time.monotonic()
         pruner.start()
+        hung = []
+
+        def _stop_everything():
+            # m-c: EVERY still-alive child gets terminated and reaped —
+            # multiprocessing joins non-daemon children at interpreter
+            # exit, so a single survivor would hold the CI leg until the
+            # job limit. The stop file runs first so a live pruner exits
+            # on its own.
+            try:
+                with open(stop_path, "w") as handle:
+                    handle.write("done")
+            except OSError:
+                pass
+            for child in [pruner] + workers:
+                if child.is_alive():
+                    child.terminate()
+                child.join(timeout=10)
+
         try:
             for proc in workers:
                 proc.start()
             try:
-                for proc in workers:
+                for wid, proc in enumerate(workers):
                     # m15: a hung worker must not hold a CI leg (ci.yml sets
                     # no timeout-minutes; GitHub's default is 360 min).
                     proc.join(timeout=300)
                     if proc.is_alive():
                         proc.terminate()
-                        self.fail("worker %d hung past 300 s" % proc.pid)
+                        hung.append(wid)
             finally:
-                with open(stop_path, "w") as handle:
-                    handle.write("done")
-                pruner.join(timeout=30)
-                if pruner.is_alive():
-                    pruner.terminate()
+                _stop_everything()
+            if hung:
+                self.fail("worker(s) %r hung past 300 s" % (hung,))
+            RESULT_MAP = {}
+            for wid, proc in enumerate(workers):
+                self.assertEqual(proc.exitcode, 0,
+                                 "worker %d died (exitcode=%r)"
+                                 % (wid, proc.exitcode))
+                with open(_xproc_result_path(self.dir, wid)) as handle:
+                    RESULT_MAP[wid] = json.load(handle)
         except BaseException:
-            # m15: a start() failure must not orphan a live pruner.
-            with open(stop_path, "w") as handle:
-                handle.write("done")
-            pruner.join(timeout=30)
-            if pruner.is_alive():
-                pruner.terminate()
+            # m15: a start() failure must not orphan live children.
+            _stop_everything()
             raise
         violations = timeouts = infra = done = 0
-        for wid, proc in enumerate(workers):
-            self.assertEqual(proc.exitcode, 0,
-                             "worker %d died (exitcode=%r)" % (wid, proc.exitcode))
-            with open(_xproc_result_path(self.dir, wid)) as handle:
-                res = json.load(handle)
+        worker_errors = []
+        for wid in range(p):
+            res = RESULT_MAP[wid]
+            worker_errors.append(res.get("error"))
             violations += res["violations"]
             timeouts += res["timeouts"]
             infra += res["infra"]
             done += res["done"]
+        self.assertEqual(worker_errors, [None] * p,
+                         "worker error fields: %r" % (worker_errors,))
         with open(counter_path) as handle:
             final = int(handle.read().strip())
         wall = time.monotonic() - t0
@@ -705,6 +755,12 @@ name: exactly-once-evidence
 # main after the PR merges (D9).
 on:
   workflow_dispatch:
+    # R1: the concurrency group lives at WORKFLOW level. At job level it
+    # would put all six matrix legs in one group — one running, one
+    # pending, and every further leg cancelled.
+    concurrency:
+      group: exactly-once-evidence-${{ github.ref }}
+      cancel-in-progress: false
     inputs:
       free_sessions:
         description: "CT_EO_FREE_SESSIONS for plain legs (contend legs get half, floored to a multiple of 40)"
@@ -725,14 +781,10 @@ on:
 
 jobs:
   evidence:
-    # M2: least privilege, one dispatch at a time, and the D6 hard cap
-    # (GitHub's default job limit is 360 min, which would blow the
-    # 270-runner-minute budget).
+    # M2: least privilege and the D6 hard cap (GitHub's default job limit
+    # is 360 min, which would blow the 270-runner-minute budget).
     permissions:
       contents: read
-    concurrency:
-      group: exactly-once-evidence-${{ github.ref }}
-      cancel-in-progress: false
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -759,19 +811,22 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Validate and compute leg knobs
+        id: knobs
         # m12: inputs NEVER interpolate into run: scripts (injection
         # surface); they pass through env: and get validated here. A
         # free_sessions below 80 would give contend legs N=0, which the
         # D2 parse rejects at class setup — so require >= 80 up front.
+        # n-e: a value like "0400" is REJECTED (leading zero — bash $(( ))
+        # would read it as octal); plain digits only.
         env:
           FREE_SESSIONS: ${{ inputs.free_sessions }}
           XPROC_ITERS: ${{ inputs.xproc_iters }}
         run: |
           case "$FREE_SESSIONS" in
-            ''|*[!0-9]*) echo "free_sessions must be digits" >&2; exit 1 ;;
+            ''|*[!0-9]*|0*) echo "free_sessions must be digits, no leading zero" >&2; exit 1 ;;
           esac
           case "$XPROC_ITERS" in
-            ''|*[!0-9]*) echo "xproc_iters must be digits" >&2; exit 1 ;;
+            ''|*[!0-9]*|0*) echo "xproc_iters must be digits, no leading zero" >&2; exit 1 ;;
           esac
           if [ "$FREE_SESSIONS" -lt 80 ]; then
             echo "free_sessions must be >= 80 (contend legs need >= 40)" >&2
@@ -789,7 +844,10 @@ jobs:
         run: |
           python -m unittest discover -s tests -p "test_hook_store.py" -v
       - name: "Step 2: free-running lane (grown; contended on contend legs)"
-        if: ${{ !cancelled() && (inputs.session_seeds == '' || inputs.sched_seeds == '') }}
+        # m-d: runs after a step-1 FAILURE (!cancelled) but never after the
+        # knob-validation step failed — a red leg must not spend runner
+        # time on default knobs.
+        if: ${{ !cancelled() && steps.knobs.outcome == 'success' && (inputs.session_seeds == '' || inputs.sched_seeds == '') }}
         run: |
           python -m unittest discover -s tests -p "test_exactly_once_da.py" \
             -k test_free_running_batches_exactly_once -v
@@ -868,7 +926,7 @@ Expected: `IDENTICAL`; nothing uncommitted.
 
 - [ ] **Step 5: Drift check (spec §"Drift check: Testing against the decisions")** — walk the spec's Testing items 1-15; each must map to a task step or a CI-leg-only item (W-T1/W-T2/W-T3/evidence line run only on Windows legs). Record the mapping in the Execution log.
 
-- [ ] **Step 6: Push + update PR #127 body** (spec-reviewed note, plan pointer, Step 0 dual-`-k` result):
+- [ ] **Step 6: Push + update PR #127 body** (spec-reviewed note, plan pointer, Step 0 dual-`-k` result, AND the two standing errata from the Execution log — the `[progress]` count erratum and the `!cancelled()`/knobs-gate deviation, round-2 n-f):
 
 ```bash
 git push
@@ -885,17 +943,26 @@ The spec's D9 step 3 makes this a REQUIRED lane step, not a nicety.
 - [ ] **Step 1: Wait for the draft PR's CI run to complete, then collect the D4 times on all 12 legs**
 
 ```bash
-gh pr checks 127 -R equationalapplications/curated-thoughts-integrations
-RUN=$(gh run list -R equationalapplications/curated-thoughts-integrations \
-  --branch spec/106-windows-lock-path --workflow ci.yml --status success -L1 \
-  --json databaseId --jq '.[0].databaseId')
-gh run view "$RUN" -R equationalapplications/curated-thoughts-integrations --log \
+COMMIT=$(git rev-parse HEAD)
+gh run list -R equationalapplications/curated-thoughts-integrations \
+  --commit "$COMMIT" --workflow ci.yml --json databaseId --jq '.[0].databaseId'
+gh run watch <RUN_ID> -R equationalapplications/curated-thoughts-integrations --exit-status
+gh run view <RUN_ID> -R equationalapplications/curated-thoughts-integrations --log \
   | grep -E '\[evidence\] xproc'
 ```
+
+Rules (m-b): select the run BY COMMIT, with NO status filter — the D5
+gate needs to see the run even when it FAILED, and the branch carries
+earlier green docs-only runs that a `--status success` filter would
+wrongly return. Wait with `gh run watch`. A MISSING
+`[evidence] xproc` line on any of the 12 legs counts as a FAILURE of this
+step, not as silence.
 
 Rule (D6 / Testing item 14): every leg's D4 time must be at most 15 s at
 default K=50. If any leg exceeds it, K drops to 20 as a RECORDED change
 (new commit, message states the leg and the measured time) — never silent.
+If a leg is STILL over 15 s at K=20, Step M STOPS and reports the times
+to the owner (spec `:526-527`).
 
 - [ ] **Step 2: Record the first Windows results**
 
@@ -928,4 +995,19 @@ post it to #106 for the owner. THE DISPATCH ITSELF IS HELD FOR OWNER WORD
 
 ## Execution log
 
-(Filled tick-by-tick by the executor; Task 0 Step 1's dual-`-k` result is recorded here.)
+(Filled tick-by-tick by the executor; Task 0 Step 1's dual-`-k` result is
+recorded here.)
+
+**Standing errata the controller must carry forward (round-2 n-f):**
+
+- SPEC ERRATUM (unfixed in the spec by design): the spec's "two
+  `[progress]` lines per shape" (:331, :516) overcounts at N=40 — the
+  counter is per shape and 40 is the first multiple, so ONE line per
+  shape prints. Mirrored here from Task 2 Step 4 per round-2 finding n-f;
+  the PR #127 body must carry the same note.
+- Spec deviation RECORD: step 2 of the evidence workflow uses
+  `!cancelled() && steps.knobs.outcome == 'success'` where the spec's
+  literal text says `if: always()` (round-2 n20 acceptance + m-d gate) —
+  spec intent "one failure does not hide the other class" is preserved;
+  a cancelled RUN and a failed knob-validation step no longer burn
+  runner minutes. Carry into the PR #127 body at Task 6 Step 6.
