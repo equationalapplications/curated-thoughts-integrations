@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.8.0
+
+- Added: a flag-form `timeout_or_exit` records a "flags failed" mark: the
+  adapter sends the positional form for one hour (`TARGETS_FAIL_TTL_MS`), one
+  `ct wisdom match --help` settle probe decides the stored answer, the reset
+  is narrowed to flag-form failures, and the breaker no longer opens from
+  this cause alone (#117).
+
 ## 0.7.0 — 2026-12-04
 
 - Added: the usage skill's "Where things go" section — where each kind of writing belongs: session records/handoffs to the working-memory folder (tiered `chunks-only` with `folder_ages`, default `documents/records/`, never a root-level `records/`), lessons/decisions as own notes at session end via `wisdom_deposit` / `ct wisdom deposit --kind`, and person corrections as attributed supersessions via `wisdom_propose_supersession` / `ct wisdom propose-supersession` (#98).
