@@ -649,8 +649,8 @@ def _xproc_pruner(directory, stop_path):
                 if child.pid is None:  # n-1: never started — join would raise
                     continue
                 if child.is_alive():
-                    child.terminate()
-                child.join(timeout=10)
+                    child.terminate()  # terminate live children first,
+                child.join(timeout=10)  # then reap (round-4 n-a wording)
 
         try:
             for proc in workers:
@@ -669,10 +669,17 @@ def _xproc_pruner(directory, stop_path):
                 self.fail("worker(s) %r hung past 300 s" % (hung,))
             results = {}
             for wid, proc in enumerate(workers):
-                # n-2: read the result file BEFORE the exitcode assert, so
-                # the failure message can carry the worker's own error.
-                with open(_xproc_result_path(self.dir, wid)) as handle:
-                    res = json.load(handle)
+                # n-2 (round-4): read the result file IF IT EXISTS before
+                # the exitcode assert, so the failure message carries the
+                # worker's own error. A worker killed before its bootstrap
+                # (spawn failure, unpickle error) writes no file — then
+                # res is empty and the exitcode assertion fires.
+                path = _xproc_result_path(self.dir, wid)
+                if os.path.exists(path):
+                    with open(path) as handle:
+                        res = json.load(handle)
+                else:
+                    res = {"error": "no result file"}
                 results[wid] = res
                 self.assertEqual(proc.exitcode, 0,
                                  "worker %d died (exitcode=%r, error=%r)"
@@ -884,8 +891,17 @@ round 2's misplaced `concurrency:`), so ALSO run a schema-aware lint:
 
 ```bash
 python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/exactly-once-evidence.yml'))" && echo YAML-OK
-actionlint .github/workflows/exactly-once-evidence.yml || \
+# m-1b: choose the tool by whether it is INSTALLED, not by whether the
+# first one passed — an `||` fallback would turn an actionlint FAILURE
+# into a check-jsonschema pass.
+if command -v actionlint >/dev/null; then
+  actionlint .github/workflows/exactly-once-evidence.yml
+elif command -v check-jsonschema >/dev/null; then
   check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/exactly-once-evidence.yml
+else
+  echo "STOP: no workflow linter available" >&2
+  exit 1
+fi
 git diff --stat origin/main -- .github/workflows/ci.yml
 ```
 
