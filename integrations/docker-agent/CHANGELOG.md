@@ -3,8 +3,6 @@
 All notable changes to this integration. Versions follow SemVer; tags are
 `docker-agent-v<version>`.
 
-## Unreleased
-
 ## 0.4.0 — 2026-12-01
 
 - Changed: a flag-form `exit` no longer loops drop-and-re-probe. After one, the hook spawns a single `ct wisdom match --help` check probe: no capable `ct` stores `capable: false`; a capable `ct` without the flags stores `targets: false`; a capable `ct` with the flags records a `targets_failed_at` mark that reads as "no flags" for `TARGETS_FAIL_TTL` = 3600 s, then re-probes (#108).
