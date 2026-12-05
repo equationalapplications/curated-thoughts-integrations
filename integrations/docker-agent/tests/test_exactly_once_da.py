@@ -403,10 +403,11 @@ class ExactlyOnceTests(unittest.TestCase):
                                          order_sink=host_orders.append)
                     except Exception as exc:
                         raise AssertionError(
-                            "free-running lane failed: shape=%s mode=%s seed=%d "
-                            "batch completion orders (thread index per batch, "
-                            "in completion order)=%r"
-                            % (shape, mode, seed, host_orders)
+                            "free-running lane failed: shape=%s mode=%s "
+                            "seed=%d N=%d batch completion orders (thread "
+                            "index per batch, in completion order)=%r"
+                            % (shape, mode, seed, self.free_sessions,
+                               host_orders)
                         ) from exc
                     ran += 1
                     done += 1

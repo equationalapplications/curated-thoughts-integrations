@@ -89,16 +89,23 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                     fd = None
                     try:
                         fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                    except FileExistsError:
-                        infra += 1
-                        notes.append("marker EEXIST wid=%d" % wid)
                     except OSError as exc:
-                        if getattr(exc, "winerror", None) == 5 or exc.errno in (
-                                errno.EACCES, errno.EEXIST):
+                        marker_err = getattr(exc, "winerror", None) == 5 or exc.errno in (
+                            errno.EACCES, errno.EEXIST)
+                        if not marker_err:
+                            raise
+                        # Spec :440-445: marker create errors are infra
+                        # UNLESS the state file ALSO shows an active
+                        # holder — re-read before classifying (ladder R3;
+                        # covers FileExistsError and winerror 5/EACCES).
+                        st2 = _xproc_read_state(state_path)
+                        if st2 not in ("none", "unreadable"):
+                            violations += 1
+                            notes.append("marker errno=%s wid=%d while "
+                                         "holder=%r" % (exc.errno, wid, st2))
+                        else:
                             infra += 1
                             notes.append("marker errno=%s wid=%d" % (exc.errno, wid))
-                        else:
-                            raise
                     if fd is not None:
                         os.close(fd)
                         try:
@@ -391,7 +398,7 @@ class HookStoreTests(unittest.TestCase):
             final = int(handle.read().strip())
         wall = time.monotonic() - t0
         print("[evidence] xproc P=%d K=%d cycles=%d wall=%.2fs violations=%d "
-              "timeouts=%d infra_errors=%d prunes=%d"
+              "timeouts=%d infra_errors=%d prune_calls=%d"
               % (p, k, done, wall, violations, timeouts, infra,
                  passes.value))
         self.assertEqual(

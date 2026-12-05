@@ -55,6 +55,9 @@ jobs:
         shell: bash
     env:
       CT_EO_FREE_CONTEND: ${{ matrix.mode == 'contend' && '1' || '0' }}
+      # Ladder R3 / CodeRabbit: keep [progress] lines alive on a killed
+      # step — block-buffered stdout loses them on SIGKILL.
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 (pinned, same as ci.yml:130)
         with:
