@@ -1,0 +1,151 @@
+name: exactly-once-evidence
+
+# D1: dispatch-only. Never runs on push or pull_request. Dispatching
+# requires the file on the default branch, so evidence runs happen on
+# main after the PR merges (D9).
+on:
+  workflow_dispatch:
+    inputs:
+      free_sessions:
+        description: "CT_EO_FREE_SESSIONS for plain legs (contend legs get half, floored to a multiple of 40)"
+        required: false
+        default: "400"
+      xproc_iters:
+        description: "CT_EO_XPROC_ITERS for the cross-process lock test"
+        required: false
+        default: "2000"
+      session_seeds:
+        description: "Replay input (D5). Set together with sched_seeds to run ONLY step 3."
+        required: false
+        default: ""
+      sched_seeds:
+        description: "Replay input (D5)."
+        required: false
+        default: ""
+
+# R1-b (round 3): concurrency at COLUMN 0 — a sibling of `on:` and
+# `jobs:`. Round 2's fold put it under `workflow_dispatch:`, which accepts
+# only `inputs`, so the unknown key made the file undispatchable. Per-ref
+# group per spec :247-248.
+concurrency:
+  group: exactly-once-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  evidence:
+    # M2: least privilege and the D6 hard cap (GitHub's default job limit
+    # is 360 min). 45 min is the PER-DISPATCH cap: the D6 worst case of
+    # 585 runner-minutes (<=405 Windows, plan Task 0 Step 3) covers a
+    # dispatch PLUS a scheduled replay, not one run.
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: "3.9", mode: plain }
+          - { os: windows-latest, python: "3.13", mode: plain }
+          - { os: windows-latest, python: "3.9", mode: contend }
+          - { os: windows-latest, python: "3.13", mode: contend }
+          - { os: ubuntu-24.04, python: "3.13", mode: plain }
+          - { os: ubuntu-24.04, python: "3.13", mode: contend }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: integrations/docker-agent
+        shell: bash
+    env:
+      CT_EO_FREE_CONTEND: ${{ matrix.mode == 'contend' && '1' || '0' }}
+      # Ladder R3 / CodeRabbit: keep [progress] lines alive on a killed
+      # step — block-buffered stdout loses them on SIGKILL.
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 (pinned, same as ci.yml:130)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0 (pinned, same as ci.yml:134)
+        with:
+          python-version: ${{ matrix.python }}
+      # T4c2 m2 (relocated by T4c3 M1: AFTER checkout — the job default
+      # working-directory does not exist before checkout and the step
+      # would fail there): in replay mode a contend leg runs nothing
+      # (steps 1-2 need non-replay inputs; step 3 is plain-only) - say so
+      # instead of reporting an unexplained green.
+      - name: "Replay note - contend leg intentionally idle"
+        if: inputs.session_seeds != '' && matrix.mode == 'contend'
+        run: echo "replay dispatch - contend leg intentionally idle (step 3 is plain-only)"
+      - name: Validate and compute leg knobs
+        id: knobs
+        # m12: inputs NEVER interpolate into run: scripts (injection
+        # surface); they pass through env: and get validated here. A
+        # free_sessions below 80 would give contend legs N=0, which the
+        # D2 parse rejects at class setup — so require >= 80 up front.
+        # n-e: a value like "0400" is REJECTED (leading zero — bash $(( ))
+        # would read it as octal); plain digits only.
+        env:
+          FREE_SESSIONS: ${{ inputs.free_sessions }}
+          XPROC_ITERS: ${{ inputs.xproc_iters }}
+          SESSION_SEEDS: ${{ inputs.session_seeds }}
+          SCHED_SEEDS: ${{ inputs.sched_seeds }}
+        run: |
+          # T4c2 m1: reject >9-digit values — bash `[ -gt ]` errors
+          # (status 2, treated as false) on numbers past 2^63, which
+          # would silently pass validation.
+          case "$FREE_SESSIONS" in
+            ''|*[!0-9]*|0*|??????????*) echo "free_sessions must be 1-9 digits, no leading zero" >&2; exit 1 ;;
+          esac
+          case "$XPROC_ITERS" in
+            ''|*[!0-9]*|0*|??????????*) echo "xproc_iters must be 1-9 digits, no leading zero" >&2; exit 1 ;;
+          esac
+          if [ "$XPROC_ITERS" -gt 2000 ]; then
+            echo "xproc_iters must be <= 2000 (D6 cap)" >&2
+            exit 1
+          fi
+          if [ "$FREE_SESSIONS" -gt 2000 ]; then
+            echo "free_sessions must be <= 2000 (D6 cap)" >&2
+            exit 1
+          fi
+          if [ "$FREE_SESSIONS" -lt 80 ]; then
+            echo "free_sessions must be >= 80 (contend legs need >= 40)" >&2
+            exit 1
+          fi
+          # Ladder R2: a replay needs BOTH seed inputs. Exactly one set
+          # would silently run the normal steps and read as "the replay
+          # did not reproduce" — fail loudly at validation instead.
+          if { [ -n "$SESSION_SEEDS" ] && [ -z "$SCHED_SEEDS" ]; } || \
+             { [ -z "$SESSION_SEEDS" ] && [ -n "$SCHED_SEEDS" ]; }; then
+            echo "session_seeds and sched_seeds must be set together (replay mode)" >&2
+            exit 1
+          fi
+          if [ "${{ matrix.mode }}" = "contend" ]; then
+            N=$(( ( (FREE_SESSIONS / 2) / 40 ) * 40 ))
+          else
+            N=$FREE_SESSIONS
+          fi
+          echo "CT_EO_FREE_SESSIONS=$N" >> "$GITHUB_ENV"
+          echo "CT_EO_XPROC_ITERS=$XPROC_ITERS" >> "$GITHUB_ENV"
+      # The claude-code copy of test_hook_store.py is NOT run here; it is
+      # pinned byte-identical to the docker-agent copy by the plan's
+      # diff -u gate (T13), so this run covers both.
+      - name: "Step 1: lock primitives (D3 Windows legs, D4 every leg)"
+        if: inputs.session_seeds == '' || inputs.sched_seeds == ''
+        run: |
+          python -m unittest discover -s tests -p "test_hook_store.py" -v
+      - name: "Step 2: free-running lane (grown; contended on contend legs)"
+        # m-d: runs after a step-1 FAILURE (!cancelled) but never after the
+        # knob-validation step failed — a red leg must not spend runner
+        # time on default knobs.
+        if: ${{ !cancelled() && steps.knobs.outcome == 'success' && (inputs.session_seeds == '' || inputs.sched_seeds == '') }}
+        run: |
+          python -m unittest discover -s tests -p "test_exactly_once_da.py" \
+            -k test_free_running_batches_exactly_once -v
+      - name: "Step 3: scheduled replay only (D5)"
+        if: inputs.session_seeds != '' && inputs.sched_seeds != '' && matrix.mode == 'plain'
+        env:
+          CT_EO_SESSION_SEEDS: ${{ inputs.session_seeds }}
+          CT_EO_SCHED_SEEDS: ${{ inputs.sched_seeds }}
+        run: |
+          python -m unittest discover -s tests -p "test_exactly_once_da.py" \
+            -k test_no_fact_twice_with_a_target_capable_share \
+            -k test_randomized_sessions -v

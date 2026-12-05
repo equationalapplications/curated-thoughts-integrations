@@ -19,6 +19,7 @@ import json
 import os
 import random
 import re
+import sys
 import threading
 import time
 import unittest
@@ -98,6 +99,8 @@ class Host:
 
         def run(i):
             try:
+                if barrier is not None:
+                    barrier.wait(timeout=30)
                 results[i] = da.handle(payloads[i], self.env)
             except BaseException as exc:
                 errors[i] = exc
@@ -106,6 +109,14 @@ class Host:
 
         errors = {}
         sched = _SCHEDULER
+        barrier = None
+        if _CONTEND and sched is None and n > 1:
+            # D2 contend: align the batch's threads at one start line. The
+            # wait sits inside run()'s try, so a broken barrier fails the
+            # batch loudly through the existing errors path. The sched
+            # guard keeps scheduled lanes barrier-free: a barrier under the
+            # scheduler would wait for threads the scheduler never runs.
+            barrier = threading.Barrier(n)
         if sched is not None:
             # D6.2: one thread at a time, picked by the seeded scheduler.
             sched.run_batch(run, n, store_state=lambda: json.dumps(
@@ -159,14 +170,37 @@ def _parse_seed_range(value, name):
     return range(lo, hi + 1)
 
 
+def _parse_free_sessions(raw):
+    # D2: the free-running lane may only GROW; the floor is SESSIONS.
+    n = int(raw)
+    if n < ExactlyOnceTests.SESSIONS:
+        raise ValueError(
+            "CT_EO_FREE_SESSIONS=%r is below the floor SESSIONS=%d"
+            % (raw, ExactlyOnceTests.SESSIONS))
+    return n
+
+
+def _parse_free_contend(raw):
+    if raw not in ("0", "1"):
+        raise ValueError("CT_EO_FREE_CONTEND=%r is not '0' or '1'" % (raw,))
+    return raw == "1"
+
+
 # The live SeededScheduler for the session under test, or None for the
 # free-running lanes (default). Host.batch hands its batch to the scheduler
 # when one is installed; see SeededSchedulerTests below.
 _SCHEDULER = None
+# D2: the contend knob's module-level default, so `batch()` can read it
+# before any setUpClass has run (m7: `-k SeededSchedulerTests` alone).
+_CONTEND = False
 
 
 class ExactlyOnceTests(unittest.TestCase):
     SESSIONS = 40
+    # D2 class-level defaults (m8): knob-reading tests do not depend on
+    # setUpClass having run.
+    free_sessions = SESSIONS
+    contend = False
     # D6.3: the CI schedule-seed set. Under budget pressure (Step M) only
     # this may shrink to `(0,)` — never the free-running stress count.
     CI_SCHED_SEEDS = (0, 1)
@@ -192,6 +226,27 @@ class ExactlyOnceTests(unittest.TestCase):
         # of `CT_EO_SCHED_SEEDS` (a sched-seed-only shard still renders both
         # sources across sessions).
         cls.env_narrowed = list(cls.session_seeds) != list(range(cls.SESSIONS))
+        # D2: evidence-run knobs. Unset -> today's lane. A bad value fails
+        # here, at class setup, before any session runs.
+        cls.free_sessions = cls.SESSIONS
+        env_val = os.environ.get("CT_EO_FREE_SESSIONS")
+        if env_val is not None:
+            cls.free_sessions = _parse_free_sessions(env_val)
+        env_val = os.environ.get("CT_EO_FREE_CONTEND")
+        parsed = False
+        if env_val is not None:
+            parsed = _parse_free_contend(env_val)
+        cls.contend = parsed
+        global _CONTEND
+        _CONTEND = parsed
+
+    @classmethod
+    def tearDownClass(cls):
+        # T3 m2: a class that read the contend knobs must not leave the
+        # module global set for later free-running callers in the same
+        # process.
+        global _CONTEND
+        _CONTEND = False
 
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
@@ -334,47 +389,69 @@ class ExactlyOnceTests(unittest.TestCase):
         only trim SCHEDULED seeds)."""
         t0 = time.monotonic()
         self.assertIsNone(_SCHEDULER, "the free-running lane must not be scheduled")
-        ran = 0
-        for shape, share in (("positional", 0.0), ("flag_capable", 0.5)):
-            kinds = Counter()
-            self.from_brief = self.from_recall = 0
-            self.flag_share = 0
-            flag_facts, delivered = set(), set()
-            for seed in range(self.SESSIONS):
-                host_orders = []
-                try:
-                    self.run_session(seed, kinds, share=share,
-                                     flag_facts=flag_facts, delivered=delivered,
-                                     order_sink=host_orders.append)
-                except Exception as exc:
-                    raise AssertionError(
-                        "free-running lane failed: shape=%s seed=%d "
-                        "batch completion orders (thread index per batch, "
-                        "in completion order)=%r" % (shape, seed, host_orders)
-                    ) from exc
-                ran += 1
-            print("[coverage] test_free_running_batches_exactly_once shape=%s: "
-                  "sessions=%d positional=%d from_brief=%d from_recall=%d "
-                  "flag_facts&delivered=%d kinds=%s"
-                  % (shape, self.SESSIONS, kinds[(None, None)],
-                     self.from_brief, self.from_recall,
-                     len(flag_facts & delivered), sorted(kinds.items(), key=str)))
-            # Vacuity guards, PER SHAPE (inside the loop): `from_brief` /
-            # `from_recall` reset each iteration, so an after-the-loop check
-            # would only see the second shape. BOTH shapes must exercise both
-            # boot sources.
-            self.assertGreater(self.from_brief, 0, "no brief-booted sessions ran (%s)" % shape)
-            self.assertGreater(self.from_recall, 0, "no recall-booted sessions ran (%s)" % shape)
-        self.assertEqual(ran, 2 * self.SESSIONS,
-                         "the free-running stress count is never cut")
-        # The flag-fact delivery guard is scoped to `flag_capable` only (the
-        # values still in scope are the last shape's): the positional shape
-        # legitimately delivers 0 flag-matched facts.
-        self.assertGreater(len(flag_facts & delivered), 0,
-                           "no flag-matched fact was delivered (flag_capable)")
-        print("[coverage] test_free_running_batches_exactly_once: "
-              "sessions=%d wall=%.2fs"
-              % (2 * self.SESSIONS, time.monotonic() - t0))
+        old_interval = sys.getswitchinterval()
+        try:
+            if self.contend:
+                # D2 contend: more frequent thread switches interleave more
+                # Python steps (platform behavior).
+                sys.setswitchinterval(1e-5)
+            mode = "contend" if self.contend else "plain"
+            ran = 0
+            for shape, share in (("positional", 0.0), ("flag_capable", 0.5)):
+                kinds = Counter()
+                done = 0
+                self.from_brief = self.from_recall = 0
+                self.flag_share = 0
+                flag_facts, delivered = set(), set()
+                for seed in self._free_range():
+                    host_orders = []
+                    try:
+                        self.run_session(seed, kinds, share=share,
+                                         flag_facts=flag_facts, delivered=delivered,
+                                         order_sink=host_orders.append)
+                    except Exception as exc:
+                        raise AssertionError(
+                            "free-running lane failed: shape=%s mode=%s "
+                            "seed=%d N=%d batch completion orders (thread "
+                            "index per batch, in completion order)=%r"
+                            % (shape, mode, seed, self.free_sessions,
+                               host_orders)
+                        ) from exc
+                    ran += 1
+                    done += 1
+                    if done % 40 == 0:
+                        print("[progress] test_free_running_batches_exactly_once "
+                              "shape=%s mode=%s N=%d done=%d"
+                              % (shape, mode, self.free_sessions, done))
+                print("[coverage] test_free_running_batches_exactly_once shape=%s: "
+                      "mode=%s sessions=%d positional=%d from_brief=%d "
+                      "from_recall=%d flag_facts&delivered=%d kinds=%s"
+                      % (shape, mode, self.free_sessions, kinds[(None, None)],
+                         self.from_brief, self.from_recall,
+                         len(flag_facts & delivered),
+                         sorted(kinds.items(), key=str)))
+                # Vacuity guards, PER SHAPE (inside the loop): `from_brief` /
+                # `from_recall` reset each iteration, so an after-the-loop check
+                # would only see the second shape. BOTH shapes must exercise
+                # both boot sources.
+                self.assertGreater(self.from_brief, 0, "no brief-booted sessions ran (%s)" % shape)
+                self.assertGreater(self.from_recall, 0, "no recall-booted sessions ran (%s)" % shape)
+            self.assertEqual(ran, 2 * self.free_sessions,
+                             "the free-running stress count is never cut")
+            # The flag-fact delivery guard is scoped to `flag_capable` only
+            # (the values still in scope are the last shape's): the positional
+            # shape legitimately delivers 0 flag-matched facts.
+            self.assertGreater(len(flag_facts & delivered), 0,
+                               "no flag-matched fact was delivered (flag_capable)")
+            print("[coverage] test_free_running_batches_exactly_once: "
+                  "mode=%s sessions=%d wall=%.2fs"
+                  % (mode, 2 * self.free_sessions, time.monotonic() - t0))
+        finally:
+            sys.setswitchinterval(old_interval)
+
+    def _free_range(self):
+        # D2: seeds 0..N-1 per shape. Vacuity guards keep seeds 0-39 fixed.
+        return range(self.free_sessions)
 
     def run_session(self, seed, kinds=None, share=0.0, flag_facts=None,
                     delivered=None, order_sink=None):
@@ -988,6 +1065,38 @@ class SeededSchedulerTests(unittest.TestCase):
         finally:
             da._clock = real_clock
             e.cleanup()
+
+
+class KnobParseTests(unittest.TestCase):
+    def test_free_sessions_floor_and_garbage_fail(self):
+        for raw in ("39", "abc", ""):
+            with self.assertRaises((ValueError, TypeError)):
+                _parse_free_sessions(raw)
+
+    def test_free_sessions_floor_and_valid_pass(self):
+        self.assertEqual(_parse_free_sessions("40"), 40)
+        self.assertEqual(_parse_free_sessions("400"), 400)
+
+    def test_free_contend_only_0_or_1(self):
+        for raw in ("2", "yes"):
+            with self.assertRaises(ValueError):
+                _parse_free_contend(raw)
+        self.assertIs(_parse_free_contend("0"), False)
+        self.assertIs(_parse_free_contend("1"), True)
+
+    def test_free_lane_range_follows_knob(self):
+        cls = ExactlyOnceTests
+        # Construct with a REAL method name: TestCase(methodName) requires
+        # the method to exist.
+        inst = cls("test_free_running_batches_exactly_once")
+        old = (cls.free_sessions, cls.contend)
+        cls.free_sessions, cls.contend = 40, False
+        try:
+            self.assertEqual(list(inst._free_range()), list(range(40)))
+            cls.free_sessions = 80
+            self.assertEqual(len(inst._free_range()), 80)
+        finally:
+            cls.free_sessions, cls.contend = old
 
 
 if __name__ == "__main__":
