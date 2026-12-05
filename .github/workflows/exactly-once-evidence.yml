@@ -104,6 +104,9 @@ jobs:
           fi
           echo "CT_EO_FREE_SESSIONS=$N" >> "$GITHUB_ENV"
           echo "CT_EO_XPROC_ITERS=$XPROC_ITERS" >> "$GITHUB_ENV"
+      # The claude-code copy of test_hook_store.py is NOT run here; it is
+      # pinned byte-identical to the docker-agent copy by the plan's
+      # diff -u gate (T13), so this run covers both.
       - name: "Step 1: lock primitives (D3 Windows legs, D4 every leg)"
         if: inputs.session_seeds == '' || inputs.sched_seeds == ''
         run: |

@@ -1167,6 +1167,20 @@ recorded here.)
   `prunes=N` (local receipts: 69-75 passes). MINOR fixed: the evidence
   workflow's knob-validation step now rejects exactly-one-of-two replay
   seed inputs (fail-loud, matching the D2 knob philosophy).
+- Execution-log CORRECTION (T3 m1): the evidence field is
+  `prune_calls=N` (not `prunes=N` as written above), and the plan's
+  Task 4 code block is superseded by the shipped code at `dc68526`,
+  `db03d7b` and the T3 fix commit — the shipped tests are the source of
+  truth for the classifier (`st2 not in ("none", "unreadable", str(wid))`,
+  spec :440-445) and the pruner participation pins (ready signal, pass
+  count, clean exit). The plan text above is the converged review
+  artifact and is kept as-written for the record. T3 also added a
+  `tearDownClass` that resets the `_CONTEND` module global (m2) and a
+  workflow comment noting the claude-code copy is covered by the
+  byte-identity gate, not run directly (m3); m4 (explicit `if:` on
+  steps 1/3) was DECLINED — behavior-identical today, the suggested form
+  changes failure-interaction semantics, and the recorded erratum pins
+  the explicit knob-outcome shape on step 2 only.
 - Both byte-identical copies re-mirrored and re-verified (`diff -u` empty);
   actionlint + YAML OK after the workflow edit; docker-agent
   `test_hook_store.py` 13 OK both copies; full-suite run surfaced ONE

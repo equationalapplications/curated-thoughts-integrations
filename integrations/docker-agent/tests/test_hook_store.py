@@ -95,11 +95,15 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                         if not marker_err:
                             raise
                         # Spec :440-445: marker create errors are infra
-                        # UNLESS the state file ALSO shows an active
-                        # holder — re-read before classifying (ladder R3;
-                        # covers FileExistsError and winerror 5/EACCES).
+                        # UNLESS the state file ALSO shows an ACTIVE
+                        # OTHER holder — re-read before classifying
+                        # (ladder R3; covers FileExistsError and
+                        # winerror 5/EACCES). T3 fix: exclude the
+                        # worker's OWN id — this worker wrote it above,
+                        # so a plain re-read always names itself and
+                        # would turn every infra error into a violation.
                         st2 = _xproc_read_state(state_path)
-                        if st2 not in ("none", "unreadable"):
+                        if st2 not in ("none", "unreadable", str(wid)):
                             violations += 1
                             notes.append("marker errno=%s wid=%d while "
                                          "holder=%r" % (exc.errno, wid, st2))
@@ -406,6 +410,40 @@ class HookStoreTests(unittest.TestCase):
             "platform=%s P=%d K=%d: violations=%d timeouts=%d final=%s "
             "done=%d infra=%d"
             % (sys.platform, p, k, violations, timeouts, final, done, infra))
+
+    def _run_xproc_worker_once(self, wid, holder_state, pre_marker):
+        # Ladder T3: deterministic in-process harness for the marker
+        # classifier — no child processes, k=1, so the forced-EEXIST
+        # branch runs on every platform (spec :440-445).
+        state_path = os.path.join(self.dir, "unit-holder-state.json")
+        counter_path = os.path.join(self.dir, "unit-counter")
+        marker = os.path.join(self.dir, "unit-marker")
+        _xproc_write_state(state_path, holder_state)
+        with open(counter_path, "w") as handle:
+            handle.write("0")
+        if pre_marker:
+            with open(marker, "w") as handle:
+                handle.write("leftover")
+        _xproc_worker(self.store, marker, state_path, counter_path,
+                      self.dir, wid, 1)
+        with open(_xproc_result_path(self.dir, wid)) as handle:
+            return json.load(handle)
+
+    def test_marker_create_error_with_no_other_holder_is_infra(self):
+        # Pre-existing marker -> the worker's O_CREAT|O_EXCL fails with
+        # EEXIST; the state file names nobody but the worker itself, so
+        # the spec classifies the error as infra, never a violation.
+        res = self._run_xproc_worker_once(0, "none", pre_marker=True)
+        self.assertEqual(res["violations"], 0)
+        self.assertGreaterEqual(res["infra"], 1)
+        self.assertEqual(res["done"], 1)
+
+    def test_marker_create_error_while_other_holder_is_violation(self):
+        # Same forced EEXIST, but the entry state named ANOTHER holder:
+        # both the entry check and the classifier re-read must count
+        # violations.
+        res = self._run_xproc_worker_once(0, "9", pre_marker=True)
+        self.assertGreaterEqual(res["violations"], 1)
 
 
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None

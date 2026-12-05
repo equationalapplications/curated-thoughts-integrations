@@ -240,6 +240,14 @@ class ExactlyOnceTests(unittest.TestCase):
         global _CONTEND
         _CONTEND = parsed
 
+    @classmethod
+    def tearDownClass(cls):
+        # T3 m2: a class that read the contend knobs must not leave the
+        # module global set for later free-running callers in the same
+        # process.
+        global _CONTEND
+        _CONTEND = False
+
     def count_boot_source(self, messages, boot, from_brief):
         system = "\n".join(m.get("content") or "" for m in messages
                            if m.get("role") == "system" and m.get("turn_scoped"))
