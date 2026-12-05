@@ -1,6 +1,6 @@
 # #106 Windows-class evidence — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Land the test/CI evidence machinery for the two exactly-once classes the POSIX D6.4 search cannot cover — the Windows lock path and true cross-thread concurrency — and the workflow that produces the #106 verdict input.
 
@@ -140,7 +140,7 @@ against the branch-head tree, then do the same for the plan's own anchors
 **Interfaces:**
 - Produces: module globals `_CONTEND: bool`; class attrs `ExactlyOnceTests.free_sessions: int`, `ExactlyOnceTests.contend: bool`; helpers `_parse_free_sessions(raw: str) -> int`, `_parse_free_contend(raw: str) -> bool`. Task 2 consumes `_CONTEND`, `free_sessions`, `contend`.
 
-- [ ] **Step 1: Write the failing parse tests** (new class after `ExactlyOnceTests`' knob code lands; place the class BEFORE the `if __name__ == "__main__":` guard at the file's end, `:992-994`)
+- [x] **Step 1: Write the failing parse tests** (new class after `ExactlyOnceTests`' knob code lands; place the class BEFORE the `if __name__ == "__main__":` guard at the file's end, `:992-994`)
 
 ```python
 class KnobParseTests(unittest.TestCase):
@@ -161,12 +161,12 @@ class KnobParseTests(unittest.TestCase):
         self.assertIs(_parse_free_contend("1"), True)
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p test_exactly_once_da.py -k KnobParseTests -v`
 Expected: FAIL/ERROR (`_parse_free_sessions` not defined).
 
-- [ ] **Step 3: Implement helpers + reads.** Add `import sys` to the module imports (`:16-24` list lacks it). Next to `_parse_seed_range`, add:
+- [x] **Step 3: Implement helpers + reads.** Add `import sys` to the module imports (`:16-24` list lacks it). Next to `_parse_seed_range`, add:
 
 ```python
 def _parse_free_sessions(raw):
@@ -223,17 +223,17 @@ In `setUpClass` after `cls.env_narrowed = ...` (`:194`), add:
 Both knobs parse BEFORE the module global flips, so a bad `CONTEND` value
 never half-configures the class.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p test_exactly_once_da.py -k KnobParseTests -v`
 Expected: PASS (3 tests).
 
-- [ ] **Step 5: Unset-env equivalence spot-check** — run the free-running lane with no knobs for one quick sanity (it is the 80-session lane, ~30 s):
+- [x] **Step 5: Unset-env equivalence spot-check** — run the free-running lane with no knobs for one quick sanity (it is the 80-session lane, ~30 s):
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p test_exactly_once_da.py -k test_free_running_batches_exactly_once -v`
 Expected: PASS, output ends `Ran 1 test ... OK` (this also re-pins the lane before Task 2 edits it).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add integrations/docker-agent/tests/test_exactly_once_da.py
@@ -249,7 +249,7 @@ git commit -m "test(#106): D2 knob parse — free-sessions floor, contend flag (
 - Consumes: `_CONTEND`, `free_sessions`, `contend` (Task 1).
 - Produces: barrier-gated free-running batches under `CT_EO_FREE_CONTEND=1`; `[progress]` lines; grown session range.
 
-- [ ] **Step 1: Write the failing growth/contend test** (add to `KnobParseTests`)
+- [x] **Step 1: Write the failing growth/contend test** (add to `KnobParseTests`)
 
 ```python
     def test_free_lane_range_follows_knob(self):
@@ -275,12 +275,12 @@ git commit -m "test(#106): D2 knob parse — free-sessions floor, contend flag (
         return range(self.free_sessions)
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p test_exactly_once_da.py -k test_free_lane_range_follows_knob -v`
 Expected: FAIL (`_free_range` not defined).
 
-- [ ] **Step 3: Implement** — in `test_free_running_batches_exactly_once`:
+- [x] **Step 3: Implement** — in `test_free_running_batches_exactly_once`:
   - `for seed in range(self.SESSIONS):` → `for seed in self._free_range():` (`:343`)
   - per-shape progress counter: initialize `done = 0` next to `kinds = Counter()`; after `ran += 1` and `done += 1`, print:
 
@@ -341,7 +341,7 @@ and inside `run(i)`, first line of its `try`:
   unbound barrier name would land in the `errors` path at `:119-130`
   and fail the batch visibly (round-2 n-b wording fix).
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p test_exactly_once_da.py -k test_free_running_batches_exactly_once -k KnobParseTests -k test_free_lane_range_follows_knob -v`
 Expected: PASS. With N=40 the lane prints one `[progress]` line per shape
@@ -350,12 +350,12 @@ erratum recorded for the controller: the spec's "two `[progress]` lines
 per shape" at :331/:516 overcounts by 2x at N=40), and both `[coverage]`
 lines show mode=plain N=40.
 
-- [ ] **Step 5: Contend smoke locally** (POSIX exercises the barrier too — the barrier is not Windows-specific):
+- [x] **Step 5: Contend smoke locally** (POSIX exercises the barrier too — the barrier is not Windows-specific):
 
 Run: `cd integrations/docker-agent && CT_EO_FREE_CONTEND=1 python3 -m unittest discover -s tests -p test_exactly_once_da.py -k test_free_running_batches_exactly_once -v`
 Expected: PASS; `[coverage]` lines show `mode=contend`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add integrations/docker-agent/tests/test_exactly_once_da.py
@@ -372,7 +372,7 @@ git commit -m "test(#106): D2 free-running lane — N growth knob, contend barri
 - Consumes: `hs.fcntl`, `hs.msvcrt`, `hs.locked`, `hs.prune`, `hs._remove_free_lock`, `hs._same_file`, `hs.LockTimeout` (all module-level in `ct_hook_store.py`).
 - Produces: `WINDOWS_LOCK` gate + `WindowsLockPathTests` (3 tests) in both copies. Task 4 appends to the same file and must keep byte-identity.
 
-- [ ] **Step 1: Write the class** in `integrations/docker-agent/tests/test_hook_store.py`, immediately BEFORE the `if __name__ == "__main__":` guard (`:148-149`, n16):
+- [x] **Step 1: Write the class** in `integrations/docker-agent/tests/test_hook_store.py`, immediately BEFORE the `if __name__ == "__main__":` guard (`:148-149`, n16):
 
 ```python
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None
@@ -449,12 +449,12 @@ class WindowsLockPathTests(unittest.TestCase):
                  sys.version_info[2]))
 ```
 
-- [ ] **Step 2: Run to verify pass (as POSIX skips)**
+- [x] **Step 2: Run to verify pass (as POSIX skips)**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p "test_hook_store.py" -v`
 Expected: existing tests PASS unchanged; `WindowsLockPathTests` shows `skipped` ×3 (the skip is the PASS condition on POSIX — the real runs happen on the Windows CI legs).
 
-- [ ] **Step 3: Mirror byte-identically** — copy the file over the claude-code copy:
+- [x] **Step 3: Mirror byte-identically** — copy the file over the claude-code copy:
 
 ```bash
 cp integrations/docker-agent/tests/test_hook_store.py integrations/claude-code/tests/test_hook_store.py
@@ -463,12 +463,12 @@ diff -u integrations/docker-agent/tests/test_hook_store.py integrations/claude-c
 
 Expected: `IDENTICAL`.
 
-- [ ] **Step 4: Run claude-code copy**
+- [x] **Step 4: Run claude-code copy**
 
 Run: `cd integrations/claude-code && python3 -m unittest discover -s tests -p "test_hook_store.py" -v`
 Expected: same as Step 2 (skips ×3, rest PASS).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add integrations/docker-agent/tests/test_hook_store.py integrations/claude-code/tests/test_hook_store.py
@@ -484,7 +484,7 @@ git commit -m "test(#106): D3 Windows lock-path pins W-T1/W-T2/W-T3 + _same_file
 - Consumes: `hs.locked`, `hs.prune`, `hs.LockTimeout`, `hs.atomic_write` (unused here — writes are plain, all under the lock).
 - Produces: `test_lock_excludes_across_processes_under_prune` in `HookStoreTests`; module-level `_xproc_worker`, `_xproc_pruner`, `_xproc_read_state`, `_xproc_write_state`, `_xproc_result_path`; env knob `CT_EO_XPROC_ITERS`.
 
-- [ ] **Step 1: Module-level functions** (before `HookStoreTests`; spawn pickles by module reference, so they MUST be module-level). FIRST add `errno`, `json` and `multiprocessing` to the TOP import block (`:6-12`) — imports live at the top, not mid-file (n19; `json` is new to this file, so no `_json` alias is needed):
+- [x] **Step 1: Module-level functions** (before `HookStoreTests`; spawn pickles by module reference, so they MUST be module-level). FIRST add `errno`, `json` and `multiprocessing` to the TOP import block (`:6-12`) — imports live at the top, not mid-file (n19; `json` is new to this file, so no `_json` alias is needed):
 
 ```python
 def _xproc_write_state(path, holder):
@@ -603,7 +603,7 @@ def _xproc_pruner(directory, stop_path):
         time.sleep(0.005)
 ```
 
-- [ ] **Step 2: The test (n17, honest label: this test CHARACTERIZES existing primitives — it passes on its first run; its TDD value is the parse-guard and the fixture, and its real evidence duty starts on the Windows CI legs)** — add `K` parsing and the test to `HookStoreTests`:
+- [x] **Step 2: The test (n17, honest label: this test CHARACTERIZES existing primitives — it passes on its first run; its TDD value is the parse-guard and the fixture, and its real evidence duty starts on the Windows CI legs)** — add `K` parsing and the test to `HookStoreTests`:
 
 ```python
     def test_lock_excludes_across_processes_under_prune(self):
@@ -710,12 +710,12 @@ def _xproc_pruner(directory, stop_path):
 
 Note: `int(raw)` raising `ValueError` on garbage fails the test at once (spec: "a value below 1 or not an integer fails the test at once") — keep it un-wrapped.
 
-- [ ] **Step 3: Run to verify pass locally**
+- [x] **Step 3: Run to verify pass locally**
 
 Run: `cd integrations/docker-agent && python3 -m unittest discover -s tests -p "test_hook_store.py" -k test_lock_excludes_across_processes_under_prune -v`
 Expected: PASS; one `[evidence] xproc P=4 K=50 cycles=200 wall=...` line.
 
-- [ ] **Step 4: Budget smoke (M5 correction: the 15 s cap applies to the DEFAULT K=50 on default-CI legs, not to K=2000)**
+- [x] **Step 4: Budget smoke (M5 correction: the 15 s cap applies to the DEFAULT K=50 on default-CI legs, not to K=2000)**
 
 Step 3's run IS the default-K budget number: record its wall time in the
 Execution log — it must be well under 15 s (D6 Testing item 14); if not,
@@ -730,7 +730,7 @@ Also verify the parse failure:
 Run: `cd integrations/docker-agent && CT_EO_XPROC_ITERS=0 python3 -m unittest discover -s tests -p "test_hook_store.py" -k test_lock_excludes -v 2>&1 | tail -3`
 Expected: FAIL with the "below 1" message.
 
-- [ ] **Step 5: Mirror byte-identically + verify**
+- [x] **Step 5: Mirror byte-identically + verify**
 
 ```bash
 cp integrations/docker-agent/tests/test_hook_store.py integrations/claude-code/tests/test_hook_store.py
@@ -740,7 +740,7 @@ cd integrations/claude-code && python3 -m unittest discover -s tests -p "test_ho
 
 Expected: `IDENTICAL`; claude-code copy PASSes the same way.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add integrations/docker-agent/tests/test_hook_store.py integrations/claude-code/tests/test_hook_store.py
@@ -756,7 +756,7 @@ git commit -m "test(#106): D4 cross-process lock test — holder-state protocol,
 - Consumes: Task 1/2 knobs (`CT_EO_FREE_SESSIONS`, `CT_EO_FREE_CONTEND`), Task 4 knob (`CT_EO_XPROC_ITERS`), D6.4 knobs (`CT_EO_SESSION_SEEDS`, `CT_EO_SCHED_SEEDS`).
 - Produces: dispatch-only workflow; replay mode via `session_seeds` + `sched_seeds` inputs.
 
-- [ ] **Step 1: The workflow** — copy the pinned action SHAs for actions/checkout and actions/setup-python from `.github/workflows/ci.yml` (`:130-137` region) verbatim; set `persist-credentials: false`.
+- [x] **Step 1: The workflow** — copy the pinned action SHAs for actions/checkout and actions/setup-python from `.github/workflows/ci.yml` (`:130-137` region) verbatim; set `persist-credentials: false`.
 
 ```yaml
 name: exactly-once-evidence
@@ -884,7 +884,7 @@ does not hide the other class" — but `!cancelled()` also skips it when the
 RUN is cancelled (e.g. a superseding dispatch), which `always()` would
 not. This is a recorded mechanical deviation, spec-letter vs intent.)
 
-- [ ] **Step 2: YAML sanity + schema lint + no ci.yml change (m-1)**
+- [x] **Step 2: YAML sanity + schema lint + no ci.yml change (m-1)**
 
 `yaml.safe_load` alone accepts structurally-invalid workflows (it passed
 round 2's misplaced `concurrency:`), so ALSO run a schema-aware lint:
@@ -912,7 +912,7 @@ for ci.yml. (If neither lint tool is available and cannot be installed,
 STOP and report — an unlinted workflow file must not ship; record the
 blocker.)
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add .github/workflows/exactly-once-evidence.yml
@@ -923,7 +923,7 @@ git commit -m "ci(#106): D1 dispatch-only evidence workflow — 6 legs, replay i
 
 **Files:** none new; runs + PR body patch.
 
-- [ ] **Step 1: Full docker-agent suite (baseline parity)**
+- [x] **Step 1: Full docker-agent suite (baseline parity)**
 
 ```bash
 cd integrations/docker-agent && python3 -m unittest discover -s tests -v 2>&1 | tail -5
@@ -931,7 +931,7 @@ cd integrations/docker-agent && python3 -m unittest discover -s tests -v 2>&1 | 
 
 Expected: all green (main baseline green). Any failure: stop, root-cause against `0d5af00` before proceeding — no "known flake" hand-waving on this lane (the lane's subject IS flakes).
 
-- [ ] **Step 2: Claude-code copy suite**
+- [x] **Step 2: Claude-code copy suite**
 
 ```bash
 cd integrations/claude-code && python3 -m unittest discover -s tests -p "test_hook_store.py" -v 2>&1 | tail -5
@@ -939,7 +939,7 @@ cd integrations/claude-code && python3 -m unittest discover -s tests -p "test_ho
 
 Expected: PASS, Windows class skipped ×3.
 
-- [ ] **Step 3: Policy gate**
+- [x] **Step 3: Policy gate**
 
 ```bash
 python tools/ct_ci.py policy --base origin/main
@@ -947,7 +947,7 @@ python tools/ct_ci.py policy --base origin/main
 
 Expected: ok — the changed paths are all exempt (`integrations/*/tests/**`) and the workflow file is not version-gated. This confirms D9's "no version bump, no CHANGELOG" claim on the actual tree.
 
-- [ ] **Step 4: Byte-identity final check + status hygiene**
+- [x] **Step 4: Byte-identity final check + status hygiene**
 
 ```bash
 diff -u integrations/docker-agent/tests/test_hook_store.py integrations/claude-code/tests/test_hook_store.py && echo IDENTICAL
@@ -956,9 +956,9 @@ git status --short
 
 Expected: `IDENTICAL`; nothing uncommitted.
 
-- [ ] **Step 5: Drift check (spec §"Drift check: Testing against the decisions")** — walk the spec's Testing items 1-15; each must map to a task step or a CI-leg-only item (W-T1/W-T2/W-T3/evidence line run only on Windows legs). Record the mapping in the Execution log.
+- [x] **Step 5: Drift check (spec §"Drift check: Testing against the decisions")** — walk the spec's Testing items 1-15; each must map to a task step or a CI-leg-only item (W-T1/W-T2/W-T3/evidence line run only on Windows legs). Record the mapping in the Execution log.
 
-- [ ] **Step 6: Push + update PR #127 body** (spec-reviewed note, plan pointer, Step 0 dual-`-k` result, AND the two standing errata from the Execution log — the `[progress]` count erratum and the `!cancelled()`/knobs-gate deviation, round-2 n-f):
+- [x] **Step 6: Push + update PR #127 body** (spec-reviewed note, plan pointer, Step 0 dual-`-k` result, AND the two standing errata from the Execution log — the `[progress]` count erratum and the `!cancelled()`/knobs-gate deviation, round-2 n-f):
 
 ```bash
 git push
@@ -1084,3 +1084,47 @@ recorded here.)
 - Step 6: per the task text, NOTHING committed for Task 0; the ticks +
   this log fold into the branch at the Task 6 docs commit. Task 0 outcome:
   **all green — proceed to Task 1.**
+
+**Execution log — Tasks 1-6, 2026-12-05, subagent-driven (superpowers:subagent-driven-development):**
+
+- Commits: `db502e9` (T1, haiku, $0.019) → `0196c90` (T2, sonnet, $0.333) →
+  `3504d87` (T3, haiku, $0.019) → `19ef493` (T4, sonnet, $0.284 + $0.347
+  resume, cap overrun +$0.147 ledgered) → `63a40b2` (T5, haiku, $0.014 +
+  $0.018 resume). Two mid-task permission blocks (cp grant gap; actionlint
+  grant gap) finished by controller-run gates + same-session resumes;
+  both children correctly refused to improvise. Reviewer finding on the
+  Task-4 K=0 quote (missing `%r` quotes) corrected in the scratch report.
+- Independent reviewer (sonnet, $0.431): **VERDICT: APPROVE** — full-diff
+  conformance vs plan, all suites re-run green (`Ran 19 tests in 27.972s
+  OK`; 13/13 both copies skipped=3; diff -u empty; YAML-OK; actionlint
+  clean), all four controller adjudications ruled sound; findings 1-2
+  MINOR non-blocking (quote verbatim fixed; 3504d87 lacks Co-Authored-By
+  trailer — accepted, plan does not require it).
+- **Task 6 gate receipts (controller-run):** Step 1 full docker-agent
+  suite `Ran 251 tests in 49.998s / OK (skipped=3)` exit 0 (main baseline
+  230 + 21 new tests; ANY-failure rule respected, zero failures). Step 2
+  claude-code copy `Ran 13 tests in 1.160s / OK (skipped=3)` exit 0.
+  Step 3 policy `ok [architecture] / ok [compat] / ok [versions]` exit 0
+  — confirms no version bump / no CHANGELOG needed. Step 4 `diff -u`
+  IDENTICAL, tree clean.
+- **Drift check (Step 5) — spec Testing items → implementation mapping:**
+  1 knob-default → T2 GREEN default run (mode=plain N=40) + T0 Step 1;
+  2 knob-growth → T2 `test_free_lane_range_follows_knob` (40→80);
+  3 knob-parse → T1 KnobParseTests (39/abc/"" reject; 40/400 accept;
+  contend 2/yes reject, 0/1 accept); 4 contend-mode → T2 barrier(n, 30s),
+  switch-interval 1e-5 + restore, errors path + local contend smoke
+  (mode=contend receipts); 5 scheduler-untouched → SeededSchedulerTests
+  unchanged, in the 251-OK run; 6 log-lines → T2 [progress] per-40 +
+  [coverage]/failure carry mode+N (with the spec erratum: one line per
+  shape at N=40); 7-9 W-T1/W-T2/W-T3 → T3 WindowsLockPathTests, CI-leg
+  only (POSIX-skipped locally); 10 POSIX-unchanged → T3 Steps 2/4 +
+  T6 Steps 1-2 skipped=3 receipts; 11 D4 → T4 xproc test, every runner
+  (local P=4 K=50 clean); 12 D4-parse → controller K=0 receipt (exit 1,
+  `CT_EO_XPROC_ITERS='0' is below 1`) + read-verified un-wrapped guard;
+  13 copies-identical → T6 Step 4 diff -u IDENTICAL (re-run per commit);
+  14 budget-D6 → Step M (Task 7) item, CI-leg only — local default-K
+  0.46-0.74s ≪ 15s; 15 baseline-parity → T6 Step 1 (251 OK = 230 + 21,
+  zero failures); 16 no-duplicate → T0 Step 4 grep (zero matches).
+  ALL items map to a landed task step or a CI-leg-only item — no drift.
+- Task 6 Step 6: push + PR #127 body update (with the two standing
+  errata) executed by the controller immediately after this commit.
