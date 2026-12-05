@@ -175,14 +175,18 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                        "error": _worker_error, "notes": notes[:20]}, handle)
 
 
-def _xproc_pruner(directory, stop_path, ready, passes):
+def _xproc_pruner(directory, stop_path, ready, passes, stamps):
     # Drives the same-file retry on POSIX (unlink free lock files); on
     # Windows the removes fail (W-T1) and the files stay. Ladder R2:
     # the pruner reports participation — ready fires after the first
-    # pass, passes counts passes — so the test can PIN that the prune
-    # pressure actually ran instead of passing without it.
+    # pass, passes counts passes. T4c3/Coderabbit: each pass also stamps
+    # its completion time, so the parent can prove a pass OVERLAPPED the
+    # worker window (a count alone cannot — passes after the workers
+    # exited would inflate it).
     while not os.path.exists(stop_path):
         hs.prune(directory, force=True)
+        if passes.value < len(stamps):
+            stamps[passes.value] = time.monotonic()
         passes.value += 1
         if not ready.is_set():
             ready.set()
@@ -332,8 +336,9 @@ class HookStoreTests(unittest.TestCase):
                    for wid in range(p)]
         ready = ctx.Event()
         passes = ctx.Value("i", 0)
+        stamps = ctx.Array("d", 65536)
         pruner = ctx.Process(target=_xproc_pruner,
-                             args=(self.dir, stop_path, ready, passes))
+                             args=(self.dir, stop_path, ready, passes, stamps))
         t0 = time.monotonic()
         hung = []
 
@@ -368,6 +373,7 @@ class HookStoreTests(unittest.TestCase):
             for proc in workers:
                 proc.start()
             passes_before_workers = passes.value
+            worker_window_started = time.monotonic()
             try:
                 # T3-tail fix: ONE shared deadline for all worker joins —
                 # sequential per-worker budgets could cumulatively outlast
@@ -412,6 +418,16 @@ class HookStoreTests(unittest.TestCase):
                                  "pruner died (exitcode=%r)" % pruner.exitcode)
                 self.assertGreater(passes_during_workers, passes_before_workers,
                                    "pruner made no passes while the workers ran")
+                # T4c3/Coderabbit M: prove a pass COMPLETED inside the
+                # worker window (a post-exit pass inflates the count but
+                # its stamp falls outside [window_started, now]).
+                worker_window_ended = time.monotonic()
+                overlapping = any(
+                    worker_window_started < stamps[i] < worker_window_ended
+                    for i in range(int(passes.value)))
+                self.assertTrue(
+                    overlapping,
+                    "no prune pass completed while the workers were running")
             finally:
                 _stop_everything()
             if hung:
@@ -494,7 +510,10 @@ class HookStoreTests(unittest.TestCase):
         # spec classifies the error as infra, never a violation.
         res = self._run_xproc_worker_once(0, "none", pre_marker=True)
         self.assertEqual(res["violations"], 0)
-        self.assertGreaterEqual(res["infra"], 1)
+        # T4c3/Coderabbit: the entry leftover-marker check adds infra 1
+        # and the classifier MUST add its own — require >= 2 so the
+        # classifier branch cannot silently stop counting.
+        self.assertGreaterEqual(res["infra"], 2)
         self.assertEqual(res["done"], 1)
 
     def test_marker_create_error_while_other_holder_is_violation(self):
@@ -565,7 +584,10 @@ class HookStoreTests(unittest.TestCase):
         finally:
             globals()["_xproc_read_state"] = real_read
         self.assertEqual(res["violations"], 0)
-        self.assertGreaterEqual(res["infra"], 2)
+        # T4c3/Coderabbit: entry(1) + classifier(1) infra are already in
+        # the count; the exit guard MUST add its own — require >= 3 so
+        # the exit branch cannot silently stop counting.
+        self.assertGreaterEqual(res["infra"], 3)
         self.assertEqual(res["done"], 1)
 
 

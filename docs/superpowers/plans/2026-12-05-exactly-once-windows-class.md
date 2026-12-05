@@ -1148,6 +1148,15 @@ recorded here.)
   legs — the no-recheck behavior is confirmed live (test fails by design
   when O1 lands). CodeQL success; all 14 open code-scanning alerts
   pre-existing (2026-10-26, none on our files).
+- Task 7 (Step M) measurements happened on PR CI runs, recorded BY COMMIT:
+  the primary record is run `47556396098` on head `4ee51c1` (12/12 legs
+  clean, first Windows W-T1/T2/T3 results, and the D5 window below);
+  push-triggered runs on later ladder-fix heads re-sampled D4 — run
+  `47560966961` on `67f74a1` FULLY GREEN (12/12 legs 0.30-2.61 s,
+  violations=0, prune_calls 45-196 visible on CI; W-T3 evidence line on
+  all 4 Windows legs; win-3.13 free-running lane PASSED — the window is
+  intermittent). The authoritative D4 verdict remains the post-merge D1
+  dispatch (Step 4, owner-gated).
 - **D5 STOP (real window):** `docker-agent (windows-latest, 3.13)` failed
   `fact visible twice in s21: ['f09', 'f12']` — free-running lane, PLAIN
   mode (knobs unset = main's exact pre-lane behavior), seed 21. Per D5:
@@ -1156,6 +1165,11 @@ recorded here.)
   main — the window is evidence FOR the lane design, and it is the first
   CI-caught plain-mode reproduction of #106. Baseline parity formally
   broken pending owner ruling → merge ask HELD FOR OWNER WORD.
+  D5 ROUTING (T4c3/Coderabbit): the window is filed as issue **#128**
+  (full record: lane, mode, seed, assertion, CI run), linked from #106
+  (comment 7445449447). REPLAY OUTCOME: the scheduled replay of the seed-21
+  case requires a post-merge D1 dispatch (workflow_dispatch needs the file
+  on the default branch) — HOLD recorded; it runs on owner word only.
 - Review ladder (owner-directed 3-3 cycle; plan-review convergence counted
   as the satisfied first Opus round): T1.5 rung 1 haiku/high — APPROVE WITH
   NITS ($0.023); both MINORs declined with receipts (infra-not-asserted =
