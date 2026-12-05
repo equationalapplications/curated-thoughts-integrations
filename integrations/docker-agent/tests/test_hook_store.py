@@ -175,19 +175,22 @@ def _xproc_worker(store, marker, state_path, counter_path, directory, wid, k):
                        "error": _worker_error, "notes": notes[:20]}, handle)
 
 
-def _xproc_pruner(directory, stop_path, ready, passes, stamps):
+def _xproc_pruner(directory, stop_path, ready, passes, window_open,
+                  passes_in_window):
     # Drives the same-file retry on POSIX (unlink free lock files); on
     # Windows the removes fail (W-T1) and the files stay. Ladder R2:
     # the pruner reports participation — ready fires after the first
-    # pass, passes counts passes. T4c3/Coderabbit: each pass also stamps
-    # its completion time, so the parent can prove a pass OVERLAPPED the
-    # worker window (a count alone cannot — passes after the workers
-    # exited would inflate it).
+    # pass, passes counts passes. T4c3/Coderabbit: passes that happen
+    # while the parent holds the worker window open count separately
+    # (passes_in_window), proving overlap. Clock stamps are NOT used:
+    # time.monotonic() values are only comparable within one process
+    # (Python docs), and macOS 3.9 spawn children skew against the
+    # parent — a stamp-based overlap check failed there.
     while not os.path.exists(stop_path):
         hs.prune(directory, force=True)
-        if passes.value < len(stamps):
-            stamps[passes.value] = time.monotonic()
         passes.value += 1
+        if window_open.value:
+            passes_in_window.value += 1
         if not ready.is_set():
             ready.set()
         time.sleep(0.005)
@@ -336,9 +339,12 @@ class HookStoreTests(unittest.TestCase):
                    for wid in range(p)]
         ready = ctx.Event()
         passes = ctx.Value("i", 0)
-        stamps = ctx.Array("d", 65536)
-        pruner = ctx.Process(target=_xproc_pruner,
-                             args=(self.dir, stop_path, ready, passes, stamps))
+        window_open = ctx.Value("i", 0)
+        passes_in_window = ctx.Value("i", 0)
+        pruner = ctx.Process(
+            target=_xproc_pruner,
+            args=(self.dir, stop_path, ready, passes, window_open,
+                  passes_in_window))
         t0 = time.monotonic()
         hung = []
 
@@ -372,8 +378,12 @@ class HookStoreTests(unittest.TestCase):
                             "pruner never completed a pass")
             for proc in workers:
                 proc.start()
+            # T4c3/Coderabbit M: open the overlap window AFTER the workers
+            # exist; the pruner counts passes it completes while the
+            # window is open. Clock stamps are not used — see the pruner
+            # comment (cross-process monotonic comparison is invalid).
             passes_before_workers = passes.value
-            worker_window_started = time.monotonic()
+            window_open.value = 1
             try:
                 # T3-tail fix: ONE shared deadline for all worker joins —
                 # sequential per-worker budgets could cumulatively outlast
@@ -393,22 +403,15 @@ class HookStoreTests(unittest.TestCase):
                     if proc.is_alive():
                         proc.terminate()
                         hung.append(wid)
-                # T4c3/Coderabbit M (tightened by T3-delta): pin the
-                # pruner's participation BEFORE the inner finally's
-                # _stop_everything() terminates any live child. The window
-                # ENDS right after the join loop (a pass completing after
-                # the last worker exited must not count); the START bound
-                # is approximate — spawn startup passes inside the window
-                # still count, which is acceptable: they are prune passes
-                # the test legitimately caused. _stop_everything below
-                # stays as the exception-path safety net.
-                worker_window_ended = time.monotonic()
-                try:
-                    passes_during_workers = passes.value
-                    with open(stop_path, "w") as handle:
-                        handle.write("done")
-                except OSError:
-                    passes_during_workers = passes.value
+                # Ladder R2: pin the pruner's participation BEFORE the inner
+                # finally's _stop_everything() terminates any live child —
+                # the pruner must exit cleanly on the stop file and have
+                # completed at least one pass. _stop_everything below stays
+                # as the exception-path safety net.
+                window_open.value = 0
+                passes_during_workers = passes.value
+                with open(stop_path, "w") as handle:
+                    handle.write("done")
                 pruner.join(timeout=10)
                 pruner_clean = not pruner.is_alive()
                 if not pruner_clean:
@@ -420,18 +423,11 @@ class HookStoreTests(unittest.TestCase):
                                  "pruner died (exitcode=%r)" % pruner.exitcode)
                 self.assertGreater(passes_during_workers, passes_before_workers,
                                    "pruner made no passes while the workers ran")
-                # T4c3/Coderabbit M: prove a pass COMPLETED inside the
-                # worker window (a post-exit pass inflates the count but
-                # its stamp falls outside [window_started, window_ended]).
-                # T3-delta: bound the scan by the ARRAY length — the
-                # pruner stops stamping after len(stamps) passes but keeps
-                # counting, and an IndexError here would replace the real
-                # failure message.
-                overlapping = any(
-                    worker_window_started < stamps[i] < worker_window_ended
-                    for i in range(min(int(passes.value), len(stamps))))
-                self.assertTrue(
-                    overlapping,
+                # T4c3/Coderabbit M: prove a pass COMPLETED while the
+                # worker window was open (counted by the pruner itself —
+                # no cross-process clock comparison).
+                self.assertGreater(
+                    passes_in_window.value, 0,
                     "no prune pass completed while the workers were running")
             finally:
                 _stop_everything()
