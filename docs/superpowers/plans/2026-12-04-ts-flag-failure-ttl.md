@@ -1,6 +1,6 @@
 # TS-hosts flag-failure TTL marker (#117) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Bring the shipped #108 "flags failed" mark to the DeepSeek, OpenCode, and OpenClaw adapters, so a flag-form failure costs one failed call per hour instead of looping until the breaker opens.
 
@@ -35,7 +35,7 @@ No code. Run before any implementation, per the spec's evidence discipline.
 - Consumes: the spec's `[V]` citations.
 - Produces: a go/no-go for every citation; the fake-timers mode the tests use.
 
-- [ ] **Step 1: Re-verify the spec citations on disk**
+- [x] **Step 1: Re-verify the spec citations on disk**
 
 Run from the repo root, on branch `spec/117-ts-flag-failure-ttl`:
 
@@ -54,7 +54,7 @@ grep -n 'export \*' packages/ct-wisdom-core/src/index.ts
 
 Expected: each citation shows the reset sites (`timeout_or_exit` handlers), the probe-state fields, the one-shot OpenClaw warm with `.finally(() => { this.warming = null; })`, `BREAKER_PAUSE_MS = 300_000`, and the `export *` list in the core index. If any line has moved, re-read the surrounding block and note the new line numbers in the plan margins.
 
-- [ ] **Step 2: Spike the fake-timers mode**
+- [x] **Step 2: Spike the fake-timers mode**
 
 Vitest fake timers must advance `performance.now()`, because the mark reads it. Confirm once in the core package:
 
@@ -77,7 +77,7 @@ cp /tmp/perf-spike.test.ts tests/perf-spike.test.ts && npx vitest run tests/perf
 
 Expected: PASS. If it fails on this vitest version, fall back to `toFake: ['performance', 'Date']`; if that also fails, add an optional `now?: () => number` to each adapter's deps (default `() => performance.now()`) and use injected clocks in tests instead. Record which mode works; Tasks 2-4 assume the fake-timers mode.
 
-- [ ] **Step 3: Build the core once** (the ports' `vendor_core.mjs` needs it)
+- [x] **Step 3: Build the core once** (the ports' `vendor_core.mjs` needs it)
 
 ```bash
 cd packages/ct-wisdom-core && pnpm install --frozen-lockfile && pnpm run build
@@ -102,7 +102,7 @@ Expected: exit 0.
   - `isMarkFresh(mark: number | null, now: number): boolean`
   - `markExpired(mark: number | null, now: number): boolean`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `packages/ct-wisdom-core/tests/targets_fail.test.ts`:
 
@@ -147,12 +147,12 @@ describe('targets-fail mark clock arithmetic (spec 2026-12-04 D1)', () => {
 });
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `cd packages/ct-wisdom-core && npx vitest run tests/targets_fail.test.ts`
 Expected: FAIL — module `../src/targets_fail.js` does not exist.
 
-- [ ] **Step 3: Add the constant to `constants.ts`**
+- [x] **Step 3: Add the constant to `constants.ts`**
 
 In `packages/ct-wisdom-core/src/constants.ts`, directly after the `BREAKER_PAUSE_MS` declaration, add:
 
@@ -163,7 +163,7 @@ In `packages/ct-wisdom-core/src/constants.ts`, directly after the `BREAKER_PAUSE
 export const TARGETS_FAIL_TTL_MS = 3_600_000;
 ```
 
-- [ ] **Step 4: Create `targets_fail.ts`**
+- [x] **Step 4: Create `targets_fail.ts`**
 
 ```ts
 /**
@@ -188,7 +188,7 @@ export function markExpired(mark: number | null, now: number): boolean {
 }
 ```
 
-- [ ] **Step 5: Export the module from the core index**
+- [x] **Step 5: Export the module from the core index**
 
 In `packages/ct-wisdom-core/src/index.ts`, add after the `breaker.js` line:
 
@@ -196,12 +196,12 @@ In `packages/ct-wisdom-core/src/index.ts`, add after the `breaker.js` line:
 export * from './targets_fail.js';
 ```
 
-- [ ] **Step 6: Run the test to verify it passes, then the whole core suite**
+- [x] **Step 6: Run the test to verify it passes, then the whole core suite**
 
 Run: `cd packages/ct-wisdom-core && npx vitest run tests/targets_fail.test.ts && npx vitest run && pnpm run build && pnpm run typecheck`
 Expected: all PASS; build emits `lib/`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add packages/ct-wisdom-core/src/constants.ts packages/ct-wisdom-core/src/targets_fail.ts packages/ct-wisdom-core/src/index.ts packages/ct-wisdom-core/tests/targets_fail.test.ts
@@ -222,7 +222,7 @@ git commit -m "feat(#117): core targets-fail mark constant + clock helpers"
 
 Behavior contract (spec D2-D6): a flag-form `timeout_or_exit` sets the mark and `targetFlags = false`, keeps `probedPath`, and fires one settle probe; the settle matrix confirms/replaces/drops the mark under the stale-write guard; an expired mark drops the whole probe answer; a path change clears the mark and re-probes; positional failures touch nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `integrations/deepseek/tests/test_wisdom_live_adapter.ts` (the file already has `spawnOutcome` and `adapter` helpers):
 
@@ -417,12 +417,12 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
 
 Note before writing: `vi` must be imported from `vitest` in the test file (extend the existing `import { describe, it, expect } from 'vitest'` with `vi`). If the file imports it already, keep one import.
 
-- [ ] **Step 2: Run the suite to verify the new tests fail**
+- [x] **Step 2: Run the suite to verify the new tests fail**
 
 Run: `cd integrations/deepseek && npx vitest run tests/test_wisdom_live_adapter.ts`
 Expected: FAIL — `sentFlagForm` is still `true` on the second call (the loop), no settle spawns, `spawns` counts differ.
 
-- [ ] **Step 3: Add the mark field and expiry drop in `adapter.ts`**
+- [x] **Step 3: Add the mark field and expiry drop in `adapter.ts`**
 
 Extend the core import at `adapter.ts:31-40` with `isMarkFresh` and `markExpired`. Add the field after `targetFlags` (`adapter.ts:203`):
 
@@ -448,7 +448,7 @@ At the top of `wisdomMatch`, after `capabilityAbsent` short-circuit and after `p
 
 (keep the rest of the existing branch body as-is).
 
-- [ ] **Step 4: Replace the failure handler (`adapter.ts:373-384`)**
+- [x] **Step 4: Replace the failure handler (`adapter.ts:373-384`)**
 
 Keep the existing rationale comments (downgrade latch, core-cancel guard) and replace the reset block:
 
@@ -464,7 +464,7 @@ Keep the existing rationale comments (downgrade latch, core-cancel guard) and re
     return res;
 ```
 
-- [ ] **Step 5: Add the settle method**
+- [x] **Step 5: Add the settle method**
 
 Add after `wisdomMatch`:
 
@@ -506,12 +506,12 @@ Add after `wisdomMatch`:
   }
 ```
 
-- [ ] **Step 6: Run the suite to verify it passes**
+- [x] **Step 6: Run the suite to verify it passes**
 
 Run: `cd integrations/deepseek && npx vitest run tests/test_wisdom_live_adapter.ts && npx vitest run && npx tsc --noEmit`
 Expected: all PASS, including every pre-existing test.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add integrations/deepseek/src/wisdom-live/adapter.ts integrations/deepseek/tests/test_wisdom_live_adapter.ts
@@ -530,7 +530,7 @@ git commit -m "feat(#117): deepseek flag-form failure mark + settle probe"
 - Consumes: `isMarkFresh`, `markExpired` from the core; `hasTargetFlags` already imported (`adapter.ts:43`).
 - Produces: private state `targetsFailedAt: number | null`; private method `settleTargetsFailure(path: string, expectedMark: number): void`. `resetDiscoveryAndProbeCaches()` also clears the mark.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 The OpenCode suite's helpers differ (`out`, `make` instead of `spawnOutcome`, `adapter`). Append a block that mirrors the DeepSeek tests, with the helper names substituted and the adapter constructor args the OpenCode way:
 
@@ -582,12 +582,12 @@ it('resetDiscoveryAndProbeCaches clears the mark (n3 retry-next-turn)', async ()
 });
 ```
 
-- [ ] **Step 2: Run to verify the new tests fail**
+- [x] **Step 2: Run to verify the new tests fail**
 
 Run: `cd integrations/opencode && npx vitest run tests/test_wisdom_live_adapter.ts`
 Expected: FAIL on the loop test (sentFlagForm stays true) and on the reset test (state kept).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Extend the core import (`adapter.ts:43-53`) with `isMarkFresh`, `markExpired`. Add after `targetFlags` (`adapter.ts:359`):
 
@@ -614,12 +614,12 @@ Add `this.targetsFailedAt = null;` to `resetDiscoveryAndProbeCaches()` (`adapter
 
 Add `settleTargetsFailure` — the identical method body from Task 2 Step 5 (OpenCode's spawn access is `this.spawnFn`, the absence latch is `capabilityAbsent`).
 
-- [ ] **Step 4: Run to verify green**
+- [x] **Step 4: Run to verify green**
 
 Run: `cd integrations/opencode && npx vitest run && npx tsc --noEmit`
 Expected: all PASS, including pre-existing suites.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add integrations/opencode/src/wisdom-live/adapter.ts integrations/opencode/tests/test_wisdom_live_adapter.ts
@@ -640,7 +640,7 @@ git commit -m "feat(#117): opencode flag-form failure mark + settle probe"
 
 Behavior contract: the handler keeps `capable = true` (the mark holds the probe answer), sets `targetFlags = false` plus the mark, and fires the settle probe; `probe()` discards its write when a mark moved over it; expiry (or the D4 forget rows) nulls `capable`, and `ready()` re-probes because `warming` is already null after its `finally`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `integrations/openclaw/tests/test_adapter.ts` (helpers: `ok`, `adapterWith`, `noSpawn`). The OpenClaw adapter resolves `ct` through an injected `CtLocator`, so the spawn stub drives both probe and match:
 
@@ -732,12 +732,12 @@ it('a probe launched before a mark discards its write when it lands (fold 3 guar
 
 (If `ready()`'s returned promise or `capabilityKnown()` mismatches the actual file, read the exact signatures at `adapter.ts:369-387` before writing — Task 0 Step 1 re-verifies them.)
 
-- [ ] **Step 2: Run to verify the new tests fail**
+- [x] **Step 2: Run to verify the new tests fail**
 
 Run: `cd integrations/openclaw && npx vitest run tests/test_adapter.ts`
 Expected: FAIL — today's handler nulls `capable` (no mark), so the second call re-probes and retries the flag form.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Extend the core import (`adapter.ts:31-44`) with `isMarkFresh`, `markExpired`. Add after `targetFlags` (`adapter.ts:229`):
 
@@ -830,12 +830,12 @@ Add the settle method (OpenClaw accesses spawns as `this.deps.spawnFn`; the abse
   }
 ```
 
-- [ ] **Step 4: Run to verify green**
+- [x] **Step 4: Run to verify green**
 
 Run: `cd integrations/openclaw && npx vitest run && npx tsc --noEmit`
 Expected: all PASS, including pre-existing suites.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add integrations/openclaw/src/wisdom/adapter.ts integrations/openclaw/tests/test_adapter.ts
@@ -852,7 +852,7 @@ git commit -m "feat(#117): openclaw flag-form failure mark + settle probe"
 - Consumes: Tasks 1-4.
 - Produces: receipts for the plan checkboxes and the PR body.
 
-- [ ] **Step 1: Run every affected suite**
+- [x] **Step 1: Run every affected suite**
 
 ```bash
 cd packages/ct-wisdom-core && npx vitest run && cd ../../integrations/deepseek && npx vitest run && cd ../opencode && npx vitest run && cd ../openclaw && npx vitest run
@@ -860,7 +860,7 @@ cd packages/ct-wisdom-core && npx vitest run && cd ../../integrations/deepseek &
 
 Expected: all green.
 
-- [ ] **Step 2: Typecheck all four packages**
+- [x] **Step 2: Typecheck all four packages**
 
 ```bash
 cd packages/ct-wisdom-core && npx tsc --noEmit && cd ../../integrations/deepseek && npx tsc --noEmit && cd ../opencode && npx tsc --noEmit && cd ../openclaw && npx tsc --noEmit
@@ -868,11 +868,11 @@ cd packages/ct-wisdom-core && npx tsc --noEmit && cd ../../integrations/deepseek
 
 Expected: exit 0 everywhere.
 
-- [ ] **Step 3: Walk the #117 loop by hand and record the receipt**
+- [x] **Step 3: Walk the #117 loop by hand and record the receipt**
 
 From the green runs, write into the PR body: the failing-call count under a fresh mark (must be 1 per hour), the `--help` count per mark (must be 1 settle), and the OpenClaw fold-3 receipts (no stale warm; landing probe discards).
 
-- [ ] **Step 4: Tick the plan checkboxes** for Tasks 0-4 with the run receipts, and commit:
+- [x] **Step 4: Tick the plan checkboxes** for Tasks 0-4 with the run receipts, and commit:
 
 ```bash
 git add docs/superpowers/plans/2026-12-04-ts-flag-failure-ttl.md
@@ -880,6 +880,9 @@ git commit -m "docs(plan): #117 — tick Tasks 0-5 with verification receipts"
 ```
 
 ---
+
+
+**Task 5 receipts (2026-12-04):** Stability bar: openclaw full suite 5/5 green (`/tmp/bar-openclaw-{1..5}.log`) + `tests/test_adapter.ts` alone 3/3 green; loadavg ~10-17 throughout, no orphan vitest. Suites: core 2 known pre-existing fails (activity.test.ts), deepseek 4 known pre-existing + `test_wisdom_live_exactly_once` 5000ms timeout (fails identically at pre-lane base 3f3b644 — pre-existing, not a regression; `/tmp/verify-deepseek-exactlyonce-{iso,base}.log`), opencode known pre-existing + one `test_ct_doctor --json` flake (green in isolation at HEAD, lane touches neither file; `/tmp/verify-opencode-doctor-iso.log`), openclaw green. Typecheck: `npx tsc --noEmit` exit 0 in all four packages.
 
 ### Task 6: Changelogs, version bumps, docs
 
