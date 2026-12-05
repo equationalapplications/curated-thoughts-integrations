@@ -369,6 +369,12 @@ class HookStoreTests(unittest.TestCase):
                 proc.start()
             passes_before_workers = passes.value
             try:
+                # T3-tail fix: ONE shared deadline for all worker joins —
+                # sequential per-worker budgets could cumulatively outlast
+                # the workflow's 45-minute job cap and lose the D5
+                # evidence output.
+                join_budget = 60 + (k * p) // 10
+                deadline = time.monotonic() + join_budget
                 for wid, proc in enumerate(workers):
                     # m15: a hung worker must not hold a CI leg (ci.yml sets
                     # no timeout-minutes; GitHub's default is 360 min). T4c3
@@ -377,7 +383,7 @@ class HookStoreTests(unittest.TestCase):
                     # per cycle; 60 s base + 0.1 s per scheduled cycle gives
                     # ~3x headroom at K=2000/P=4 without letting a genuinely
                     # dead worker hold the job).
-                    proc.join(timeout=60 + (k * p) // 10)
+                    proc.join(timeout=max(0, deadline - time.monotonic()))
                     if proc.is_alive():
                         proc.terminate()
                         hung.append(wid)
@@ -409,7 +415,8 @@ class HookStoreTests(unittest.TestCase):
             finally:
                 _stop_everything()
             if hung:
-                self.fail("worker(s) %r hung past 300 s" % (hung,))
+                self.fail("worker(s) %r hung past %d s (shared budget)"
+                          % (hung, join_budget))
             results = {}
             for wid, proc in enumerate(workers):
                 # n-2 (round-4): read the result file IF IT EXISTS before
