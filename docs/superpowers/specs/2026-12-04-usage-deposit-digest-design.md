@@ -1,0 +1,273 @@
+# The usage-skill deposit rules and the executive digest — design
+
+**Date:** 2026-12-04
+**Status:** Draft — awaiting owner review
+**Branch:** spec/98-usage-deposit-digest
+**Priority:** normal
+**Issue:** #98
+
+Evidence marks: `[V]` = read on disk in this lane tree at `cf9f00a`
+(`origin/main` at lane open, PR #121 merged). Citations into
+curated-thoughts are marked `[CT]` and were verified live at that repo's
+`origin/main` @ `9492cda1` on 2026-12-04 (merge commit of PR #438, the
+#346 implementation). The plan's Step 0 re-verifies each citation before
+code is written.
+
+**Gate note.** Issue #98 was whole-requeued behind curated-thoughts#346
+(owner ruling 2026-12-02, msg 1577693538823577711; re-affirmed 2026-12-04,
+msg 1578420899298934906, gate condition = PR #438's merge). CT PR #438
+merged 2026-12-05T00:15:24Z at `9492cda1`; CT #347 shipped earlier
+(working-memory, v3.13.0). Both dependencies of #98 are now live, and the
+owner directed this pickup. This spec covers the issue's full scope and
+proposes a split where CT-side ground truth is missing (§B, §Open
+questions).
+
+## Problem
+
+Each integration ships a `usage` skill that teaches the agent how to use
+Curated Thoughts safely. It says how to read and how to write, but not
+**where** each kind of writing belongs. Today an agent can deposit a
+session record beside a real lesson, and the Librarian then extracts
+bookkeeping ("merged PR #X, stopped at step 3") into the wisdom layer,
+where it stays forever. The reverse loss also exists: a lesson written
+only inside a session handoff is never promoted, because the working
+memory never feeds the Librarian.
+
+Issue #98 rules where things go (owner rulings, 2026-11-13, recorded on
+the issue), and adds one new duty for an executive agent: give the owner
+a short digest of the contradiction report, where the owner works, only
+when there is something new.
+
+Nothing is implemented yet. This spec is the first pass.
+
+## Ground truth: what CT ships today (the skill only points at it)
+
+- **Working memory is a configured vault folder, not a fixed name.** The
+  owner tiers a folder `chunks-only` with `ingest.folder_tiers` and gives
+  it an age with `ingest.folder_ages` (days). Chunks-only folders are
+  searchable and the Librarian extracts nothing from them; after the age,
+  their chunks drop out of search. The file stays in the vault and in git
+  (`specs/2026-11-13-working-memory-age/spec.md` §1-§3 [CT], shipped
+  v3.13.0).
+- **The folder name is a CTI convention, and one vault path is a trap.**
+  CT decided at OQ1 (owner, 2026-11-13): no code default in CT; the
+  convention belongs to CTI. CT's vault walker prunes a root-level
+  `records/` folder from ingestion — `records` is an excluded root dir,
+  pruned at depth 1 only, and deeper same-named dirs are ordinary content
+  (`walk_vault.rs:293-298`, `EXCLUDED_ROOT_DIRS` [CT]). So a working
+  memory at plain `records/` would never be searchable. CT's own example
+  uses `documents/records` (`specs/2026-11-13-working-memory-age/spec.md`
+  §3.6 [CT]). The skill must name an ingestible prefix.
+- **Lessons and decisions deposit through CT's own deposit tools.** The
+  MCP sidecar exposes `wisdom_deposit` (append-only fact file under
+  `immutable-source-files/agents/`, with an optional `kind` of rule,
+  decision, lesson, or trap) and `wisdom_deposit_status`
+  (`src-tauri/src/mcp_server.rs` tool registry [CT]). The CLI twin is
+  `ct wisdom deposit --path --title --body [--tag]... [--repo-path]
+  [--kind rule|decision|lesson|trap] [--yes]` (`tools/src/bin/ct.rs:449-479`
+  [CT]).
+- **A correction from the person is a supersession with attribution.**
+  The MCP tool `wisdom_propose_supersession` gained attribution params in
+  PR #438 (W6); the CLI twin is `ct wisdom propose-supersession
+  --ref <token>|--fact-id <id> --title --body --reason
+  --attributed-speaker <who> --attribution-kind verbatim|restated_at_direction
+  --attribution-source <handle> --yes` (`tools/src/bin/ct.rs:482-508` [CT];
+  the three attribution flags come together or not at all). CT's judge
+  gives the person's correction precedence, so it takes effect at once
+  (newest statement wins, #346 W1-W5 [CT]).
+- **The signature that protects a correction is app-only.** The list of a
+  person's corrections that await a signature is `signature_list`
+  (`src-tauri/src/db/queue.rs:491-513`, W6.2 [CT]), surfaced in the app's
+  QueueMode. Signing happens in the Curated Thoughts app. This is exactly
+  what the issue rules: out of scope here, no signing screen is built.
+- **The contradiction report is app-only.** `contradiction_report_cmd`
+  serves the app's Timeline tab (`src-tauri/src/timeline_api.rs:17-27`,
+  W8.2 [CT]). The reverse command's doc comment states the ruling
+  directly: "App-only: no MCP or CLI surface (DD11)"
+  (`timeline_api.rs:29` [CT]). The agent-facing MCP surface is 17 tools
+  (`src-tauri/src/mcp_server.rs` [CT]); none of them reads the report or
+  the signature list.
+- **Five active ports.** The integrations that ship skills are
+  claude-code, deepseek, hermes, openclaw, and opencode. docker-agent
+  ships no usage skill and was untouched by the #97 lane (PR #121
+  precedent). This lane follows the same five-port set.
+
+## Design
+
+### A. Deposit placement rules — in scope, unblocked
+
+Each port's usage skill (`integrations/<port>/skills/curated-thoughts-usage/SKILL.md`,
+named `usage` in claude-code) gains one new section, **"Where things go"**,
+after the existing "Writing" section. The section is instructions only;
+every mechanism it names is CT's own, never reimplemented (INTENT rule 7).
+
+The section teaches three placements, in the issue's ruled order:
+
+1. **Session records and handoffs go to the working-memory folder.** The
+   skill states the convention and its one configuration pair:
+   `ingest.folder_tiers` set to `chunks-only` on the folder's prefix, and
+   `ingest.folder_ages` set to the folder's age in days. CT makes the
+   folder searchable and extracts nothing from it. The skill names the
+   convention prefix **`documents/records/`** and warns about the trap:
+   a plain root-level `records/` folder is pruned from ingestion by CT's
+   vault walker, so it never becomes searchable. It also states what
+   working memory never does: a lesson left only inside a handoff is
+   never promoted to a fact.
+2. **Lessons and decisions are deposited as their own notes at the end of
+   a session**, in the normal deposit folder (`immutable-source-files/agents/`),
+   through `wisdom_deposit` (MCP) or `ct wisdom deposit --kind` (CLI),
+   so the Librarian reads them. The skill names the kinds that exist:
+   rule, decision, lesson, trap. It sets the timing rule: deposit at
+   session end, not mid-stream.
+3. **A correction from the person is deposited as a correction note**,
+   through `wisdom_propose_supersession` (MCP) or `ct wisdom
+   propose-supersession` (CLI) with the three attribution flags filled
+   from the person's own words, naming the statement it replaces. The
+   skill states the two-step effect: the correction takes effect at once,
+   because the newest statement wins; it becomes protected only when the
+   person signs it in the Curated Thoughts app. The agent never signs,
+   never builds a signing surface, and never treats an unsigned
+   correction as weaker than a signed one for precedence.
+
+Each port's skill section is identical in substance. Only the frontmatter
+and prose voice match the port's existing skill conventions, as the #97
+lane did for the areas skill.
+
+### B. The executive digest — ruled, but its read surface does not exist
+
+The issue's items 4-5 rule the digest: the full record (retired
+statements with what replaced them, promotions, partial conflicts,
+corrections awaiting a signature) is a list in the Curated Thoughts app;
+the executive agent gives a short digest where the person works, at most
+once a day, skipped when nothing changed, sized by Rule 14's dial (the
+rhythm is ruled in the issue's first comment).
+
+The ground truth blocks the agent side of that ruling: both reads the
+digest needs — the contradiction report and the corrections-awaiting-
+signature list — are app commands only. CT's #346 design decision DD11
+put them there on purpose. No CLI subcommand and no MCP tool reads them
+today, and CTI cannot add one: integration code writes nothing to the
+brain and the digest only reads, but there is nothing for it to read
+through.
+
+This spec therefore ships item 4-5's **agent-side half as a follow-up
+lane**, not as dead instructions. It does not create an executive skill
+pointing at a command that does not exist. The follow-up lane needs two
+pieces, in order:
+
+1. A curated-thoughts issue asking for one read-only, agent-facing
+   surface over the report (a `ct wisdom contradictions --json` CLI read
+   or an MCP tool — CT's lane to choose, consistent with DD11's
+   app-only ruling for the *write* paths). The signature list can ride
+   the same surface or stay app-only, with the digest naming it as
+   "see the app" for that one row type.
+2. A CTI lane that adds the executive skill (new
+   `curated-thoughts-executive` skill beside the existing four on all
+   five ports) with the digest rules: read through the read-only
+   surface, tell the person what is new, at most once a day, skip when
+   nothing changed, size by Rule 14's dial.
+
+The owner rules the split (§Open questions, OQ-1). If the owner prefers
+to hold the whole issue until CT ships the surface, this spec ships
+nothing and stays parked; the deposit rules lose nothing by waiting, but
+they are fully unblocked today.
+
+## Files changed (the whole PR)
+
+- `integrations/claude-code/skills/usage/SKILL.md` — gains the
+  "Where things go" section.
+- `integrations/deepseek/skills/curated-thoughts-usage/SKILL.md` — same.
+- `integrations/hermes/skills/curated-thoughts-usage/SKILL.md` — same.
+- `integrations/openclaw/skills/curated-thoughts-usage/SKILL.md` — same.
+- `integrations/opencode/skills/curated-thoughts-usage/SKILL.md` — same.
+- `integrations/<port>/integration.yaml` — one minor version bump per
+  port (five bumps), per the tag-release lifecycle.
+- `integrations/<port>/CHANGELOG.md` — one section per port describing
+  the new deposit-placement guidance.
+- READMEs that enumerate skills per port, if any list the usage skill's
+  coverage — checked at plan time; the #97 lane touched them for the
+  areas skill, so the same pass applies here.
+
+docker-agent is untouched: it ships no usage skill (PR #121 precedent).
+
+The executive skill (§B) lands in a follow-up lane, not this PR.
+
+## Test plan
+
+1. **Policy gates.** `python3 tools/ct_ci.py policy --base origin/main`
+   passes (G-POLICY). Tag-drift check passes (`tests/tools/test_check_tag_drift.py`).
+2. **Per-port suites.** The five ports' unit suites pass at the bump
+   heads. The skill change is content-only; no port's suite asserts usage
+   skill prose today (verified: `tests/tools/` pins no skill text except
+   the version/policy gates), so no test rewrite is expected — the plan
+   re-verifies this claim per port.
+3. **Content parity check.** A new lightweight check (or a plan-time
+   manual diff) verifies the five skill sections carry the same three
+   placements and the same two config keys, mirroring how the #97 lane
+   kept the areas skill sections in parity.
+4. **Citation re-verification.** The plan's Step 0 re-verifies every
+   `[CT]` citation against CT `origin/main` before any skill text is
+   written (ct-spec-authoring ground truth: cite path/file verification).
+5. **Releases.** After merge, one `*-v*` tag per port per the
+   `cti-tag-release-lifecycle` SOP: version triple agreement
+   (integration.yaml / CHANGELOG / README), 2-asset release, notes =
+   CHANGELOG head, sha256 verified.
+
+## Alignment with INTENT.md
+
+- **Rule 7 (agents deposit through CT's own tools).** Every mechanism the
+  skill names is CT's own deposit path (`wisdom_deposit`,
+  `wisdom_propose_supersession`, and their CLI twins). Integration code
+  writes nothing to the brain; the digest, when it lands, only reads.
+- **Out of scope stays out of scope.** No review or signing screen is
+  built. Signing happens in the Curated Thoughts app; the skill only
+  names it.
+- **Rule 13 and rule 14 (routing and the dial).** Covered by #96, per the
+  issue. The digest's sizing rule points at Rule 14's dial without
+  redefining it.
+- **CTI owns conventions.** The working-memory folder name is a
+  convention, and CT's own working-memory spec assigns that convention to
+  CTI (OQ1, owner 2026-11-13). This skill is the carrier. CT code keeps
+  no hard-coded folder name from this lane.
+- **From one agent to a team.** The executive digest is the first
+  executive-agent duty in this repo's story (INTENT, "From one agent to a
+  team"). Shipping its rules later, against a real read surface, keeps
+  the story honest; shipping dead instructions now would not.
+
+## Rejected alternatives
+
+- **Ship the executive skill now, pointing at the app.** An agent cannot
+  drive the app's Timeline tab. The skill would instruct a read that
+  cannot happen, and every port would carry dead text until CT shipped a
+  surface. Rejected.
+- **Add the contradiction read to the MCP sidecar from CTI.** CTI writes
+  no brain code; the sidecar ships from curated-thoughts. A CTI PR cannot
+  add a CT tool. Rejected.
+- **Hard-code `records/` as the working-memory folder.** CT's walker
+  prunes a root-level `records/` folder from ingestion, so the ruling's
+  "CT makes them searchable" would silently fail. The convention is
+  `documents/records/`. Rejected.
+- **Have the skill tell the agent to deposit session records as wisdom
+  facts instead.** This is the exact failure #347 exists to stop:
+  bookkeeping facts pollute the wisdom layer forever. Rejected.
+- **Fold the digest and the deposit rules into two separate PRs from the
+  start.** The deposit rules are a small, complete, owner-ruled unit; the
+  digest waits on a CT lane with its own schedule. One PR per unblocked
+  pass (the #116 precedent) covers this PR; the digest gets its own when
+  its gate opens. Rejected folding them into one forever-PR.
+
+## Open questions for the owner
+
+- **OQ-1. The split.** Ship the deposit-placement rules now (this spec's
+  §A, five ports, five minor bumps) and file the curated-thoughts issue
+  for the digest's read surface, with the executive skill as a follow-up
+  CTI lane — recommended; the deposit half is fully unblocked and the
+  digest half has no read surface to point at. Alternative: hold the
+  whole #98 until CT ships the surface, and park this spec.
+- **OQ-2. The working-memory prefix.** The skill names
+  `documents/records/` as the convention prefix (CT's own example,
+  ingestible). EA's own vaults in practice keep session records under a
+  root-level `records/`, which CT prunes from search. The skill teaches
+  the convention; it does not migrate anyone's vault. If the owner wants
+  a different prefix (or wants the skill to stay prefix-agnostic and only
+  teach the configuration pair), the section changes one sentence.
