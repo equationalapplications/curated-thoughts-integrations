@@ -29,7 +29,6 @@
 import {
   EXCLUDE_MAX,
   hasTargetFlags,
-  isMarkFresh,
   markExpired,
   marker,
   validId,
@@ -235,6 +234,13 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   private targetsFailedAt: number | null = null;
   /** The path whose `--help` probe produced the current answer (spec 2026-12-04 D6). */
   private probedPath: string | null = null;
+  /**
+   * Bumped by every drop of the probe answer (reset, expiry). A probe captures
+   * it at launch and discards its writes when it has changed, so a probe that
+   * was in flight across a drop can never overwrite the fresh state (spec
+   * 2026-12-04 D3/D6, rung-2 fold).
+   */
+  private probeEpoch = 0;
   private warming: Promise<void> | null = null;
 
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
@@ -373,6 +379,15 @@ export class OpenClawWisdomAdapter implements HostAdapter {
    * at prompt time; concurrent callers share one attempt. Never throws.
    */
   ready(signal?: AbortSignal): Promise<void> {
+    if (markExpired(this.targetsFailedAt, performance.now())) {
+      // Expired (or future-dated): drop the answer here too, so the warm
+      // re-probes even on the activity path (which calls ready() without a
+      // budget and outside the match — spec 2026-12-04 D5, rung-2 fold).
+      this.targetsFailedAt = null;
+      this.capable = null;
+      this.targetFlags = null;
+      this.probeEpoch += 1;
+    }
     if (this.capable !== null) return Promise.resolve();
     // A caller that STARTS the warm passes its signal to the probe; later
     // callers share the in-flight attempt.
@@ -389,15 +404,20 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     return this.warming;
   }
 
-  /** True once `ct wisdom match` is known present or absent. */
+  /** True once `ct wisdom match` is known present or absent and no mark is expired. */
   capabilityKnown(): boolean {
-    return this.capable !== null;
+    // An expired mark means the stored answer is stale: report it unknown so
+    // the activity warm (activity.ts: capabilityKnown) re-probes OUTSIDE the
+    // match budget instead of leaving the re-probe inside wisdomMatch
+    // (spec 2026-12-04 D5, rung-2 fold).
+    return this.capable !== null && !markExpired(this.targetsFailedAt, performance.now());
   }
 
   /** null when probed (capable decided), else the outcome that stopped it. */
   private async probe(path: string, signal?: AbortSignal): Promise<MatchOutcome | null> {
     if (this.capable !== null) return null;
     const expectedMark = this.targetsFailedAt;
+    const epoch = this.probeEpoch;
     const probe = await this.deps.spawnFn({
       command: path,
       args: ['wisdom', 'match', '--help'],
@@ -406,9 +426,11 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     });
     if (signal?.aborted) return 'spawn'; // abandoned: decide nothing
     if (probe.spawnError || probe.timedOut) return 'spawn';
-    // A mark set (or moved) while this probe ran owns the state; discard
-    // this answer (spec 2026-12-04 D6, owner fold 3).
-    if (this.targetsFailedAt !== expectedMark) return null;
+    // A drop (reset, expiry: epoch) or a mark set/moved while this probe ran
+    // owns the state; discard this answer (spec 2026-12-04 D6, owner fold 3;
+    // rung-2 fold adds the epoch so a probe launched before a drop cannot
+    // overwrite the fresh state).
+    if (this.probeEpoch !== epoch || this.targetsFailedAt !== expectedMark) return null;
     // Non-zero exit: deterministic absence (CT < 3.3.0), latched OFF.
     this.probedPath = path;
     this.capable = probe.code === 0;
@@ -428,10 +450,12 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
     if (markExpired(this.targetsFailedAt, performance.now())) {
       // Expired (or future-dated): drop the whole probe answer so ready()
-      // re-probes on this same call (spec 2026-12-04 D5, D6).
+      // re-probes on this same call (spec 2026-12-04 D5, D6; rung-2 fold
+      // moves the re-probe out of the match budget via capabilityKnown).
       this.targetsFailedAt = null;
       this.capable = null;
       this.targetFlags = null;
+      this.probeEpoch += 1;
     }
     if (this.capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
     await this.ready(); // the shared in-flight warm: one probe, never a second
@@ -446,6 +470,7 @@ export class OpenClawWisdomAdapter implements HostAdapter {
       this.probedPath = null;
       this.capable = null;
       this.targetFlags = null;
+      this.probeEpoch += 1;
       await this.ready();
       const fresh = this.capable;
       if (fresh === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
@@ -465,16 +490,17 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     const res = await coreWisdomMatch(path, query, max, exclude, this.deps.spawnFn, signal, opts);
     // Reset only when the flag form was actually sent; a positional fallback
     // timeout no longer implicates the flags (approved spec 2026-11-30
-    // §Rule 3, r1 Addendum). A ct downgraded in place must not keep sending
-    // the flag form it now rejects, so the capability and the flag answer
-    // are both dropped with the probe (the next ready() re-probes; the cost
-    // is one `--help` spawn). Not after a core cancel: a child that exited
-    // non-zero inside the close grace as the cancel fired says nothing about
-    // the capability, and the re-probe would spend the next query's budget.
-    // A `cwd_gone` launch failure says nothing either and keeps both.
+    // §Rule 3, r1 Addendum). The failure RECORDS a "flags failed" mark (D3)
+    // and keeps the probe answer: capable is KEPT, targetFlags goes false, so
+    // no re-probe and no flag retry until the TTL — one settle probe decides
+    // the stored answer (settleTargetsFailure), and the breaker no longer
+    // opens from this cause alone. Not after a core cancel: a child that
+    // exited non-zero inside the close grace as the cancel fired says nothing
+    // about the capability, and the mark would spend the next query's budget.
+    // A `cwd_gone` launch failure says nothing either and touches nothing.
     // sentFlagForm true implies a target was requested (core derives it from
     // opts?.kind — packages/ct-wisdom-core/src/match.ts), so this gates the
-    // reset on a genuine flag-form call.
+    // mark on a genuine flag-form call.
     if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
       // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).
@@ -571,8 +597,17 @@ export class OpenClawWisdomAdapter implements HostAdapter {
 
   resetDiscoveryAndProbeCaches(): void {
     this.deps.locator.invalidate();
+    // The mark goes WITH the caches (rung-2 MAJOR fold, spec D3/D6): a reset
+    // on any spawn outcome must not leave a mark whose stale probe answer a
+    // fresh probe would then overwrite. probeEpoch invalidates any probe that
+    // was already in flight across this drop. The absence latch (`capable ===
+    // false`) is kept: the binary answered, and a spawn-class reset says
+    // nothing about it.
     if (this.capable === true) this.capable = null;
     if (this.targetFlags !== null) this.targetFlags = null;
+    this.targetsFailedAt = null;
+    this.probedPath = null;
+    this.probeEpoch += 1;
   }
 
   wisdomMatchAbsent(): boolean {

@@ -4,11 +4,11 @@
 
 ## 0.9.0 — 2026-12-04
 
-- Added: a flag-form `timeout_or_exit` records a "flags failed" mark: the
-  adapter sends the positional form for one hour (`TARGETS_FAIL_TTL_MS`), one
-  `ct wisdom match --help` settle probe decides the stored answer, the reset
-  is narrowed to flag-form failures, and the breaker no longer opens from
-  this cause alone (#117).
+- Added: a flag-form `timeout_or_exit` records a "flags failed" mark instead
+  of resetting the probe caches: the adapter sends the positional form for one
+  hour (`TARGETS_FAIL_TTL_MS`), one `ct wisdom match --help` settle probe
+  decides the stored answer, and the breaker no longer opens from this cause
+  alone (#117).
 
 ## 0.8.0 — 2026-12-04
 

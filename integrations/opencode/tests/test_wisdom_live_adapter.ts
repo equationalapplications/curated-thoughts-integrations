@@ -668,12 +668,54 @@ describe('activity target flags with downgrade re-probe', () => {
     }
   });
 
-  it('two concurrent first calls: the probe count is today\'s (no cross-call dedup)', async () => {
+  it("two concurrent first calls: the probe count is today's (no cross-call dedup)", async () => {
     const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
     const log: SpawnRecord[] = [];
     const a = adapterWith(fakeCt(state, log));
     await Promise.all([a.wisdomMatch('q1', 1, []), a.wisdomMatch('q2', 1, [])]);
     expect(log.filter(isHelp)).toHaveLength(2);
+  });
+
+  it('a concurrent first-call probe does not cache targetFlags over a fresh mark (#117 stale-write guard)', async () => {
+    // A and B both probe as first calls (deferred `--help` promises gate the
+    // interleave). A lands first, sends the flag form, and marks; B's probe
+    // lands after the mark moved — it must write nothing, so B goes
+    // positional and the mark's positional bound holds (rung-2 MINOR fold).
+    const root = realRoot();
+    try {
+      let helpCount = 0;
+      let releaseA!: () => void;
+      let releaseB!: () => void;
+      const gateA = new Promise<void>((r) => { releaseA = r; });
+      const gateB = new Promise<void>((r) => { releaseB = r; });
+      const spawn: SpawnFn = (spec) => {
+        if (spec.args[2] === '--help') {
+          helpCount += 1;
+          const gate = helpCount === 1 ? gateA : helpCount === 2 ? gateB : Promise.resolve();
+          return gate.then(() => out({ stdout: HELP_WITH_FLAGS }));
+        }
+        if (/^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '')) {
+          return Promise.resolve(out({ code: 1 })); // the flag form fails → mark
+        }
+        return Promise.resolve(out({ stdout: '{"entries": [], "corrections": []}' }));
+      };
+      const a = adapterWith(spawn);
+      const pA = a.wisdomMatch('qa', 1, [], undefined, { kind: 'path', root });
+      const pB = a.wisdomMatch('qb', 1, [], undefined, { kind: 'path', root });
+      await new Promise((r) => setTimeout(r, 0)); // both calls parked on their gated probes
+      releaseA();
+      const resA = await pA; // A: probe writes flags → flag form fails → mark (settle fires, help #3)
+      expect(resA.sentFlagForm).toBe(true);
+      releaseB();
+      const resB = await pB; // B lands under the fresh mark: writes nothing → positional
+      expect(resB.sentFlagForm).toBe(false);
+      await new Promise((r) => setTimeout(r, 0)); // the settle lands and confirms the mark
+      const resC = await a.wisdomMatch('qc', 1, [], undefined, { kind: 'path', root });
+      expect(resC.sentFlagForm).toBe(false); // the mark's positional bound holds
+      expect(helpCount).toBe(3); // A's probe + B's probe + A's settle — B cached nothing extra
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('positional fallback timeout does NOT reset the probe caches (sentFlagForm false)', async () => {

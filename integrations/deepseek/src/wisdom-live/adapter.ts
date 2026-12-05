@@ -29,7 +29,6 @@ import {
   onUserTurn as coreOnUserTurn,
   wisdomMatch as coreWisdomMatch,
   hasTargetFlags,
-  isMarkFresh,
   markExpired,
   type HostAdapter,
   type Ledger,
@@ -345,6 +344,10 @@ export class DshWisdomAdapter implements HostAdapter {
       // exits 0 (Hermes ct_wisdom_live.has_match_capability parity), once
       // per accepted path (OpenCode parity): a per-call probe would spend a
       // second spawn out of the same 3 s budget on every query.
+      // Stale-write guard (rung-2 MINOR fold, spec D3): capture the mark
+      // before the await; a mark set by a concurrent call while this probe
+      // ran owns the state, so this landing writes nothing.
+      const expectedMark = this.targetsFailedAt;
       const probe = await this.spawnFn({
         command: path,
         args: ['wisdom', 'match', '--help'],
@@ -352,9 +355,11 @@ export class DshWisdomAdapter implements HostAdapter {
         ...(signal ? { signal } : {}),
       });
       if (probe.spawnError) return { outcome: 'spawn', sentFlagForm: false };
-      // A probe that passed is cached even if an abort lands right after it.
+      // A probe that passed is cached even if an abort lands right after it —
+      // but never over a mark that moved while it ran.
+      const markMoved = this.targetsFailedAt !== expectedMark;
       const passed = probe.aborted !== true && !probe.timedOut && probe.code === 0;
-      if (passed) {
+      if (passed && !markMoved) {
         this.probedPath = path;
         // Whether the ct understands the `--<kind>=<query>` target form: read
         // from the same help output, cached alongside the path.
@@ -369,8 +374,9 @@ export class DshWisdomAdapter implements HostAdapter {
       if (probe.timedOut) return { outcome: 'timeout_or_exit', sentFlagForm: false };
       if (!passed) {
         // Deterministic absence of the subcommand: latch OFF for the process
-        // (n3 retry-next-turn does not apply — the binary answered).
-        this.capabilityAbsent = true;
+        // (n3 retry-next-turn does not apply — the binary answered). Skipped
+        // when the mark moved: the fresh mark owns the state.
+        if (!markMoved) this.capabilityAbsent = true;
         return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
     }
@@ -383,14 +389,16 @@ export class DshWisdomAdapter implements HostAdapter {
           }
         : undefined;
     const res = await coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal, opts);
-    // A failed match re-probes on the next call: a ct that lost `wisdom
-    // match` in place (a downgrade at the same path) then latches quietly
-    // instead of charging the breaker on every query. This failure itself
-    // still counts once: an exit code cannot tell "unknown command" from
-    // any other usage error reliably.
+    // A confirmed flag-form `timeout_or_exit` records the "flags failed" mark
+    // and keeps the probe answer (spec 2026-12-04 D3): no re-probe, no flag
+    // retry until the TTL; the settle probe decides the stored answer. The
+    // pre-#117 any-failure re-probe (which quietly latched OFF on an in-place
+    // downgrade surfaced through positional failures) is gone — recorded as
+    // an accepted residual in the spec, not coded: under the mark, positional
+    // failures (including every user turn) never re-probe.
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
-    // re-probe would spend the next query's budget.
+    // mark would spend the next query's budget.
     if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
       // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
       // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).

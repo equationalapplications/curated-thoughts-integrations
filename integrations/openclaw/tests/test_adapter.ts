@@ -662,7 +662,13 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     }
   });
 
-  it('a probe launched before the mark moved discards its write when it lands (fold 3 guard)', async () => {
+  it("after a reset, the fresh probe's answer stands: the in-flight settle lands as a no-op (rung-2 MAJOR fold)", async () => {
+    // Reset now clears the mark AND bumps the epoch. The settle launched
+    // before the reset carries expectedMark m1, which the reset turned into
+    // null — its landing is a no-op. The fresh probe launched after the reset
+    // captured the new epoch and the null mark, so its answer legitimately
+    // stands (pre-fold: the kept m1 made the settle land for real and the
+    // probe's write get discarded — capabilityKnown stayed false).
     vi.useFakeTimers({ toFake: ['performance'] });
     const root = realRoot117('ocl-ttl-guard-');
     try {
@@ -677,19 +683,45 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
       const { a } = helpAdapterWith117([
         ok(HELP_WITH_FLAGS_117), // initial probe: flags
         settleGate, // the settle probe: held in flight
-        probeGate, // the capability probe launched under the mark: held in flight
+        probeGate, // the fresh probe launched by ready() after the reset
       ]);
       await a.wisdomMatch('q', 2, [], undefined, target117(root)); // flag form fails; mark m1; settle in flight
-      a.resetDiscoveryAndProbeCaches(); // capable nulled; the mark is kept — ready() may probe again
-      const warming = a.ready(); // probe captures expectedMark = m1, then waits
-      releaseSettle(ok(HELP_WITHOUT_FLAGS_117)); // the settle lands first: the mark moves to null (downgrade)
+      a.resetDiscoveryAndProbeCaches(); // the mark clears to null; the epoch bumps
+      const warming = a.ready(); // fresh probe captures epoch e1 + expectedMark null, then waits
+      releaseSettle(ok(HELP_WITHOUT_FLAGS_117)); // the stale settle lands: m1 ≠ null → no-op
       await flush117();
-      releaseProbe(ok(HELP_WITH_FLAGS_117)); // the probe lands after the mark moved
+      releaseProbe(ok(HELP_WITH_FLAGS_117)); // the fresh probe lands: epoch e1, mark null → writes
       await warming;
       await flush117();
-      expect(a.capabilityKnown()).toBe(false); // the landing probe discarded its write
-      const res = await a.wisdomMatch('q', 2, [], undefined, target117(root)); // a clean re-probe: flags again
+      expect(a.capabilityKnown()).toBe(true); // the fresh probe's answer stands
+      const res = await a.wisdomMatch('q', 2, [], undefined, target117(root)); // flags stand → flag form sent once
       expect(res.sentFlagForm).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fail with flags, reset, next call: re-probe then ONE bounded flag retry, positional after its settle', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const root = realRoot117('ocl-ttl-reset-');
+    try {
+      const { a, capabilityHelps } = helpAdapterWith117([
+        ok(HELP_WITH_FLAGS_117), // initial probe: flags
+        ok(HELP_WITH_FLAGS_117), // the first failure's settle: the mark is confirmed
+        ok(HELP_WITH_FLAGS_117), // the post-reset re-probe: flags advertised
+        ok(HELP_WITH_FLAGS_117), // the retry's own settle: confirms the fresh mark
+      ]);
+      await a.wisdomMatch('q', 2, [], undefined, target117(root)); // flag form fails; mark confirmed by settle
+      await flush117();
+      expect(capabilityHelps()).toBe(2); // initial probe + settle
+      a.resetDiscoveryAndProbeCaches(); // clears the mark (rung-2 fold)
+      const res = await a.wisdomMatch('q', 2, [], undefined, target117(root)); // re-probe (flags) → ONE flag retry → fails → fresh mark + settle
+      expect(res.sentFlagForm).toBe(true);
+      await flush117();
+      expect(capabilityHelps()).toBe(4); // the retry is bounded: one re-probe + one settle, no more
+      const res2 = await a.wisdomMatch('q', 2, [], undefined, target117(root)); // the retry's fresh mark holds: positional
+      expect(res2.sentFlagForm).toBe(false);
+      expect(capabilityHelps()).toBe(4); // the mark holds the probe answer: no re-probe
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

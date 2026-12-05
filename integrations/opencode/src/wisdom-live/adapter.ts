@@ -41,7 +41,6 @@ import {
   scanIds,
   wisdomMatch as coreWisdomMatch,
   hasTargetFlags,
-  isMarkFresh,
   markExpired,
   validId,
   type ActivityTarget,
@@ -675,17 +674,26 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
       // Capability gate (Hermes has_match_capability parity), once per
       // accepted path: a per-turn probe would add a spawn and up to 3 s of
       // pre-LLM latency on top of the 3 s match budget every turn.
+      // Stale-write guard (rung-2 MINOR fold, spec D3): capture the mark
+      // before the await; a mark set by a concurrent call while this probe
+      // ran owns the state, so this landing writes nothing.
+      const expectedMark = this.targetsFailedAt;
       const probe = await this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000, ...(signal ? { signal } : {}) });
       if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted', sentFlagForm: false };
       if (probe.spawnError || probe.timedOut) return { outcome: 'spawn', sentFlagForm: false };
+      const markMoved = this.targetsFailedAt !== expectedMark;
       if (probe.code !== 0) {
-        this.capabilityAbsent = true; // deterministic absence: latch OFF for the process
+        // Deterministic absence: latch OFF for the process — skipped when the
+        // mark moved (the fresh mark owns the state).
+        if (!markMoved) this.capabilityAbsent = true;
         return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
-      this.probedPath = path;
-      // Whether the ct understands the `--<kind>=<query>` target form: read
-      // from the same help output, cached alongside the path.
-      this.targetFlags = hasTargetFlags(probe.stdout);
+      if (!markMoved) {
+        this.probedPath = path;
+        // Whether the ct understands the `--<kind>=<query>` target form: read
+        // from the same help output, cached alongside the path.
+        this.targetFlags = hasTargetFlags(probe.stdout);
+      }
     }
     const opts =
       target && this.targetFlags

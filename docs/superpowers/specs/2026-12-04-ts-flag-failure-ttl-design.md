@@ -230,6 +230,31 @@ Residual cost, accepted as in #108 Q4: a downgrade that lands inside the
 mark's hour keeps the adapter positional until the TTL ends. Positional
 matching still delivers; it is only unscoped.
 
+**Reset clears the mark, and in-flight probes carry an epoch (rung-2 fold).**
+The host-driven reset paths — OpenClaw's `resetDiscoveryAndProbeCaches()`
+(called on any `spawn` outcome by `engine.ts`/`activity.ts`) and the
+DeepSeek/OpenCode discovery invalidation — clear the mark along with the
+probe caches (`targetsFailedAt = null`, `probedPath = null`), extending
+owner fold 2. A reset that kept the mark would let the next probe read the
+old mark as its `expectedMark`, pass the stale-write guard, and re-enable
+the flag form under a fresh-looking state. Every drop also bumps an in-process
+`probeEpoch`; OpenClaw's `probe()` captures it beside `expectedMark` before
+its spawn and discards its writes when either changed, so a probe launched
+before a drop cannot overwrite the fresh state. The expiry drops (D5) bump
+the epoch too, and OpenClaw's `ready()` drops the expired answer itself with
+`capabilityKnown()` returning false on an expired mark — the activity warm
+re-probes outside the match budget instead of leaving the re-probe inside
+`wisdomMatch`.
+
+Second residual, accepted and recorded not coded (rung-2): DeepSeek's
+pre-#117 any-failure re-probe quietly latched OFF on an in-place downgrade
+surfaced through positional failures. Post-#117, positional failures do not
+re-probe (D7 rule 1), so a downgraded `ct` at the same path stays flagged
+until the process restarts, with the breaker counting each positional
+failure. This matches the Python reference and #108's rule-4 alignment: if
+positional calls fail too, CT itself is failing, and the breaker behaves as
+it does today.
+
 ### D7. Strict flag-error matching (owner check 2)
 
 The mark never claims that `ct` lost the flags. It means only "send the
