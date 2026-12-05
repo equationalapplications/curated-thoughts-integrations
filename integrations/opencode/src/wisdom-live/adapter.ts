@@ -362,6 +362,8 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
   private targetFlags = false;
   /** Timestamp (performance.now) of the last confirmed flag-form failure, or null (spec 2026-12-04 D2). */
   private targetsFailedAt: number | null = null;
+  /** Bumped on every reset: a probe launched before the reset discards its writes when this changed (T3 MINOR 2 fold, spec D6). */
+  private probeEpoch = 0;
 
   /** v1 bootstrap memo, per session (LD4). */
   bootstrapMemo: Record<string, MemoRecord> = {};
@@ -669,8 +671,12 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
       this.targetFlags = false;
     }
     if (this.probedPath !== path) {
-      // A new ct path: any mark refers to the old binary. Drop it (D6).
-      this.targetsFailedAt = null;
+      // A ct path CHANGE drops the mark (D6): it refers to the old binary. A
+      // null probedPath (first call, or an arrival discarded by the
+      // stale-write guard) does not clear a mark — a mark set meanwhile
+      // refers to THIS binary at THIS path (T3 MINOR 1 fold; parity with
+      // OpenClaw's drop guard).
+      if (this.probedPath !== null) this.targetsFailedAt = null;
       // Capability gate (Hermes has_match_capability parity), once per
       // accepted path: a per-turn probe would add a spawn and up to 3 s of
       // pre-LLM latency on top of the 3 s match budget every turn.
@@ -678,17 +684,20 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
       // before the await; a mark set by a concurrent call while this probe
       // ran owns the state, so this landing writes nothing.
       const expectedMark = this.targetsFailedAt;
+      const epoch = this.probeEpoch;
       const probe = await this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000, ...(signal ? { signal } : {}) });
       if (probe.aborted === true || signal?.aborted) return { outcome: 'aborted', sentFlagForm: false };
       if (probe.spawnError || probe.timedOut) return { outcome: 'spawn', sentFlagForm: false };
       const markMoved = this.targetsFailedAt !== expectedMark;
+      const dropped = this.probeEpoch !== epoch; // a reset landed mid-probe: its state owns the answer
       if (probe.code !== 0) {
         // Deterministic absence: latch OFF for the process — skipped when the
-        // mark moved (the fresh mark owns the state).
-        if (!markMoved) this.capabilityAbsent = true;
+        // mark moved or a reset dropped the state mid-probe (the fresh state
+        // owns the answer).
+        if (!markMoved && !dropped) this.capabilityAbsent = true;
         return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
-      if (!markMoved) {
+      if (!markMoved && !dropped) {
         this.probedPath = path;
         // Whether the ct understands the `--<kind>=<query>` target form: read
         // from the same help output, cached alongside the path.
@@ -762,6 +771,11 @@ export class OpenCodeWisdomAdapter implements HostAdapter {
     this.probedPath = null;
     this.targetFlags = false;
     this.targetsFailedAt = null; // the mark refers to the old probe state (spec 2026-12-04 n3)
+    // Every reset bumps the drop counter (T3 MINOR 2 fold, spec D6): a probe
+    // in flight across this reset writes nothing when it lands, so the n3
+    // "retry next turn" is never undone by a stale in-flight arrival —
+    // including its capabilityAbsent = false.
+    this.probeEpoch += 1;
     this.invalidateDiscovery();
   }
 

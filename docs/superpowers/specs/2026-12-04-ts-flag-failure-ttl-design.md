@@ -240,7 +240,14 @@ old mark as its `expectedMark`, pass the stale-write guard, and re-enable
 the flag form under a fresh-looking state. Every drop also bumps an in-process
 `probeEpoch`; OpenClaw's `probe()` captures it beside `expectedMark` before
 its spawn and discards its writes when either changed, so a probe launched
-before a drop cannot overwrite the fresh state. The expiry drops (D5) bump
+before a drop cannot overwrite the fresh state. (Tier-3 review fold: DeepSeek
+and OpenCode carry the same guard for their per-call probe — a `probeEpoch`
+bumped by every `resetDiscoveryAndProbeCaches()`, captured beside
+`expectedMark` and gating both the cache write and the `capabilityAbsent`
+latch — so a reset's "retry next turn" is never undone by an in-flight
+arrival on any host. The same fold guards the DeepSeek/OpenCode mark drop on
+a null `probedPath`: only a real path change clears a mark, matching the
+OpenClaw drop guard.) The expiry drops (D5) bump
 the epoch too, and OpenClaw's `ready()` drops the expired answer itself with
 `capabilityKnown()` returning false on an expired mark — the activity warm
 re-probes outside the match budget instead of leaving the re-probe inside

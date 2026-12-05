@@ -1176,6 +1176,71 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
     expect(res3.sentFlagForm).toBe(false); // the stale settle wrote nothing
   });
 
+  it('a probe in flight across a reset writes nothing on landing (T3 MINOR 2 fold: drop counter)', async () => {
+    // n3 reset #1 clears the caches so the next call re-probes; n3 reset #2
+    // lands while that probe is in flight. Pre-fold the landing re-cached
+    // probedPath/targetFlags (markMoved was false — the mark was already
+    // null), undoing the reset; post-fold the probe captured the epoch before
+    // its spawn, sees it moved, and writes nothing, so the NEXT call still
+    // re-probes before deciding.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let release!: (o: SpawnOutcome) => void;
+    const gate = new Promise<SpawnOutcome>((r) => {
+      release = r;
+    });
+    const { spawns, spawnFn } = helpScenario(HELP_WITH_FLAGS, [
+      spawnOutcome({ stdout: HELP_WITH_FLAGS }), // call-1 probe: flags
+      spawnOutcome({ stdout: HELP_WITH_FLAGS }), // call-1's settle: confirms the mark
+      gate, // the re-probe: held across the mid-flight reset
+      // (the next call's fresh probe uses the default flags answer)
+    ]);
+    const { a } = adapter({ spawnFn });
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // probedPath=path, flags cached
+    await flush(); // the settle lands and confirms the mark
+    a.resetDiscoveryAndProbeCaches(); // probedPath=null: the next call re-probes
+    const p = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // parks on the gated probe
+    await flush(); // the probe spawn is initiated
+    a.resetDiscoveryAndProbeCaches(); // the reset lands MID-PROBE
+    release(spawnOutcome({ stdout: HELP_WITH_FLAGS })); // the stale probe lands with flags
+    const res = await p;
+    expect(res.sentFlagForm).toBe(false); // nothing was cached → positional
+    const helps = spawns.filter((s) => s[2] === '--help').length;
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(helps + 2); // fresh probe + its settle
+    expect(res2.sentFlagForm).toBe(true); // the fresh probe's flags drive this call's flag form
+  });
+
+  it('a probe landing code!=0 across a reset does not latch capabilityAbsent (T3 MINOR 2 fold)', async () => {
+    // Same race with an absence answer: pre-fold the stale landing latched
+    // capabilityAbsent=true, silently undoing the reset's capabilityAbsent
+    // =false and short-circuiting every later call; post-fold the dropped
+    // gate skips the latch and the next call re-probes for a fresh answer.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let release!: (o: SpawnOutcome) => void;
+    const gate = new Promise<SpawnOutcome>((r) => {
+      release = r;
+    });
+    const { spawns, spawnFn } = helpScenario(HELP_WITH_FLAGS, [
+      spawnOutcome({ stdout: HELP_WITH_FLAGS }), // call-1 probe
+      spawnOutcome({ stdout: HELP_WITH_FLAGS }), // call-1's settle: confirms the mark
+      gate, // the re-probe: held across the reset, lands code 1
+      // (the next call's fresh probe uses the default flags answer)
+    ]);
+    const { a } = adapter({ spawnFn });
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush(); // the settle lands and confirms the mark
+    a.resetDiscoveryAndProbeCaches();
+    const p = a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+    a.resetDiscoveryAndProbeCaches(); // the reset lands MID-PROBE
+    release(spawnOutcome({ code: 1, stdout: '' })); // an absence answer lands after the reset
+    const res = await p;
+    expect(res.outcome).toBe('timeout_or_exit'); // this call still reports the class
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(5); // probe, settle, gated probe, fresh probe + its settle — NOT latched
+    expect(res2.sentFlagForm).toBe(true); // the fresh answer decides
+  });
+
   it('a throwing settle probe stays silent (fold 2: no unhandled rejection)', async () => {
     vi.useFakeTimers({ toFake: ['performance'] });
     const { spawns, spawnFn } = helpScenario(HELP_WITH_FLAGS, [

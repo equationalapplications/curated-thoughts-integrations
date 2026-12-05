@@ -547,6 +547,10 @@ export class OpenClawWisdomAdapter implements HostAdapter {
           this.targetsFailedAt = null;
           this.capable = null;
           this.targetFlags = null;
+          // Pattern parity (T3 MINOR 3 fold): every other drop of the stored
+          // answer bumps the epoch — so does this one, keeping any future
+          // in-flight warm from writing across the forget.
+          this.probeEpoch += 1;
           return;
         }
         if (probe.code !== 0) {
