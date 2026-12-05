@@ -496,6 +496,11 @@ export class DshWisdomAdapter implements HostAdapter {
     this.capabilityAbsent = false;
     this.probedPath = null;
     this.targetFlags = false;
+    // The mark goes WITH the caches (rung-3 MINOR fold, spec D3/D6): a reset
+    // must not leave a mark whose stale probe answer survives the drop. The
+    // next call's path/probe logic re-derives state either way; this makes
+    // the contract explicit instead of incidental, matching OpenCode/OpenClaw.
+    this.targetsFailedAt = null;
     try {
       this.invalidateDiscovery();
     } catch {

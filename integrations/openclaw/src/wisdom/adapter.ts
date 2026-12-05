@@ -413,7 +413,13 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     return this.capable !== null && !markExpired(this.targetsFailedAt, performance.now());
   }
 
-  /** null when probed (capable decided), else the outcome that stopped it. */
+  /**
+   * Decides `capable` and returns null. Null also covers a discarded race —
+   * a reset/expiry moved the epoch (or the mark) mid-probe, so this answer
+   * is written nowhere and NO decision is made; the fresh state's own next
+   * warm decides (rung-3 MINOR fold). Any other return is the outcome that
+   * stopped the probe.
+   */
   private async probe(path: string, signal?: AbortSignal): Promise<MatchOutcome | null> {
     if (this.capable !== null) return null;
     const expectedMark = this.targetsFailedAt;
@@ -458,8 +464,19 @@ export class OpenClawWisdomAdapter implements HostAdapter {
       this.probeEpoch += 1;
     }
     if (this.capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+    const epochBeforeWarm = this.probeEpoch;
     await this.ready(); // the shared in-flight warm: one probe, never a second
-    const capable = this.capable as boolean | null;
+    // A reset or expiry landing WHILE the warm ran discards its answer
+    // (probe() returns null; ready() ignores it) and leaves `capable` null:
+    // the dropped state is fresh, so one bounded re-warm decides it instead
+    // of this query reporting a spurious `spawn` (rung-3 MINOR fold). A warm
+    // that merely failed to decide (spawn error / timeout) does not re-warm:
+    // the epoch is unchanged and the spawn-class outcome stands.
+    let capable = this.capable as boolean | null;
+    if (capable === null && this.probeEpoch !== epochBeforeWarm) {
+      await this.ready();
+      capable = this.capable as boolean | null;
+    }
     if (capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false }; // just latched OFF
     const path = capable === true ? await this.deps.locator.locate() : null;
     if (path === null) return { outcome: 'spawn', sentFlagForm: false }; // no ct, or the probe could not run

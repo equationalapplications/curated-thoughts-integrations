@@ -726,6 +726,38 @@ describe('#117 targets-fail mark (spec 2026-12-04)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('a reset landing during the warm re-warms: the discarded probe answer does not read as spawn (rung-3 MINOR fold)', async () => {
+    // Reset bumps the epoch while the warm probe is in flight, so the probe's
+    // answer is discarded (probe() returns null, ready() ignores it) and
+    // `capable` stays null. Pre-fold, this call read the null as "no ct" and
+    // returned a spurious `spawn`; now the fresh state gets one bounded
+    // re-warm and the query proceeds on the re-warm's decision.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const root = realRoot117('ocl-ttl-discard-');
+    try {
+      let releaseProbe!: (o: SpawnOutcome) => void;
+      const probeGate = new Promise<SpawnOutcome>((r) => {
+        releaseProbe = r;
+      });
+      const { a, capabilityHelps } = helpAdapterWith117([
+        probeGate, // the warm probe: held in flight across the reset
+        ok(HELP_WITH_FLAGS_117), // the post-reset re-warm probe: flags advertised
+        ok(HELP_WITH_FLAGS_117), // the failed flag form's settle: confirms the fresh mark
+      ]);
+      const pending = a.wisdomMatch('q', 2, [], undefined, target117(root)); // warm probe in flight
+      await flush117(); // the warm's spawn is initiated
+      a.resetDiscoveryAndProbeCaches(); // the epoch bumps: the in-flight answer will be discarded
+      releaseProbe(ok(HELP_WITH_FLAGS_117));
+      const res = await pending;
+      expect(res.outcome).toBe('timeout_or_exit'); // NOT `spawn`: the re-warm decided flags → flag form
+      expect(res.sentFlagForm).toBe(true);
+      await flush117(); // the settle lands and confirms the mark
+      expect(capabilityHelps()).toBe(3); // warm + re-warm + the failure's settle — bounded, no extra
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // ─── #117 fold (rung 1 MAJOR): path-change drop on the tracked path ─────────
