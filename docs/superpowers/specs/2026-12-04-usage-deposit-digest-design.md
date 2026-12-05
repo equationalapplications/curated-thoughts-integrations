@@ -370,3 +370,24 @@ Flagged for the owner (no ruling needed to merge, but worth eyes): §A
 item 3's refinement of "takes effect at once" to the shipped
 agent-tier/human-tier mechanics is a ground-truth refinement of the
 2026-11-13 ruling's wording, not a change to its substance.
+
+## Addendum — CodeRabbit round 1 (CR-R1) and its folds
+
+**CHANGES_REQUESTED** at `effce29` (pre-T4-R1-fold), 2026-12-05 01:16Z.
+Adjudicated against head `0f147c5`: the tier-listing, config-read
+carve-out, inherited-tier (deepest-prefix), and human-tier-async findings
+were already fixed by the T4-R1 fold. Still-valid findings folded:
+
+- **`--kind` shell-pipe trap (valid).** The skill showed
+  `--kind rule|decision|lesson|trap`; typed literally that is a shell
+  pipe. Now shows one valid value and names the four as a menu.
+- **Unprocessed-deposit signal (valid, verified).** `no_ingest_host` is a
+  real deposit state (CT `wisdom_deposit.rs:493-516`). The skill now says:
+  check `wisdom_deposit_status` after the deposit; on `no_ingest_host`,
+  tell the person the note is saved but unprocessed until a generation
+  host is configured — and the same status check gates reporting a
+  correction as active (agent-tier application is a background kick).
+- **Linked-Issues recording (valid).** The owner's OQ-1 option-1 ruling
+  (2026-12-04) is recorded on issue #98: this PR narrows to the deposit
+  rules and no longer closes #98 — #98 stays open as the umbrella for the
+  digest half, which is tracked as #124 gated on curated-thoughts#440.

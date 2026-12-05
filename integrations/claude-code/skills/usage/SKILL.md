@@ -102,8 +102,14 @@ promoted.
 end.** At the end of a session, deposit each lesson and decision as its own
 note in the normal deposit folder (`immutable-source-files/agents/`),
 through the `wisdom_deposit` tool or `ct wisdom deposit --path <path>
---title <title> --body <body> --kind rule|decision|lesson|trap --yes`.
-Deposit at session end, not mid-stream.
+--title <title> --body <body> --kind lesson --yes` — pick the kind that
+fits: `rule`, `decision`, `lesson`, or `trap`, and pass just that one
+(the `|` list above is a menu, not an argument; typed literally it is a
+shell pipe). Deposit at session end, not mid-stream. Then check
+`wisdom_deposit_status` for the path you deposited: if it reports
+`no_ingest_host`, the note is saved but not yet processed — tell the
+person that a generation host must be configured in Curated Thoughts
+before the lesson can be learned.
 
 **3. A correction from the person is a supersession with attribution.**
 When the person corrects a stored fact, deposit a correction note naming
@@ -122,8 +128,10 @@ attributed correction: say so and deposit nothing — an unattributed
 supersession reads as the agent's own claim. Attribute only what the person
 said or restated at their direction, never your own paraphrase. What
 happens next depends on the target: the Librarian applies agent-tier
-replacements automatically, while a human-tier target becomes a proposal
-the person resolves in the app. Either way the person's correction
+replacements automatically when it processes the supersession deposit,
+while a human-tier target becomes a proposal the person resolves in the
+app — check `wisdom_deposit_status` before you report a correction as
+active. Either way the person's correction
 outranks the date, and it becomes protected only when the person signs it
 in the app; you never sign and never build a signing surface. In strict
 mode, a statement the person has signed cannot be retired by one nobody
