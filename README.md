@@ -29,9 +29,9 @@ Curated Thoughts installed yet, start there.
 | Harness | Directory | Status | Version |
 |---------|-----------|--------|---------|
 | [Hermes Agent](https://github.com/NousResearch/hermes-agent) | [`integrations/hermes/`](integrations/hermes/) | implemented | [0.12.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=hermes) |
-| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.10.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
-| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.8.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
-| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.7.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
+| DeepSeek Harness | [`integrations/deepseek/`](integrations/deepseek/) | implemented | [0.11.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=deepseek) |
+| OpenCode | [`integrations/opencode/`](integrations/opencode/) | implemented | [0.9.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=opencode) |
+| OpenClaw | [`integrations/openclaw/`](integrations/openclaw/) | implemented | [0.8.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=openclaw) |
 | Claude Code | [`integrations/claude-code/`](integrations/claude-code/) | implemented | [0.9.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=claude-code) |
 | [Docker Agent](https://github.com/docker/docker-agent) | [`integrations/docker-agent/`](integrations/docker-agent/) | implemented | [0.4.0](https://github.com/equationalapplications/curated-thoughts-integrations/releases?q=docker-agent) |
 

@@ -7,6 +7,7 @@
 export * from './constants.js';
 export * from './ledger.js';
 export * from './breaker.js';
+export * from './targets_fail.js';
 export * from './render.js';
 export * from './match.js';
 export * from './engine.js';

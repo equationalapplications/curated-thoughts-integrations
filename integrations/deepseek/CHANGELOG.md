@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-12-04
+
+- Added: a flag-form `timeout_or_exit` records a "flags failed" mark: while
+  the mark stands the adapter sends the positional form — the hour
+  (`TARGETS_FAIL_TTL_MS`) is the lifetime of that retained mark, bounded by
+  the settle answer (flags confirmed → the hour holds; the settle reports no
+  flags → positional without a TTL; the settle cannot answer → the mark
+  clears and the next match re-probes). One `ct wisdom match --help` settle
+  probe decides the stored answer, and DeepSeek's reset is narrowed to
+  flag-form failures. Flag-form failures still charge the shared breaker
+  like any other timeout, so repeated flag-form timeouts can still open it;
+  what changes is the retry rate — while the mark stands there is no flag
+  retry at all (#117).
 
 ## 0.10.0 — 2026-12-04
 

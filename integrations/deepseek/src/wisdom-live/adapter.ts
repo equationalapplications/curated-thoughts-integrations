@@ -29,6 +29,7 @@ import {
   onUserTurn as coreOnUserTurn,
   wisdomMatch as coreWisdomMatch,
   hasTargetFlags,
+  markExpired,
   type HostAdapter,
   type Ledger,
   type MatchOutcome,
@@ -202,6 +203,10 @@ export class DshWisdomAdapter implements HostAdapter {
   private probedPath: string | null = null;
   /** True when the probe's help advertised the target flags (`--path/--command/--pattern`). */
   private targetFlags = false;
+  /** Timestamp (performance.now) of the last confirmed flag-form failure, or null (spec 2026-12-04 D2). */
+  private targetsFailedAt: number | null = null;
+  /** Bumped on every reset: a probe launched before the reset discards its writes when this changed (T3 MINOR 2 fold, spec D6). */
+  private probeEpoch = 0;
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
   declare readonly recordVerbose?: (turn: VerboseTurn) => void;
 
@@ -220,6 +225,10 @@ export class DshWisdomAdapter implements HostAdapter {
     this.capabilityAbsent = false;
     this.probedPath = null;
     this.targetFlags = false;
+    // Test hygiene (T4 m6 fold): a test reset must drop the mark and the
+    // drop counter too, not just the probe caches.
+    this.targetsFailedAt = null;
+    this.probeEpoch = 0;
   }
 
   /**
@@ -324,14 +333,40 @@ export class DshWisdomAdapter implements HostAdapter {
     signal?: AbortSignal,
     target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
-    if (this.capabilityAbsent) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+    // The absence latch is bound to the binary it probed (T4-CR Major fold):
+    // it blocks only that path. A different current path clears the latch and
+    // re-probes, so a superseded binary's absence answer can never block a
+    // working new one.
     const { path } = this.discover();
     if (path === null) return { outcome: 'spawn', sentFlagForm: false };
+    if (this.capabilityAbsent) {
+      if (this.probedPath === path) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+      this.capabilityAbsent = false;
+      this.probedPath = null;
+    }
+    if (markExpired(this.targetsFailedAt, performance.now())) {
+      // The mark expired (or is future-dated): drop the whole probe answer
+      // so this same call re-probes (spec 2026-12-04 D5).
+      this.targetsFailedAt = null;
+      this.probedPath = null;
+      this.targetFlags = false;
+    }
     if (this.probedPath !== path) {
+      // A ct path CHANGE drops the mark (D6): it refers to the old binary. A
+      // null probedPath (first call, or an arrival discarded by the
+      // stale-write guard) does not clear a mark — a mark set meanwhile
+      // refers to THIS binary at THIS path (T3 MINOR 1 fold; parity with
+      // OpenClaw's drop guard).
+      if (this.probedPath !== null) this.targetsFailedAt = null;
       // Capability gate per the live-delivery spec: `ct wisdom match --help`
       // exits 0 (Hermes ct_wisdom_live.has_match_capability parity), once
       // per accepted path (OpenCode parity): a per-call probe would spend a
       // second spawn out of the same 3 s budget on every query.
+      // Stale-write guard (rung-2 MINOR fold, spec D3): capture the mark
+      // before the await; a mark set by a concurrent call while this probe
+      // ran owns the state, so this landing writes nothing.
+      const expectedMark = this.targetsFailedAt;
+      const epoch = this.probeEpoch;
       const probe = await this.spawnFn({
         command: path,
         args: ['wisdom', 'match', '--help'],
@@ -339,9 +374,12 @@ export class DshWisdomAdapter implements HostAdapter {
         ...(signal ? { signal } : {}),
       });
       if (probe.spawnError) return { outcome: 'spawn', sentFlagForm: false };
-      // A probe that passed is cached even if an abort lands right after it.
+      // A probe that passed is cached even if an abort lands right after it —
+      // but never over a mark that moved while it ran.
+      const markMoved = this.targetsFailedAt !== expectedMark;
+      const dropped = this.probeEpoch !== epoch; // a reset landed mid-probe: its state owns the answer
       const passed = probe.aborted !== true && !probe.timedOut && probe.code === 0;
-      if (passed) {
+      if (passed && !markMoved && !dropped) {
         this.probedPath = path;
         // Whether the ct understands the `--<kind>=<query>` target form: read
         // from the same help output, cached alongside the path.
@@ -356,13 +394,24 @@ export class DshWisdomAdapter implements HostAdapter {
       if (probe.timedOut) return { outcome: 'timeout_or_exit', sentFlagForm: false };
       if (!passed) {
         // Deterministic absence of the subcommand: latch OFF for the process
-        // (n3 retry-next-turn does not apply — the binary answered).
-        this.capabilityAbsent = true;
+        // (n3 retry-next-turn does not apply — the binary answered). Skipped
+        // when the mark moved or a reset dropped the state mid-probe: the
+        // fresh state owns the answer. The latch is bound to the binary it
+        // answered via probedPath (T4-CR Major fold): a different current
+        // path clears it and re-probes instead of blocking a working binary.
+        if (!markMoved && !dropped) {
+          this.capabilityAbsent = true;
+          this.probedPath = path;
+        }
         return { outcome: 'timeout_or_exit', sentFlagForm: false };
       }
     }
+    // Flag form only when the probe advertised the flags AND the cached flag
+    // answer belongs to the command path (T4-CR minor fold, opencode:704): a
+    // discarded arrival must not ride a newer binary's flag knowledge — the
+    // command query degrades to the positional form instead.
     const opts =
-      target && this.targetFlags
+      target && this.targetFlags && this.probedPath === path
         ? {
             kind: target.kind,
             ...(target.root ? { cwd: target.root } : {}),
@@ -370,19 +419,81 @@ export class DshWisdomAdapter implements HostAdapter {
           }
         : undefined;
     const res = await coreWisdomMatch(path, query, max, exclude, this.spawnFn, signal, opts);
-    // A failed match re-probes on the next call: a ct that lost `wisdom
-    // match` in place (a downgrade at the same path) then latches quietly
-    // instead of charging the breaker on every query. This failure itself
-    // still counts once: an exit code cannot tell "unknown command" from
-    // any other usage error reliably.
+    // A confirmed flag-form `timeout_or_exit` records the "flags failed" mark
+    // and keeps the probe answer (spec 2026-12-04 D3): no re-probe, no flag
+    // retry until the TTL; the settle probe decides the stored answer. The
+    // pre-#117 any-failure re-probe (which quietly latched OFF on an in-place
+    // downgrade surfaced through positional failures) is gone — recorded as
+    // an accepted residual in the spec, not coded: under the mark, positional
+    // failures (including every user turn) never re-probe.
     // Not after a core cancel: a child that exited non-zero inside the close
     // grace as the cancel fired says nothing about the capability, and the
-    // re-probe would spend the next query's budget.
-    if (res.outcome === 'timeout_or_exit' && !signal?.aborted) {
-      this.probedPath = null;
-      this.targetFlags = false;
+    // mark would spend the next query's budget.
+    if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
+      // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
+      // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).
+      // The mark holds the probe answer: no re-probe, no flag retry until TTL.
+      // A newer executable's cached answer owns probedPath: this stale
+      // failure touches NOTHING — no mark, no settle — because the mark
+      // would wrongly send the new binary positional and its settle could
+      // latch absence over a working answer (T4-CR Major fold). Same path,
+      // or a discarded arrival (probedPath null): mark, hold the answer
+      // beside it, and advance the drop counter so any probe in flight
+      // across this failure cannot re-advertise flags over the fresh state.
+      if (this.probedPath === null || this.probedPath === path) {
+        this.targetsFailedAt = performance.now();
+        this.targetFlags = false;
+        this.probeEpoch += 1;
+        this.probedPath ??= path;
+        this.settleTargetsFailure(path, this.targetsFailedAt);
+      }
     }
     return res;
+  }
+
+  /**
+   * One settle probe after a failed flag form (spec 2026-12-04 D3/D4; parity:
+   * settle_flag_exit, spec 2026-12-01 D1). Fired without awaiting; the
+   * write-back no-ops when the mark or the path has moved (owner fold 2);
+   * a rejection is swallowed (`.catch`), so the host never sees one.
+   */
+  private settleTargetsFailure(path: string, expectedMark: number): void {
+    // Each settle is bound to the mark generation that scheduled it (T4-CR
+    // folds): the landing is rejected when the mark value moved OR the drop
+    // counter advanced — timestamp equality alone never identifies a mark.
+    const expectedEpoch = this.probeEpoch;
+    void Promise.resolve()
+      .then(() => this.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 }))
+      .then((probe) => {
+        if (this.targetsFailedAt !== expectedMark || this.probeEpoch !== expectedEpoch || this.probedPath !== path) return;
+        if (probe.spawnError || probe.timedOut || probe.aborted === true) {
+          // No answer: forget the whole probe answer (today's rule; D4 row 4).
+          this.targetsFailedAt = null;
+          this.probedPath = null;
+          this.targetFlags = false;
+          this.probeEpoch += 1;
+          return;
+        }
+        if (probe.code !== 0) {
+          // Deterministic absence: latch OFF, no mark (D4 row 3). The latch
+          // is bound to the binary it answered via probedPath.
+          this.targetsFailedAt = null;
+          this.probedPath = path;
+          this.targetFlags = false;
+          this.capabilityAbsent = true;
+          this.probeEpoch += 1;
+          return;
+        }
+        if (!hasTargetFlags(probe.stdout)) {
+          // Capable without the flags: the downgrade is stored, no mark (D4 row 2).
+          this.targetsFailedAt = null;
+          this.targetFlags = false;
+          this.probeEpoch += 1;
+          return;
+        }
+        // Capable with the flags: the mark stands; positional until the TTL (D4 row 1).
+      })
+      .catch(() => {});
   }
 
   /** m4: N3 fires on the CT recall surface only, never get_wiki_entry. */
@@ -434,6 +545,16 @@ export class DshWisdomAdapter implements HostAdapter {
     this.capabilityAbsent = false;
     this.probedPath = null;
     this.targetFlags = false;
+    // The mark goes WITH the caches (rung-3 MINOR fold, spec D3/D6): a reset
+    // must not leave a mark whose stale probe answer survives the drop. The
+    // next call's path/probe logic re-derives state either way; this makes
+    // the contract explicit instead of incidental, matching OpenCode/OpenClaw.
+    this.targetsFailedAt = null;
+    // Every reset bumps the drop counter (T3 MINOR 2 fold, spec D6): a probe
+    // in flight across this reset captured the old value and writes nothing
+    // when it lands, so the reset's "retry next turn" (n3) is never undone —
+    // including its capabilityAbsent = false.
+    this.probeEpoch += 1;
     try {
       this.invalidateDiscovery();
     } catch {

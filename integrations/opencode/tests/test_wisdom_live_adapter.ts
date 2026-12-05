@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 
 import {
   BOOT_MARKER,
@@ -51,7 +51,7 @@ function make(over: Partial<AdapterDeps> & { rows?: Record<string, HistoryRow[]>
     });
   const a = new OpenCodeWisdomAdapter({
     env: {},
-    discover: () => ({ path: '/bin/ct', failure: null }),
+    discover: over.discover ?? (() => ({ path: '/bin/ct', failure: null })),
     fetchHistory: over.fetchHistory ?? (async (id) => rows[id] ?? []),
     fetchSession:
       over.fetchSession ??
@@ -668,12 +668,54 @@ describe('activity target flags with downgrade re-probe', () => {
     }
   });
 
-  it('two concurrent first calls: the probe count is today\'s (no cross-call dedup)', async () => {
+  it("two concurrent first calls: the probe count is today's (no cross-call dedup)", async () => {
     const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: false, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
     const log: SpawnRecord[] = [];
     const a = adapterWith(fakeCt(state, log));
     await Promise.all([a.wisdomMatch('q1', 1, []), a.wisdomMatch('q2', 1, [])]);
     expect(log.filter(isHelp)).toHaveLength(2);
+  });
+
+  it('a concurrent first-call probe does not cache targetFlags over a fresh mark (#117 stale-write guard)', async () => {
+    // A and B both probe as first calls (deferred `--help` promises gate the
+    // interleave). A lands first, sends the flag form, and marks; B's probe
+    // lands after the mark moved — it must write nothing, so B goes
+    // positional and the mark's positional bound holds (rung-2 MINOR fold).
+    const root = realRoot();
+    try {
+      let helpCount = 0;
+      let releaseA!: () => void;
+      let releaseB!: () => void;
+      const gateA = new Promise<void>((r) => { releaseA = r; });
+      const gateB = new Promise<void>((r) => { releaseB = r; });
+      const spawn: SpawnFn = (spec) => {
+        if (spec.args[2] === '--help') {
+          helpCount += 1;
+          const gate = helpCount === 1 ? gateA : helpCount === 2 ? gateB : Promise.resolve();
+          return gate.then(() => out({ stdout: HELP_WITH_FLAGS }));
+        }
+        if (/^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '')) {
+          return Promise.resolve(out({ code: 1 })); // the flag form fails → mark
+        }
+        return Promise.resolve(out({ stdout: '{"entries": [], "corrections": []}' }));
+      };
+      const a = adapterWith(spawn);
+      const pA = a.wisdomMatch('qa', 1, [], undefined, { kind: 'path', root });
+      const pB = a.wisdomMatch('qb', 1, [], undefined, { kind: 'path', root });
+      await new Promise((r) => setTimeout(r, 0)); // both calls parked on their gated probes
+      releaseA();
+      const resA = await pA; // A: probe writes flags → flag form fails → mark (settle fires, help #3)
+      expect(resA.sentFlagForm).toBe(true);
+      releaseB();
+      const resB = await pB; // B lands under the fresh mark: writes nothing → positional
+      expect(resB.sentFlagForm).toBe(false);
+      await new Promise((r) => setTimeout(r, 0)); // the settle lands and confirms the mark
+      const resC = await a.wisdomMatch('qc', 1, [], undefined, { kind: 'path', root });
+      expect(resC.sentFlagForm).toBe(false); // the mark's positional bound holds
+      expect(helpCount).toBe(3); // A's probe + B's probe + A's settle — B cached nothing extra
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('positional fallback timeout does NOT reset the probe caches (sentFlagForm false)', async () => {
@@ -700,7 +742,11 @@ describe('activity target flags with downgrade re-probe', () => {
     expect(matches).toBe(2);
   });
 
-  it('true flag-form timeout still resets the probe caches (sentFlagForm true)', async () => {
+  it('a true flag-form timeout marks positional and settles instead of re-probing (#117 gate)', async () => {
+    // Adapted from the pre-#117 "still resets the probe caches" test: the
+    // old behavior re-probed on the next call and charged the breaker; #117
+    // replaces that with the mark + settle probe (spec 2026-12-04 D3).
+    vi.useFakeTimers({ toFake: ['performance'] });
     const root = realRoot();
     try {
       const state: FakeState = { help: HELP_WITH_FLAGS, flagCallsFail: true, flagCallsLaunchError: false, flagCallsAborted: false, helpAfterFirstMatch: null };
@@ -709,10 +755,15 @@ describe('activity target flags with downgrade re-probe', () => {
       const res = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
       expect(res.outcome).toBe('timeout_or_exit');
       expect(res.sentFlagForm).toBe(true);
-      // The flag form was actually sent: the next call re-probes once.
-      expect((await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root })).outcome).toBe('timeout_or_exit');
+      await vi.advanceTimersByTimeAsync(1); // the settle probe lands and confirms the mark
+      // Under the mark: positional, no re-probe, no flag retry.
+      const res2 = await a.wisdomMatch('q', 1, [], undefined, { kind: 'path', root });
+      expect(res2.sentFlagForm).toBe(false);
+      expect(res2.outcome).toBe('ok');
+      // Initial probe + settle probe; the mark holds the probe answer.
       expect(log.filter(isHelp)).toHaveLength(2);
     } finally {
+      vi.useRealTimers();
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -761,6 +812,421 @@ describe('activity target flags with downgrade re-probe', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+// ─── #117: the "flags failed" mark (spec 2026-12-04 D2-D7) ──────────────
+
+const HELP_WITH_FLAGS_117 = [
+  'Usage: ct wisdom match [options]',
+  '  --path <path>        match facts near a path',
+  '  --command <command>  match facts for a command',
+  '  --pattern <pattern>  match facts by pattern',
+].join('\n');
+const HELP_WITHOUT_FLAGS_117 = 'Usage: ct wisdom match [options]\n  -q, --query <query>';
+
+// The flag form only goes out when the root passes the core's cwd safety
+// check, so the target root must be a REAL directory (same convention as
+// realRoot above — a fake '/w' root keeps sentFlagForm false forever).
+let sharedTargetRoot: string | null = null;
+function mkTarget(): { kind: 'path'; root: string } {
+  sharedTargetRoot ??= realpathSync(mkdtempSync(join(tmpdir(), 'ct-oc-117-root-')));
+  return { kind: 'path' as const, root: sharedTargetRoot };
+}
+
+/**
+ * A spawn stub for the mark tests: --help probes answer from `helpAnswers`
+ * in order (default: HELP_WITH_FLAGS_117); match calls FAIL only in the
+ * flag form (`--path=`/`--command=`/`--pattern=`) and SUCCEED positionally,
+ * so the positional-under-mark assertions are testable.
+ */
+function helpAdapter(
+  spawns: string[][],
+  helpAnswers: Array<Promise<SpawnOutcome> | SpawnOutcome>,
+  adapterOver: Partial<AdapterDeps> = {},
+) {
+  let n = 0;
+  const spawnFn: SpawnFn = async (spec) => {
+    spawns.push([...spec.args]);
+    if (spec.args[2] === '--help') {
+      const canned = helpAnswers[n];
+      n += 1;
+      if (canned instanceof Promise) return canned;
+      if (canned) return canned;
+      return Promise.resolve(out({ stdout: HELP_WITH_FLAGS_117 }));
+    }
+    const flagForm = /^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '');
+    // The flag form fails (that is the failure under test); positional succeeds.
+    return flagForm
+      ? Promise.resolve(out({ code: 1, stdout: '' }))
+      : Promise.resolve(out({ stdout: '{"entries": [], "corrections": []}' }));
+  };
+  return make({ ...adapterOver, spawnFn });
+}
+
+const flush = async () => {
+  await vi.advanceTimersByTimeAsync(1);
+};
+
+describe('#117 targets-fail mark (spec 2026-12-04)', () => {
+  // T4 m4 fold: fake `performance` leaks across tests without this.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a flag-form failure marks positional: one failed flag call, no re-probe, no retry until the TTL', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, []);
+
+    // Call 1: probe passes with flags, the flag form is sent, it fails.
+    const res1 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(res1.sentFlagForm).toBe(true);
+    expect(res1.outcome).toBe('timeout_or_exit');
+    await flush(); // the settle probe lands and confirms the mark
+
+    // Call 2: positional under the mark; no re-probe, no flag retry.
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(res2.sentFlagForm).toBe(false);
+    expect(res2.outcome).toBe('ok');
+    const helpsAfterMark = spawns.filter((s) => s[2] === '--help').length;
+    expect(helpsAfterMark).toBe(2); // initial probe + settle probe, then quiet
+
+    // Calls under a fresh mark spawn only the positional match itself.
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(spawns.length).toBe(5); // probe + match(fail) + settle + 2 positional matches; no more probes
+  });
+
+  it('an expired mark drops the whole probe answer and re-probes', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, []);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+
+    await vi.advanceTimersByTimeAsync(3_600_000); // the TTL passes
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(res.sentFlagForm).toBe(true); // fresh answer: flags again
+    await flush();
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(4); // +expiry re-probe +its settle
+  });
+
+  it('a settle answer without the flags stores the downgrade: no mark, no flag retry', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }), // initial probe: flags
+      out({ stdout: HELP_WITHOUT_FLAGS_117 }), // settle: no flags
+    ]);
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(true);
+    await flush();
+
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(res.sentFlagForm).toBe(false); // downgrade stored
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(2); // no re-probe
+  });
+
+  it('a settle exit 1 latches the absence and drops the mark', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }),
+      out({ code: 1, stdout: '' }),
+    ]);
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(true);
+    await flush();
+    expect(a.wisdomMatchAbsent()).toBe(true);
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(false);
+  });
+
+  it('a settle that cannot answer forgets the probe state: the next call re-probes', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }),
+      out({ spawnError: true, stdout: '' }),
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probes, flags again, fails again
+    await flush();
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(4); // re-probe + its own settle happened
+  });
+
+  it('a positional-form failure does not reset the probe state (regression: adapter.ts:701-704)', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    // Every match call fails — flag form AND positional — so the loop really
+    // exercises positional failures (T4 m3 fold: the flag-form-only stub made
+    // the old body vacuous; the flag-form-only case is covered by the
+    // 'a true flag-form timeout marks positional' test).
+    const spawns: string[][] = [];
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return Promise.resolve(out({ stdout: HELP_WITH_FLAGS_117 }));
+      return Promise.resolve(out({ code: 1, stdout: '' }));
+    };
+    const { a } = make({ spawnFn });
+    // First call: flag form fails (mark set, settle confirms).
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+    const helpsBefore = spawns.filter((s) => s[2] === '--help').length;
+    // Later positional failures must not clear the mark or re-probe.
+    for (let i = 0; i < 3; i += 1) {
+      const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+      expect(res.sentFlagForm).toBe(false);
+      expect(res.outcome).toBe('timeout_or_exit'); // the positional failure actually surfaced
+    }
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(helpsBefore);
+  });
+
+  it('a settle probe landing after an expiry drop writes nothing (fold 2 race)', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let release!: (o: SpawnOutcome) => void;
+    const gate = new Promise<SpawnOutcome>((r) => {
+      release = r;
+    });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }), // initial probe
+      gate, // the settle probe: held in flight
+      out({ stdout: HELP_WITHOUT_FLAGS_117 }), // the expiry re-probe: no flags
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // flag form fails; settle in flight
+    await vi.advanceTimersByTimeAsync(3_600_000); // TTL passes
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probe: no flags
+    expect(res2.sentFlagForm).toBe(false);
+    release(out({ stdout: HELP_WITH_FLAGS_117 })); // the stale settle lands
+    await flush();
+    const res3 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(res3.sentFlagForm).toBe(false); // the stale settle wrote nothing
+  });
+
+  it('a probe in flight across a reset writes nothing on landing (T3 MINOR 2 fold: drop counter)', async () => {
+    // n3 reset #1 clears the caches so the next call re-probes; n3 reset #2
+    // lands while that probe is in flight. Pre-fold the landing re-cached
+    // probedPath/targetFlags (markMoved was false — the mark was already
+    // null), undoing the reset; post-fold the probe captured the epoch before
+    // its spawn, sees it moved, and writes nothing, so the NEXT call still
+    // re-probes before deciding.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let release!: (o: SpawnOutcome) => void;
+    const gate = new Promise<SpawnOutcome>((r) => {
+      release = r;
+    });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }), // call-1 probe: flags
+      out({ stdout: HELP_WITH_FLAGS_117 }), // call-1's settle: confirms the mark
+      gate, // the re-probe: held across the mid-flight reset
+      // (the next call's fresh probe uses the default flags answer)
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // probedPath=path, flags cached
+    await flush(); // the settle lands and confirms the mark
+    a.resetDiscoveryAndProbeCaches(); // probedPath=null: the next call re-probes
+    const p = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // parks on the gated probe
+    await flush(); // the probe spawn is initiated
+    a.resetDiscoveryAndProbeCaches(); // the reset lands MID-PROBE
+    release(out({ stdout: HELP_WITH_FLAGS_117 })); // the stale probe lands with flags
+    const res = await p;
+    expect(res.sentFlagForm).toBe(false); // nothing was cached → positional
+    const helps = spawns.filter((s) => s[2] === '--help').length;
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(helps + 2); // fresh probe + its settle
+    expect(res2.sentFlagForm).toBe(true); // the fresh probe's flags drive this call's flag form
+  });
+
+  it('a probe landing code!=0 across a reset does not latch capabilityAbsent (T3 MINOR 2 fold)', async () => {
+    // Same race with an absence answer: pre-fold the stale landing latched
+    // capabilityAbsent=true, silently undoing the reset's capabilityAbsent
+    // =false and short-circuiting every later call; post-fold the dropped
+    // gate skips the latch and the next call re-probes for a fresh answer.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let release!: (o: SpawnOutcome) => void;
+    const gate = new Promise<SpawnOutcome>((r) => {
+      release = r;
+    });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }), // call-1 probe
+      out({ stdout: HELP_WITH_FLAGS_117 }), // call-1's settle: confirms the mark
+      gate, // the re-probe: held across the reset, lands code 1
+      // (the next call's fresh probe uses the default flags answer)
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush(); // the settle lands and confirms the mark
+    a.resetDiscoveryAndProbeCaches();
+    const p = a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+    a.resetDiscoveryAndProbeCaches(); // the reset lands MID-PROBE
+    release(out({ code: 1, stdout: '' })); // an absence answer lands after the reset
+    const res = await p;
+    expect(res.outcome).toBe('timeout_or_exit'); // this call still reports the class
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(5); // probe, settle, gated probe, fresh probe + its settle — NOT latched
+    expect(res2.sentFlagForm).toBe(true); // the fresh answer decides
+  });
+
+  it('the failure handler holds the answer beside the mark: no flag form under a live mark (T4 m1 fold)', async () => {
+    // A reset lands while the flag form is in flight, so probedPath is null
+    // when the failure handler sets the mark. Pre-fold, the next call
+    // re-probed and re-advertised the flag form under the live mark; the
+    // fold caches probedPath beside the mark (parity: mark_targets_failed
+    // `_capability.setdefault(ct_path, True)`).
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let releaseFlag!: (o: SpawnOutcome) => void;
+    const flagGate = new Promise<SpawnOutcome>((r) => {
+      releaseFlag = r;
+    });
+    const spawns: string[][] = [];
+    let flagCalls = 0;
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return Promise.resolve(out({ stdout: HELP_WITH_FLAGS_117 }));
+      if (/^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '')) {
+        flagCalls += 1;
+        if (flagCalls === 1) return flagGate; // the first flag form: held across the reset
+        return Promise.resolve(out({ code: 1, stdout: '' }));
+      }
+      return Promise.resolve(out({ stdout: '{"entries": [], "corrections": []}' }));
+    };
+    const { a } = make({ spawnFn });
+    const p = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // probe → flags → parks on the gated flag form
+    await flush(); // the flag form spawn is initiated
+    a.resetDiscoveryAndProbeCaches(); // the reset lands MID-FLAG-CALL: probedPath=null
+    releaseFlag(out({ code: 1, stdout: '' })); // the flag form fails under the reset
+    const res = await p; // the handler sets the mark
+    expect(res.sentFlagForm).toBe(true);
+    await flush(); // the settle lands (post-fold it confirms; pre-fold it no-ops)
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    // Post-fold the answer is held beside the mark: positional, no re-probe.
+    expect(res2.sentFlagForm).toBe(false);
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(2); // probe + settle only
+  });
+
+  it('a failure on a superseded binary touches nothing: the newer answer stands (T4-CR Major fold)', async () => {
+    // Mirror of the deepseek fold test: A's flag match is held in flight
+    // while discovery switches to B; B is probed and its flag form fails
+    // (fresh mark, probedPath=B). A then fails — ignored outright post-fold.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let releaseFlag!: (o: SpawnOutcome) => void;
+    const flagGate = new Promise<SpawnOutcome>((r) => {
+      releaseFlag = r;
+    });
+    let path = '/bin/ct-a';
+    const spawns: string[][] = [];
+    let flagCalls = 0;
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return Promise.resolve(out({ stdout: HELP_WITH_FLAGS_117 }));
+      if (/^--(path|command|pattern)=/.test(spec.args[spec.args.length - 1] ?? '')) {
+        flagCalls += 1;
+        if (flagCalls === 1) return flagGate; // A's flag form: held across the switch
+        return Promise.resolve(out({ code: 1, stdout: '' })); // B's flag form fails → B's mark
+      }
+      return Promise.resolve(out({ stdout: '{"entries": [], "corrections": []}' }));
+    };
+    const { a } = make({ spawnFn, discover: () => ({ path, failure: null }) });
+    const pA = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // A: probe → flags → parks on the flag gate
+    await flush(); // A's flag form spawn is initiated
+    path = '/bin/ct-b'; // discovery switches to B
+    const pB = a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probes B → flags → B's flag form fails → B's mark
+    await pB;
+    await flush(); // B's settle lands and confirms B's mark
+    releaseFlag(out({ code: 1, stdout: '' })); // A's flag form fails — A is superseded
+    await pA;
+    await flush(); // (pre-fold: A's settle would land here)
+    const helps = spawns.filter((s) => s[2] === '--help').length;
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // B's mark bounds this call
+    expect(res.sentFlagForm).toBe(false);
+    expect(spawns.filter((s) => s[2] === '--help').length).toBe(helps); // no re-probe: B's answer stands
+    expect(helps).toBe(3); // A probe + B probe + B settle — A's settle never ran
+  });
+
+  it('a stale settle cannot latch absence onto a same-timestamp mark (T4-CR minor fold)', async () => {
+    // CodeRabbit recipe, frozen clock: two marks share a timestamp. The
+    // first failure's settle is held across a reset and a second full
+    // failure (re-probe → flag form → settle confirms). Releasing the first
+    // settle with exit 1 must write nothing — timestamp equality alone does
+    // not identify the mark; the drop counter does. The clock is frozen
+    // (only microtasks drain — no timer advance), so both marks read the
+    // same performance.now().
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const drain = async () => {
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    };
+    let releaseSettle1!: (o: SpawnOutcome) => void;
+    const settleGate = new Promise<SpawnOutcome>((r) => {
+      releaseSettle1 = r;
+    });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }), // call-1 probe: flags
+      settleGate, // call-1's settle: held across the reset + second failure
+      out({ stdout: HELP_WITH_FLAGS_117 }), // post-reset re-probe: flags
+      out({ stdout: HELP_WITH_FLAGS_117 }), // second failure's settle: confirms
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // flag form fails → mark m1; settle in flight
+    a.resetDiscoveryAndProbeCaches(); // reset: the drop counter advances, caches drop
+    const res2 = await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // re-probe → flags → flag form fails → mark m2 === m1 (frozen clock)
+    expect(res2.sentFlagForm).toBe(true);
+    await drain(); // the second settle lands and confirms
+    releaseSettle1(out({ code: 1, stdout: '' })); // the STALE settle lands: exit 1
+    await drain();
+    expect(a.wisdomMatchAbsent()).toBe(false); // the stale settle wrote nothing
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(false); // the fresh mark still bounds
+  });
+
+  it('at TTL − 1 the mark still bounds the flag form (spec testing list, T4 m5 fold)', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, []);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget()); // flag form fails → mark at T0
+    await flush(); // +1ms; the settle confirms without re-stamping
+    await vi.advanceTimersByTimeAsync(3_599_998); // now = T0 + TTL − 1: the mark is still fresh
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(false);
+  });
+
+  it('a throwing settle probe stays silent (fold 2: no unhandled rejection)', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, [
+      out({ stdout: HELP_WITH_FLAGS_117 }),
+      Promise.reject(new Error('spawn exploded')),
+    ]);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush(); // the rejection is swallowed
+    expect((await a.wisdomMatch('q', 2, [], undefined, mkTarget())).sentFlagForm).toBe(false);
+  });
+
+  it('a mark is dropped when the ct path changes', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    let path = '/bin/ct';
+    const spawns: string[][] = [];
+    const spawnFn: SpawnFn = async (spec) => {
+      spawns.push([...spec.args]);
+      if (spec.args[2] === '--help') return Promise.resolve(out({ stdout: HELP_WITH_FLAGS_117 }));
+      return Promise.resolve(out({ code: 1, stdout: '' }));
+    };
+    const { a } = make({ spawnFn, discover: () => ({ path, failure: null }) });
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+    const helpsBefore = spawns.filter((s) => s[2] === '--help').length;
+    path = '/opt/ct'; // the binary moves
+    await flush();
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(spawns.filter((s) => s[2] === '--help').length).toBeGreaterThan(helpsBefore); // re-probed the new path
+    void res;
+  });
+
+  it('resetDiscoveryAndProbeCaches clears the mark (n3 retry-next-turn)', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const spawns: string[][] = [];
+    const { a } = helpAdapter(spawns, []);
+    await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    await flush();
+    a.resetDiscoveryAndProbeCaches();
+    const res = await a.wisdomMatch('q', 2, [], undefined, mkTarget());
+    expect(res.sentFlagForm).toBe(true); // a clean slate re-probes and flags again
   });
 });
 

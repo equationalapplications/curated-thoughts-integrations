@@ -68,13 +68,23 @@ export interface LocatorDeps {
 export class CtLocator {
   private accepted: string | null = null;
   private missUntil = 0;
+  /** Bumped by every invalidate(): callers bind in-flight work to it so a
+   * result computed against a superseded discovery can be discarded (T4-CR
+   * Major fold). */
+  private generationCounter = 0;
 
   constructor(private readonly deps: LocatorDeps) {}
+
+  /** Discovery generation: advances on every invalidate(). */
+  get generation(): number {
+    return this.generationCounter;
+  }
 
   /** Drop the accepted path and the miss cache (n3: retry next turn). */
   invalidate(): void {
     this.accepted = null;
     this.missUntil = 0;
+    this.generationCounter += 1;
   }
 
   async locate(): Promise<string | null> {

@@ -29,6 +29,7 @@
 import {
   EXCLUDE_MAX,
   hasTargetFlags,
+  markExpired,
   marker,
   validId,
   scanIds,
@@ -229,6 +230,25 @@ export class OpenClawWisdomAdapter implements HostAdapter {
    * without them. Decided alongside `capable` from the same help output.
    */
   private targetFlags: boolean | null = null;
+  /** Timestamp (performance.now) of the last confirmed flag-form failure, or null (spec 2026-12-04 D2). */
+  private targetsFailedAt: number | null = null;
+  /** The path whose `--help` probe produced the current answer (spec 2026-12-04 D6). */
+  private probedPath: string | null = null;
+  /**
+   * Bumped by every drop of the probe answer (reset, expiry). A probe captures
+   * it at launch and discards its writes when it has changed, so a probe that
+   * was in flight across a drop can never overwrite the fresh state (spec
+   * 2026-12-04 D3/D6, rung-2 fold).
+   */
+  private probeEpoch = 0;
+  /**
+   * The locator generation the stored answer was computed against. Bootstrap
+   * can invalidate the shared locator without touching the adapter; when the
+   * generation has moved, the whole answer (including an absence latch) is
+   * stale for the new binary and is dropped before it can block anything
+   * (T4-CR Major fold).
+   */
+  private answerGeneration = 0;
   private warming: Promise<void> | null = null;
 
   /** Verbose mode only (absent when off, so the adapter is unchanged). */
@@ -362,11 +382,35 @@ export class OpenClawWisdomAdapter implements HostAdapter {
   }
 
   /**
-   * Locate `ct` and probe `ct wisdom match --help` (both cached), so a
-   * caller's match budget covers the match alone (review of PR #67). Warmed
-   * at prompt time; concurrent callers share one attempt. Never throws.
+   * Drop the stored answer when discovery has moved on since it was written:
+   * an answer — including an absence latch — computed against a superseded
+   * binary must never block the new one (T4-CR Major fold).
+   */
+  private dropStaleAnswer(): void {
+    if (this.answerGeneration === this.deps.locator.generation) return;
+    this.targetsFailedAt = null;
+    this.probedPath = null;
+    this.capable = null;
+    this.targetFlags = null;
+    this.probeEpoch += 1;
+  }
+
+  /**
+   * Warm the capability probe outside the caller's match budget covers the
+   * match alone (review of PR #67). Warmed at prompt time; concurrent callers
+   * share one attempt. Never throws.
    */
   ready(signal?: AbortSignal): Promise<void> {
+    this.dropStaleAnswer();
+    if (markExpired(this.targetsFailedAt, performance.now())) {
+      // Expired (or future-dated): drop the answer here too, so the warm
+      // re-probes even on the activity path (which calls ready() without a
+      // budget and outside the match — spec 2026-12-04 D5, rung-2 fold).
+      this.targetsFailedAt = null;
+      this.capable = null;
+      this.targetFlags = null;
+      this.probeEpoch += 1;
+    }
     if (this.capable !== null) return Promise.resolve();
     // A caller that STARTS the warm passes its signal to the probe; later
     // callers share the in-flight attempt.
@@ -383,14 +427,32 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     return this.warming;
   }
 
-  /** True once `ct wisdom match` is known present or absent. */
+  /** True once `ct wisdom match` is known present or absent and no mark is expired. */
   capabilityKnown(): boolean {
-    return this.capable !== null;
+    // An expired mark means the stored answer is stale: report it unknown so
+    // the activity warm (activity.ts: capabilityKnown) re-probes OUTSIDE the
+    // match budget instead of leaving the re-probe inside wisdomMatch
+    // (spec 2026-12-04 D5, rung-2 fold). An answer from a superseded
+    // discovery generation is stale for the same reason (T4-CR Major fold).
+    return (
+      this.capable !== null &&
+      this.answerGeneration === this.deps.locator.generation &&
+      !markExpired(this.targetsFailedAt, performance.now())
+    );
   }
 
-  /** null when probed (capable decided), else the outcome that stopped it. */
+  /**
+   * Decides `capable` and returns null. Null also covers a discarded race —
+   * a reset/expiry moved the epoch (or the mark) mid-probe, so this answer
+   * is written nowhere and NO decision is made; the fresh state's own next
+   * warm decides (rung-3 MINOR fold). Any other return is the outcome that
+   * stopped the probe.
+   */
   private async probe(path: string, signal?: AbortSignal): Promise<MatchOutcome | null> {
     if (this.capable !== null) return null;
+    const expectedMark = this.targetsFailedAt;
+    const epoch = this.probeEpoch;
+    const gen = this.deps.locator.generation;
     const probe = await this.deps.spawnFn({
       command: path,
       args: ['wisdom', 'match', '--help'],
@@ -399,8 +461,17 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     });
     if (signal?.aborted) return 'spawn'; // abandoned: decide nothing
     if (probe.spawnError || probe.timedOut) return 'spawn';
+    // A drop (reset, expiry: epoch), a mark set/moved while this probe ran,
+    // or a discovery change (bootstrap invalidated the shared locator) owns
+    // the state; discard this answer (spec 2026-12-04 D6, owner fold 3;
+    // rung-2 fold adds the epoch so a probe launched before a drop cannot
+    // overwrite the fresh state; T4-CR Major fold adds the locator
+    // generation).
+    if (this.probeEpoch !== epoch || this.targetsFailedAt !== expectedMark || this.deps.locator.generation !== gen) return null;
     // Non-zero exit: deterministic absence (CT < 3.3.0), latched OFF.
+    this.probedPath = path;
     this.capable = probe.code === 0;
+    this.answerGeneration = gen;
     // Whether the same ct understands the `--<kind>=<query>` target form,
     // read from the same help output (CRLF help included; `--path-prefix`
     // does not count as `--path`).
@@ -415,12 +486,50 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     signal?: AbortSignal,
     target?: ActivityTarget,
   ): Promise<{ outcome: MatchOutcome; result?: WisdomMatchResult; sentFlagForm: boolean }> {
+    this.dropStaleAnswer();
+    if (markExpired(this.targetsFailedAt, performance.now())) {
+      // Expired (or future-dated): drop the whole probe answer so ready()
+      // re-probes on this same call (spec 2026-12-04 D5, D6; rung-2 fold
+      // moves the re-probe out of the match budget via capabilityKnown).
+      this.targetsFailedAt = null;
+      this.capable = null;
+      this.targetFlags = null;
+      this.probeEpoch += 1;
+    }
     if (this.capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+    const epochBeforeWarm = this.probeEpoch;
     await this.ready(); // the shared in-flight warm: one probe, never a second
-    const capable = this.capable as boolean | null;
+    // A reset or expiry landing WHILE the warm ran discards its answer
+    // (probe() returns null; ready() ignores it) and leaves `capable` null:
+    // the dropped state is fresh, so one bounded re-warm decides it instead
+    // of this query reporting a spurious `spawn` (rung-3 MINOR fold). A warm
+    // that merely failed to decide (spawn error / timeout) does not re-warm:
+    // the epoch is unchanged and the spawn-class outcome stands.
+    let capable = this.capable as boolean | null;
+    if (capable === null && this.probeEpoch !== epochBeforeWarm) {
+      await this.ready();
+      capable = this.capable as boolean | null;
+    }
     if (capable === false) return { outcome: 'timeout_or_exit', sentFlagForm: false }; // just latched OFF
-    const path = capable === true ? await this.deps.locator.locate() : null;
+    let path = capable === true ? await this.deps.locator.locate() : null;
     if (path === null) return { outcome: 'spawn', sentFlagForm: false }; // no ct, or the probe could not run
+    if (this.probedPath !== null && path !== this.probedPath) {
+      // `ct` moved since the probe: drop the answer and any mark; ready()
+      // re-probes the new path (spec 2026-12-04 D6, rung-1 fold).
+      this.targetsFailedAt = null;
+      this.probedPath = null;
+      this.capable = null;
+      this.targetFlags = null;
+      this.probeEpoch += 1;
+      await this.ready();
+      const fresh = this.capable;
+      if (fresh === false) return { outcome: 'timeout_or_exit', sentFlagForm: false };
+      if (fresh === null) return { outcome: 'spawn', sentFlagForm: false }; // the re-probe could not run
+      // The re-warm probed the locator's CURRENT path; spawn that one, not
+      // this call's stale outer binding — the flag answer must belong to the
+      // binary the command goes to (T4-CR minor fold, openclaw:491).
+      path = this.probedPath ?? path;
+    }
     // Flag form only when the probe advertised the flags; the env is read
     // per call (a missing one fails the root cwd check inside core, so a
     // `--path` target degrades to the positional form — never an unsafe cwd).
@@ -435,21 +544,96 @@ export class OpenClawWisdomAdapter implements HostAdapter {
     const res = await coreWisdomMatch(path, query, max, exclude, this.deps.spawnFn, signal, opts);
     // Reset only when the flag form was actually sent; a positional fallback
     // timeout no longer implicates the flags (approved spec 2026-11-30
-    // §Rule 3, r1 Addendum). A ct downgraded in place must not keep sending
-    // the flag form it now rejects, so the capability and the flag answer
-    // are both dropped with the probe (the next ready() re-probes; the cost
-    // is one `--help` spawn). Not after a core cancel: a child that exited
-    // non-zero inside the close grace as the cancel fired says nothing about
-    // the capability, and the re-probe would spend the next query's budget.
-    // A `cwd_gone` launch failure says nothing either and keeps both.
+    // §Rule 3, r1 Addendum). The failure RECORDS a "flags failed" mark (D3)
+    // and keeps the probe answer: capable is KEPT, targetFlags goes false, so
+    // no re-probe and no flag retry until the TTL — one settle probe decides
+    // the stored answer (settleTargetsFailure), and the breaker no longer
+    // opens from this cause alone. Not after a core cancel: a child that
+    // exited non-zero inside the close grace as the cancel fired says nothing
+    // about the capability, and the mark would spend the next query's budget.
+    // A `cwd_gone` launch failure says nothing either and touches nothing.
     // sentFlagForm true implies a target was requested (core derives it from
     // opts?.kind — packages/ct-wisdom-core/src/match.ts), so this gates the
-    // reset on a genuine flag-form call.
+    // mark on a genuine flag-form call.
     if (res.sentFlagForm && res.outcome === 'timeout_or_exit' && !signal?.aborted) {
-      this.capable = null;
-      this.targetFlags = null;
+      // A confirmed flag-form exit: mark positional for TARGETS_FAIL_TTL_MS
+      // (spec 2026-12-04 D3; parity: mark_targets_failed, spec 2026-12-01 D1).
+      // The mark holds the probe answer: capable is KEPT, so no re-probe and
+      // no flag retry until the TTL; one settle probe decides the stored
+      // answer, and the breaker no longer opens from this cause alone.
+      // A newer executable's cached answer owns probedPath: this stale
+      // failure touches NOTHING (T4-CR Major fold) — the mark would wrongly
+      // send the new binary positional and its settle could latch absence
+      // over a working answer. Same path, or a discarded arrival (null):
+      // mark, hold the answer beside it, and advance the drop counter so any
+      // probe in flight across this failure cannot re-advertise flags over
+      // the fresh state.
+      if (this.probedPath === null || this.probedPath === path) {
+        this.targetsFailedAt = performance.now();
+        this.targetFlags = false;
+        this.probeEpoch += 1;
+        this.capable ??= true;
+        this.probedPath ??= path;
+        this.answerGeneration = this.deps.locator.generation;
+        this.settleTargetsFailure(path, this.targetsFailedAt);
+      }
     }
     return res;
+  }
+
+  /**
+   * One settle probe after a failed flag form (spec 2026-12-04 D3/D4; parity:
+   * settle_flag_exit, spec 2026-12-01 D1). Fired without awaiting; the
+   * write-back no-ops when the mark has moved (owner fold 2); a rejection is
+   * swallowed, so the host never sees one.
+   */
+  private settleTargetsFailure(path: string, expectedMark: number): void {
+    // Bound to the mark generation that scheduled it (T4-CR folds): the
+    // landing is rejected when the mark value moved, the drop counter
+    // advanced, or discovery changed (bootstrap invalidated the shared
+    // locator) — a superseded binary's settle result writes nothing.
+    const expectedEpoch = this.probeEpoch;
+    const expectedGen = this.deps.locator.generation;
+    void Promise.resolve()
+      .then(() => this.deps.spawnFn({ command: path, args: ['wisdom', 'match', '--help'], timeoutMs: 3000 }))
+      .then((probe) => {
+        if (this.targetsFailedAt !== expectedMark || this.probeEpoch !== expectedEpoch || this.deps.locator.generation !== expectedGen) return;
+        if (probe.spawnError || probe.timedOut || probe.aborted === true || probe.code === null) {
+          // No answer: forget the whole probe answer (D4 row 4). A null code
+          // is a signal-ended child — no answer, never a deterministic
+          // absence (T4-CR minor fold; bootstrap.ts already treats it as a
+          // failed probe).
+          this.targetsFailedAt = null;
+          this.capable = null;
+          this.targetFlags = null;
+          // Pattern parity (T3 MINOR 3 fold): every other drop of the stored
+          // answer bumps the epoch — so does this one, keeping any future
+          // in-flight warm from writing across the forget.
+          this.probeEpoch += 1;
+          this.answerGeneration = this.deps.locator.generation;
+          return;
+        }
+        if (probe.code !== 0) {
+          // Deterministic absence: latch OFF, no mark (D4 row 3). The latch
+          // is bound to the binary it answered via probedPath + the
+          // answer generation.
+          this.targetsFailedAt = null;
+          this.probedPath ??= path;
+          this.capable = false;
+          this.targetFlags = null;
+          this.answerGeneration = this.deps.locator.generation;
+          return;
+        }
+        if (!hasTargetFlags(probe.stdout)) {
+          // Capable without the flags: the downgrade is stored, no mark (D4 row 2).
+          this.targetsFailedAt = null;
+          this.targetFlags = false;
+          this.answerGeneration = this.deps.locator.generation;
+          return;
+        }
+        // Capable with the flags: the mark stands; positional until the TTL (D4 row 1).
+      })
+      .catch(() => {});
   }
 
   isCtRecallResult(result: unknown): boolean {
@@ -499,8 +683,17 @@ export class OpenClawWisdomAdapter implements HostAdapter {
 
   resetDiscoveryAndProbeCaches(): void {
     this.deps.locator.invalidate();
+    // The mark goes WITH the caches (rung-2 MAJOR fold, spec D3/D6): a reset
+    // on any spawn outcome must not leave a mark whose stale probe answer a
+    // fresh probe would then overwrite. probeEpoch invalidates any probe that
+    // was already in flight across this drop. The absence latch (`capable ===
+    // false`) is kept: the binary answered, and a spawn-class reset says
+    // nothing about it.
     if (this.capable === true) this.capable = null;
     if (this.targetFlags !== null) this.targetFlags = null;
+    this.targetsFailedAt = null;
+    this.probedPath = null;
+    this.probeEpoch += 1;
   }
 
   wisdomMatchAbsent(): boolean {
