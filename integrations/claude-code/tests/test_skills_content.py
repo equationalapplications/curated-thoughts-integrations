@@ -47,6 +47,7 @@ SKILLS = (
     ("ops", "curated-thoughts-ops"),
     ("sidecar", "curated-thoughts-sidecar"),
     ("areas", "curated-thoughts-areas"),
+    ("executive", "curated-thoughts-executive"),
 )
 
 FRONTMATTER_RE = re.compile(r"\A---\n(?P<fm>.*?)\n---\n", re.DOTALL)

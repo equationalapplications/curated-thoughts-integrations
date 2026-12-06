@@ -2,15 +2,15 @@
 
 ## 0.10.0 — 2026-12-06
 
-- Added: the `curated-thoughts-executive` skill (claude-code: `executive`)
-  beside the existing four skills — the executive digest, taught to the
-  agent as ruled on CTI #98/#124: read the new contradiction rows and the
-  pending-signature queue through CT's read-only surface (CT v3.32.0's
-  `curated_contradictions` / `curated_signature_list` MCP tools and the
-  `ct wisdom contradictions/signatures` CLI), tell the person what is new
-  at most once a day, and skip when nothing is new. The digest's bookmark
-  state lives in the vault's working-memory folder; the digest only reads
-  — no brain writes, no signing, no reversal (app-only).
+- Added: the `curated-thoughts-executive` skill beside the existing four
+  — the executive digest, taught to the agent as ruled on CTI #98/#124:
+  read the new contradiction rows and the pending-signature queue through
+  CT's read-only surface (CT v3.32.0's `curated_contradictions` /
+  `curated_signature_list` MCP tools and the `ct wisdom
+  contradictions/signatures` CLI), tell the person what is new at most
+  once a day, and skip when nothing is new. The digest reads CT only and
+  writes one bookmark file in the vault's working-memory folder — no
+  brain writes, no signing, no reversal (app-only).
 
 ## 0.9.0 — 2026-12-04
 

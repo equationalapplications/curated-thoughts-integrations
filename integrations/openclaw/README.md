@@ -18,7 +18,7 @@ re-verified before the pin moves. OpenClaw itself needs Node ≥ 24.16.
   OpenClaw mounts only while the plugin is enabled. A user
   `mcp.servers.curated-thoughts` entry overrides it (for example to set
   `env.CURATED_BRAIN_DIR`).
-- **Four skills.** `curated-thoughts-usage`, `curated-thoughts-ops`,
+- **Five skills.** `curated-thoughts-usage`, `curated-thoughts-ops`,
   `curated-thoughts-sidecar`, `curated-thoughts-areas`, loaded from the
   plugin's `skills/` directory.
 - **Bootstrap memory block.** On a session's first turn the plugin runs

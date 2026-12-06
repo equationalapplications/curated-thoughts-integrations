@@ -19,7 +19,7 @@ same doctor, same three-rule discipline.
   that, the facts CT judges relevant to your message, delivered **once**; and
   (0.4.0) while the agent works on its own, one fact keyed to the file,
   command or search it is working on. See [Intuitive Wisdom](#intuitive-wisdom) below.
-- **Four skills** — `curated-thoughts-usage`, `curated-thoughts-ops`,
+- **Five skills** — `curated-thoughts-usage`, `curated-thoughts-ops`,
   `curated-thoughts-sidecar`, `curated-thoughts-areas` (ported from
   Hermes).
 - **Doctor** — `node lib/scripts/ct_doctor.js check` reads configuration and

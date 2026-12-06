@@ -8,7 +8,7 @@ const manifest = JSON.parse(readFileSync(join(ROOT, 'openclaw.plugin.json'), 'ut
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const ciManifest = readFileSync(join(ROOT, 'integration.yaml'), 'utf8');
 
-const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'];
+const SKILLS = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas', 'curated-thoughts-executive'];
 
 describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () => {
   it('identifies the plugin as curated-thoughts', () => {
