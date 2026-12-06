@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 # >>> harness-specific: registry-liveness-import
+import ast
 import time
 # <<< harness-specific: registry-liveness-import
 import unittest
@@ -933,6 +934,9 @@ def _gateway_record(home=None):
         hh = rec.get("hermes_home")
         if hh is not None and str(Path(hh).resolve()) != str(base.resolve()):
             return None
+    except Exception:
+        return None
+    try:
         os.kill(pid, 0)
     except PermissionError:
         pass  # process exists, owned by someone else
@@ -946,9 +950,9 @@ def _gateway_record(home=None):
     return rec
 
 
-def _epoch_from(btime, uptime, ticks, clk_tck=100):
+def _epoch_from(btime, ticks, clk_tck=100):
     """Pure: epoch seconds of a process that started `ticks` after boot."""
-    return btime + (uptime - ticks / clk_tck)
+    return btime + ticks / clk_tck
 
 
 def _gateway_start_epoch(rec, home=None):
@@ -963,10 +967,8 @@ def _gateway_start_epoch(rec, home=None):
                     break
         if btime is None:
             return None
-        with open("/proc/uptime", encoding="ascii") as f:
-            uptime = float(f.read().split()[0])
         clk = os.sysconf("SC_CLK_TCK")
-        return _epoch_from(btime, uptime, ticks, clk)
+        return _epoch_from(btime, ticks, clk)
     except Exception:
         return None
 
@@ -1054,8 +1056,30 @@ def _load_bearing_mtime(plugin_dir):
     return newest
 
 
+def _shipped_skills(root):
+    """Skill names from the SKILLS tuple literal in __init__.py, or None."""
+    try:
+        tree = ast.parse((root / "__init__.py").read_text(encoding="utf-8"))
+        for node in tree.body:
+            if (isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "SKILLS"
+                            for t in node.targets)):
+                val = ast.literal_eval(node.value)
+                if (isinstance(val, (tuple, list))
+                        and all(isinstance(x, str) for x in val)):
+                    return list(val)
+    except Exception:
+        pass
+    return None
+
+
 def _on_disk_registry(plugin_dir):
-    """(version, qualified skill set) the shipped files would register."""
+    """(version, qualified skill set, degraded) the shipped files would register.
+
+    Expected skills come from the SKILLS tuple (folders may linger after a
+    removal). If it cannot be parsed, fall back to a folder scan and report
+    degraded=True so rule-3 verdicts downgrade to WARN.
+    """
     root = Path(plugin_dir)
     name, version = PLUGIN_NAME, None
     try:
@@ -1066,6 +1090,9 @@ def _on_disk_registry(plugin_dir):
                 version = _yaml_scalar(line.split(":", 1)[1]) or None
     except OSError:
         pass
+    listed = _shipped_skills(root)
+    if listed is not None:
+        return version, {f"{name}:{x}" for x in listed}, False
     skills = set()
     try:
         for d in (root / "skills").iterdir():
@@ -1073,13 +1100,13 @@ def _on_disk_registry(plugin_dir):
                 skills.add(f"{name}:{d.name}")
     except OSError:
         pass
-    return version, skills
+    return version, skills, True
 
 
 def check_registry_liveness(env=None, plugin_dir=None):
     """(11) the live gateway's skill registry covers the files on disk.
 
-    Spec: upgrade-liveness, decision table rules 1-6 (+ non-Linux cap).
+    Spec: upgrade-liveness, decision table rules 1-7 (+ non-Linux cap).
     `plugin_dir` defaults to the installed plugin; it is the test seam.
     """
     nm = "registry-liveness"
@@ -1093,30 +1120,39 @@ def check_registry_liveness(env=None, plugin_dir=None):
     mtime = _load_bearing_mtime(pdir)
     ev = _latest_evidence(home, pdir, record=gw)
     if ev is not None:
-        version, skills = _on_disk_registry(pdir)
+        version, skills, degraded = _on_disk_registry(pdir)
         bad = []
+        kinds = set()
         try:
             ts_ok = float(ev.get("ts")) >= mtime
         except (TypeError, ValueError):
             ts_ok = False
         if not ts_ok:
             bad.append("ts older than newest plugin file")
+            kinds.add("ts")
         if version is None or ev.get("version") is None or ev.get("version") != version:
             bad.append(f"version {ev.get('version')!r} != on-disk {version!r}")
+            kinds.add("other")
         ev_skills = ev.get("skills")
         if not isinstance(ev_skills, list) or set(ev_skills) != skills:
             bad.append("skills differ from on-disk set")
+            kinds.add("other")
         pid_only = ev.get("pid_start") is None and not linux
         cap = " (identity unverified on this platform: pid-only match)" if pid_only else ""
+        soft = pid_only or (degraded and "skills differ from on-disk set" in bad)
+        if degraded and soft:
+            cap += " (expected skill set unparseable from __init__.py: folder-scan fallback)"
         if not bad:
             if pid_only:
                 return CheckResult(nm, WARN, "rule 2: evidence covers current files" + cap,
                                    REGISTRY_HINT)
             return CheckResult(nm, PASS,
                                "rule 2: gateway registration record covers current files")
+        lead = ("registration predates the current files" if "ts" in kinds
+                else "registration differs from the on-disk plugin")
         return CheckResult(
-            nm, WARN if pid_only else FAIL,
-            "rule 3: live registry predates current files — " + "; ".join(bad) + cap,
+            nm, WARN if soft else FAIL,
+            f"rule 3: {lead} — " + "; ".join(bad) + cap,
             REGISTRY_HINT)
     epoch = (_gateway_start_epoch(gw, home) if linux else None)
     if epoch is None:
@@ -1131,7 +1167,7 @@ def check_registry_liveness(env=None, plugin_dir=None):
             return CheckResult(nm, PASS, "rule 6: gateway start time unreadable but "
                                "plugin is not enabled; the hermes-registration "
                                "check owns enablement")
-        return CheckResult(nm, WARN, "no registration evidence and gateway start "
+        return CheckResult(nm, WARN, "rule 7: no registration evidence and gateway start "
                            "time unreadable: registry unverifiable", REGISTRY_HINT)
     if epoch >= mtime:
         return CheckResult(nm, PASS, "rule 5: no evidence, but gateway started after "

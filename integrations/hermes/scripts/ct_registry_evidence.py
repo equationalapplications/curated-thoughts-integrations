@@ -14,6 +14,11 @@ import threading
 import time
 from pathlib import Path
 
+try:  # POSIX only; absent -> thread lock only
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
+
 logger = logging.getLogger("curated-thoughts.evidence")
 _DIR = "ct-plugin-evidence"
 _FILE = "registrations.jsonl"
@@ -57,6 +62,25 @@ def _maybe_trim(path: Path) -> None:
             tmp.unlink()
 
 
+@contextlib.contextmanager
+def _file_lock(path: Path):
+    """Cross-process lock held across append+trim.
+
+    Locks a sibling .lock file, not the evidence file: trim swaps the evidence
+    inode via os.replace, which would orphan a lock (and a waiter's append).
+    """
+    if fcntl is None:
+        yield
+        return
+    fd = os.open(str(path.with_name(path.name + ".lock")),
+                 os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
 def record(plugin_path, plugin_name, version, skills, *, home=None) -> None:
     """Append one registration-evidence line. Best-effort: never raises."""
     try:
@@ -75,7 +99,7 @@ def record(plugin_path, plugin_name, version, skills, *, home=None) -> None:
             "version": str(version),
             "skills": sorted(str(s) for s in skills),
         }
-        with _LOCK:
+        with _LOCK, _file_lock(path):
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, separators=(",", ":")) + "\n")
             _maybe_trim(path)

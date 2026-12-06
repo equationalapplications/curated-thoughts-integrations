@@ -65,6 +65,19 @@ class GatewayRecordTests(_Base):
         rec = ct_doctor._gateway_record(self.home)
         self.assertEqual(rec["pid"], os.getpid())
 
+    def test_unreadable_pid_file_returns_none(self):
+        f = self.home / "gateway.pid"
+        f.write_text("{}")
+        if os.geteuid() == 0:
+            self.skipTest("root ignores chmod")
+        os.chmod(f, 0o000)
+        self.addCleanup(os.chmod, f, 0o600)
+        self.assertIsNone(ct_doctor._gateway_record(self.home))
+
+    def test_pid_file_is_directory_returns_none(self):
+        (self.home / "gateway.pid").mkdir()
+        self.assertIsNone(ct_doctor._gateway_record(self.home))
+
     def test_hermes_home_mismatch_rejected(self):
         _write_gateway(self.home, hermes_home=str(self.home / "elsewhere"))
         self.assertIsNone(ct_doctor._gateway_record(self.home))
@@ -90,10 +103,17 @@ class GatewayRecordTests(_Base):
 
 class EpochTests(_Base):
     def test_epoch_from_fixture(self):
-        got = ct_doctor._epoch_from(1796483728, 94251.79, 2381)
-        # 2381 ticks at CLK_TCK=100 -> 23.81s
-        # btime + (uptime - 2381/100) per the spec's pinned formula
-        self.assertAlmostEqual(got, 1796577955.98, delta=0.01)
+        got = ct_doctor._epoch_from(1796483728, 2381)
+        # 2381 ticks at CLK_TCK=100 -> 23.81s after boot
+        self.assertAlmostEqual(got, 1796483751.81, delta=0.01)
+
+    @unittest.skipUnless(os.path.exists("/proc/self/stat"), "needs /proc")
+    def test_gateway_start_epoch_matches_ps(self):
+        rec = _write_gateway(self.home)
+        ps = ct_doctor._ps_start_epoch(rec["pid"])
+        if ps is None:
+            self.skipTest("ps unavailable")
+        self.assertLessEqual(abs(ct_doctor._gateway_start_epoch(rec) - ps), 2.0)
 
     @unittest.skipUnless(LINUX, "needs /proc")
     def test_gateway_start_epoch_recent(self):
@@ -198,7 +218,9 @@ class RegistryLivenessTests(_Base):
         (self.plugin / "skills" / "alpha").mkdir(parents=True)
         (self.plugin / "skills" / "alpha" / "SKILL.md").write_text("x")
         (self.plugin / "plugin.yaml").write_text("name: demo\nversion: 2.0\n")
-        for f in (self.plugin / "plugin.yaml", self.plugin / "skills" / "alpha" / "SKILL.md"):
+        (self.plugin / "__init__.py").write_text('SKILLS = (\n    "alpha",\n)\n')
+        for f in (self.plugin / "plugin.yaml", self.plugin / "__init__.py",
+                  self.plugin / "skills" / "alpha" / "SKILL.md"):
             os.utime(f, (self.MT, self.MT))
         self.rec = _write_gateway(self.home)
         cfg = self.home / "config.yaml"
@@ -245,6 +267,11 @@ class RegistryLivenessTests(_Base):
             self.assertEqual(r.status, ct_doctor.FAIL)
             self.assertIn("rule 3", r.detail)
             self.assertIn(word, r.detail)
+            if word == "ts":
+                self.assertIn("registration predates the current files", r.detail)
+            else:
+                self.assertIn("registration differs from the on-disk plugin", r.detail)
+                self.assertNotIn("predates", r.detail)
             self.assertEqual(r.hint, ct_doctor.REGISTRY_HINT)
 
     def test_rule4_old_gateway_enabled(self):
@@ -302,6 +329,7 @@ class RegistryLivenessTests(_Base):
         self.epoch = None
         r = self._run()
         self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertTrue(r.detail.startswith("rule 7:"), r.detail)
         self.assertEqual(r.hint, ct_doctor.REGISTRY_HINT)
 
     def test_rule7_unreadable_epoch_not_enabled_passes(self):
@@ -313,6 +341,31 @@ class RegistryLivenessTests(_Base):
         r = self._run()
         self.assertEqual(r.status, ct_doctor.PASS)
         self.assertIn("rule 6", r.detail)
+
+    def test_expected_skills_from_tuple_not_folders(self):
+        # stale folder left behind by a removed skill must be ignored
+        (self.plugin / "skills" / "gone").mkdir()
+        (self.plugin / "skills" / "gone" / "SKILL.md").write_text("x")
+        os.utime(self.plugin / "skills" / "gone" / "SKILL.md", (self.MT, self.MT))
+        _write_evidence(self.home, [self._r()])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 2", r.detail)
+
+    def test_unparseable_init_falls_back_and_warns(self):
+        (self.plugin / "__init__.py").write_text("SKILLS = (\n")
+        os.utime(self.plugin / "__init__.py", (self.MT, self.MT))
+        _write_evidence(self.home, [self._r(skills=[])])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("rule 3", r.detail)
+        self.assertIn("folder-scan fallback", r.detail)
+
+    def test_unparseable_init_matching_scan_still_passes(self):
+        (self.plugin / "__init__.py").write_text("SKILLS = (\n")
+        os.utime(self.plugin / "__init__.py", (self.MT, self.MT))
+        _write_evidence(self.home, [self._r()])
+        self.assertEqual(self._run().status, ct_doctor.PASS)
 
     def test_none_record_version_is_mismatch(self):
         _write_evidence(self.home, [self._r(version=None)])

@@ -211,6 +211,10 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: python "${{ github.workspace }}/integrations/hermes/scripts/ct_doctor.py" --self-test
 
+      - name: Installer upgrade-hint test
+        if: matrix.entry.id == 'hermes' && runner.os == 'Linux'
+        run: bash tests/test_install_upgrade_hint.sh
+
       - name: Doctor runs clean-room without crashing
         # No sidecar, no brain: every check must still resolve to a verdict and
         # the process must exit 1 (FAILs), never traceback.

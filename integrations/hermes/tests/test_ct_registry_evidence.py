@@ -7,7 +7,6 @@ import json
 import os
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 
@@ -63,15 +62,25 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(json.loads(lines[-1])["skills"], ["s154"])
         self.assertEqual(json.loads(lines[0])["skills"], ["s51"])  # 151st write trimmed to last 100
 
-    def test_concurrent_appends_keep_all_lines(self):
-        def writer(i):
-            record(Path("/p"), "curated-thoughts", "1", [f"s{i}"], home=self.home)
-        threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(len(evidence_path(self.home).read_text().splitlines()), 8)
+    def test_concurrent_process_appends_keep_all_lines(self):
+        import subprocess
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "from pathlib import Path;"
+            "from ct_registry_evidence import record;"
+            "[record(Path('/p'), 'curated-thoughts', '1', [sys.argv[3] + str(i)],"
+            " home=sys.argv[2]) for i in range(60)]"
+        )
+        scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+        procs = [subprocess.Popen([sys.executable, "-c", code, scripts,
+                                   str(self.home), tag]) for tag in ("a", "b")]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=120), 0)
+        lines = evidence_path(self.home).read_text().splitlines()
+        for ln in lines:
+            json.loads(ln)  # no torn lines
+        # 120 writes total, trim bounds to <=150 and keeps the tail: none lost
+        self.assertEqual(len(lines), 120)
 
 
 if __name__ == "__main__":
