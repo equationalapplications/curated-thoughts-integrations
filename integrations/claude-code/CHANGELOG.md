@@ -2,7 +2,11 @@
 
 All notable changes to `integrations/claude-code/` are recorded here. This file
 is the source of the GitHub Release body for every `claude-code-v*` tag, so the
-heading format below is load-bearing: `## <version> — <date>`.
+heading format below is load-bearing: `## 0.9.1 — 2026-12-05
+
+- Fixed: the same store-lifecycle hardening as docker-agent 0.4.1, mirrored (`atomic_write` unique temp names + closed handle + bounded Windows `PermissionError` retry; locked-across-read; absent/unreadable/invalid tri-state; classified write-failure skips) (#128, #129). `ct_hook_store.py` remains byte-identical across integrations.
+
+## <version> — <date>`.
 
 ## 0.9.0 — 2026-12-04
 

@@ -624,8 +624,12 @@ class HookStoreTests(unittest.TestCase):
             for t in threads:
                 t.join(timeout=120)
         self.assertEqual(errors, [])
-        self.assertEqual(len(seen_srcs), 400)
-        self.assertEqual(len(set(seen_srcs)), 400)
+        # >= 400, every name unique: a Windows runner may legitimately
+        # retry a transient PermissionError (each retry gets a fresh
+        # unique temp — that IS the D3 contract), so the call count can
+        # exceed 400 but never repeat a name and never drop below 400.
+        self.assertGreaterEqual(len(seen_srcs), 400)
+        self.assertEqual(len(set(seen_srcs)), len(seen_srcs))
         with open(target, encoding="utf-8") as handle:
             final = json.load(handle)
         self.assertIn(final["writer"], (0, 1))
