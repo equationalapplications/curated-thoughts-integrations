@@ -22,6 +22,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 import unittest
 from collections import Counter
 
@@ -526,12 +527,23 @@ class ExactlyOnceTests(unittest.TestCase):
                     history.append({"role": "assistant", "content": "answer"})
                     self.assertTrue(final)
             if hook_failures:
+                # D4.4 message half (Step 0): the failure message carries
+                # each record's formatted exc_info, so a Step-M/Step-0
+                # capture shows the real exception class and site — the
+                # F1-F4 comparison needs the traceback, not just the
+                # log line.
+                details = []
+                for r in hook_failures:
+                    if r.exc_info:
+                        details.append(
+                            "".join(traceback.format_exception(*r.exc_info)))
+                    else:
+                        details.append(r.getMessage())
                 raise AssertionError(
                     "lane failed: %d hook call(s) logged 'wisdom-da: hook "
                     "failed' (a swallowed hook failure is a failure, never "
-                    "a clean session): %s"
-                    % (len(hook_failures),
-                       [r.getMessage() for r in hook_failures]))
+                    "a clean session):\n%s"
+                    % (len(hook_failures), "\n---\n".join(details)))
             kinds.update(fake.kinds)  # inside `try`: runs on the success path, cannot throw after cleanup
             if flag_facts is not None and any(k[0] is not None for k in fake.kinds):
                 self.flag_share += 1
