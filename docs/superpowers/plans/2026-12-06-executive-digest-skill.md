@@ -29,7 +29,7 @@ and record receipts in LEDGER.md:
    `clamp(0, 1000)`; ORDER BY `created_at DESC, rowid DESC`; cursor
    `before_ms` strict `<` with rowid tie-break vs `before_id`.
 4. `contradiction::append` sole-writer doc comment + `ms_now()` stamp.
-5. Usage skill's §A-1 working-memory wording (config-first,
+5. Usage skill's "Where things go" working-memory wording (config-first,
    `documents/records/`, chunks-only untiered-fallback check) — the
    digest skill inherits its phrasing.
 6. `shared/compat.yaml` tier commentary still says "ship 17" (the fold
@@ -100,12 +100,16 @@ outcome per case:
 - (j) the record changed since the attempt started → depends on the
   write: a SKIP write discards its conclusions and restarts from
   step 0 (the tier gate — the skill's "step 0" and the spec's "first
-  step" are the same step); a FIRED write never restarts — it
-  reapplies onto the fresh copy (`last_digest_at` = today, `ids` =
-  the live queue, `cursor` = the later of the two cursors) and writes,
-  so there is no immediate re-delivery and the delivered rows stay
-  recorded (write-safety bullet + spec write-safety paragraph, CR r1
-  + T4 cycle-1 folds).
+  step" are the same step); a first-ever baseline write is
+  skip-class (nothing delivered → discard and restart); a FIRED
+  write never restarts — it reapplies onto the fresh copy
+  (`last_digest_at` = today, `ids` = the UNION of the fresh copy's
+  `ids` and the queue IDs the delivered digest covered, `cursor` =
+  the later of the two cursors) and writes, so there is no immediate
+  re-delivery and the delivered rows stay recorded; the union's one
+  error (a raced leave-and-return item may look already-reported) is
+  an accepted residual (write-safety bullet + spec write-safety
+  paragraph, CR r1 + T4 cycle-1/2 folds).
 - (k) first-ever attempt, nothing new anywhere → the record carries
   `cursor` (taken just before the empty read) and empty `ids` but NO
   `last_digest_at` line, so the same-day gate stays open and a later

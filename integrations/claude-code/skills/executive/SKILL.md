@@ -65,10 +65,12 @@ port parses the same bookmark:
 
 (`cursor` is the epoch-ms `since_ms` for the next read; `ids` is a
 comma-separated list, empty when nothing has been reported yet. Take
-both time values from the system clock — `date +%s%3N` gives epoch-ms,
-`date +%F` the local calendar date; never estimate or guess them, a
-guessed future cursor would silently suppress contradictions until
-that time.)
+both time values from the system clock — never estimate or guess them:
+a guessed future cursor silently suppresses contradictions until that
+time. For epoch-ms, run `date +%s` and append three zeros
+(`$(date +%s)000` — GNU's `%N` is not portable to macOS) and check the
+result is 13 digits; if it is not, do not write it. For the date, use
+`date +%F`.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
   local time) of the last day a digest actually fired. A record from an
@@ -83,8 +85,9 @@ that time.)
 
 Read the record by direct path. Never find it through CT recall or
 search — the working-memory tier ages out of search, and the bookmark
-must not depend on search. Reading your own bookmark is not a rule-7
-violation: it is your own scratch state, not brain truth. If the record
+must not depend on search. Your own bookmark is your own scratch
+state, not brain truth; the spec's Alignment section records how this
+sits with rule 7. If the record
 is missing or unreadable, treat the attempt as a first-ever baseline
 (the cost is one repeated digest, never a wrong fact).
 
@@ -106,7 +109,8 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    (`created_at >= since_ms`), and the record stores
    `max_seen_created_at + 1` — the +1 exists so the boundary row is not
    repeated. CT returns the NEWEST page first, so a page that fills
-   (`min(limit, 1000)` rows) means older unreported rows sit behind it:
+   (200 rows at the pinned `limit`) means older unreported rows sit
+   behind it:
    page onward with `before_ms` + `before_id` copied from the last
    row's `created_at` and `id` until a page comes back short — and
    EVERY page carries the same `since_ms` (the stored cursor) alongside
@@ -114,8 +118,9 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    the cursor only over a fully read window. Use the tool's default
    `limit` (200) so the bound is a known size — at most 2,000 rows over
    10 pages. Bound: if paging would
-   exceed 10 pages, stop, report EVERYTHING you read, newest page
-   first, as a catch-up baseline (say plainly "older unreported rows
+   exceed 10 pages, stop, report everything you read — the newest page
+   in full, the older delivered pages compactly (counts and titles, no
+   full bodies) — as a catch-up baseline (say plainly "older unreported rows
    were not summarized" — never an
    exact total, never an invented count), and advance the cursor over
    what you delivered. A first-ever baseline pages the same way: the
@@ -148,22 +153,30 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      `last_digest_at` untouched.
    - Every write re-reads the record from disk first and applies onto
      that fresh copy, then writes atomically (temp file + rename in the
-     same folder — name the temp file `executive-digest-state.md.tmp`:
-     CT's vault walker excludes `.tmp`-suffixed names, verified live
-     [CT], so the transient is never ingested). If the fresh copy
+     same folder — name the temp file with a unique stem and the
+     `.tmp` suffix, e.g. `executive-digest-state.<epoch-ms>.md.tmp`,
+     unique per write so two racing writers cannot clobber each
+     other's temp; CT's vault walker excludes `.tmp`-suffixed names,
+     so the transient is never ingested). If the fresh copy
      differs from the record you read at the start of the attempt,
      someone else wrote while you worked, and what you do next depends
      on the write. A SKIP write never carries a stale observation:
      discard your conclusions and restart the attempt from step 0 —
      restoring older `ids` makes a reappearing item look
      already-reported (a missed announcement, not an accepted race).
-     A FIRED write never restarts: reapply it onto the fresh copy —
-     `last_digest_at` = today, `ids` = the live queue, `cursor` =
-     whichever is LATER of the fresh copy's cursor and your own
-     computed cursor — and write. Restarting after delivering could
-     deliver the same digest twice in a row (if the other writer was a
-     skip or a first-ever baseline, the same-day gate would not stop
-     the restart), and it would leave your delivered rows unrecorded.
+     A first-ever baseline write is skip-class: on a lost race,
+     discard and restart — nothing was delivered. A FIRED write never
+     restarts: reapply it onto the fresh copy — `last_digest_at` =
+     today, `ids` = the UNION of the fresh copy's `ids` and the queue
+     IDs your delivered digest covered, `cursor` = whichever is LATER
+     of the fresh copy's cursor and your own computed cursor — and
+     write. The union errs only one way: an item that left the queue
+     while two sessions raced and later returns may be treated as
+     already-reported — narrow, accepted, the same family as the
+     same-instant double-fire. Restarting instead could deliver the
+     same digest twice in a row (if the other writer was a skip or a
+     first-ever baseline, the same-day gate would not stop the
+     restart), and it would leave your delivered rows unrecorded.
      Other sessions and ports share this bookmark; a same-instant race
      can at worst double-fire one digest — accepted, the rule caps the
      rhythm, it does not promise exactly-once.
