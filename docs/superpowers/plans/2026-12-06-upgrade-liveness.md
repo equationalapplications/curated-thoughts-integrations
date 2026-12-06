@@ -326,7 +326,7 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
   results list (after `check_version_compat`). `plugin_dir` param is
   the test seam (defaults to the installed dir above).
 
-- [ ] **Step 1: Write failing tests per decision-table rule** (spec
+- [x] **Step 1: Write failing tests per decision-table rule** (spec
       §Design 2, rules 1–6 — one test each, reusing Task 2 fixtures;
       status constants PASS/WARN/FAIL and `CheckResult` come from
       `ct_doctor` itself):
@@ -354,24 +354,24 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
       `check_hermes_registration` uses (find its helper in Step 0 of
       this task; do not re-parse config.yaml independently).
 
-- [ ] **Step 2: Run to failure; implement** `check_registry_liveness`
+- [x] **Step 2: Run to failure; implement** `check_registry_liveness`
       exactly per the spec table (the detail line names which rule
       fired, e.g. `rule 2: gateway registration record covers current
       files`; every WARN/FAIL carries `hint=REGISTRY_HINT`); append to
       `run_checks` results.
 
-- [ ] **Step 3: Full suite** — `python3 -m unittest discover -s tests`
+- [x] **Step 3: Full suite** — `python3 -m unittest discover -s tests`
       PASS, and baseline parity: same suite on a clean main clone
       (`git -C ~/code/github/equationalapplications/curated-thoughts-integrations
       worktree add /tmp/cti-baseline main`) has the same
       environment-dependent failures before/after — no NEW failures.
 
-- [ ] **Step 4: Sweep for pinned check-counts** —
+- [x] **Step 4: Sweep for pinned check-counts** —
       `grep -rn "10 PASS\|ten PASS\|10 checks" integrations/ README*
       docs/` and update any doc/test that pins the check count to the
       new total.
 
-- [ ] **Step 5: Commit** — `feat(doctor): registry-liveness check with
+- [x] **Step 5: Commit** — `feat(doctor): registry-liveness check with
       six-rule decision table (spec Task 3)`.
 
 ### Task 4: Installer upgrade-completion step
