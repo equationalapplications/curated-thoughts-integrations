@@ -87,19 +87,25 @@ the installed trees; the spec's first job was resolving them.
   ~24 s later, so pid 2627 has served ~26 h. The doctor confirms
   liveness with `os.kill(pid, 0)` plus an exact `start_time` ==
   field-22 match (both sides raw jiffies, same kernel).
-- **Force rediscovery re-executes the plugin code from disk.**
+- **Force rediscovery re-executes the plugin `__init__.py` from disk —
+  and the plugin must self-evict its sibling script modules.**
   `hermes_cli/plugins_loader.py::_load_directory_module` evicts the
-  plugin module and every submodule from `sys.modules` on every load
-  (the comment names "an earlier force reload" as a trigger), then
-  re-imports `__init__.py` via `spec_from_file_location` +
-  `exec_module`. So a disable→enable cycle re-runs the NEW code inside
-  the gateway process — the evidence writer added in a 0.14.0 upgrade
-  starts producing records the moment the cycle reloads, WITHOUT a
-  gateway restart. Consequence, owner-ordered: `register()` must take
-  its version from the manifest the loader passes (force discovery
-  re-parses `plugin.yaml` fresh on every load) — never from a
-  module-level constant, which dies with eviction anyway and would
-  otherwise stamp a stale `0.14.0` into a `0.15.0` reload's records.
+  plugin module and every `module_name.*` submodule from `sys.modules`
+  on every load (the comment names "an earlier force reload" as a
+  trigger), then re-imports `__init__.py` via `spec_from_file_location`
+  + `exec_module`. BUT the plugin's helpers are imported as TOP-LEVEL
+  modules through the `sys.path` insert in `__init__.py` (`import
+  ct_status`, `ct_wisdom`, `ct_wisdom_live`, `ct_registry_evidence`,
+  …) — those names are NOT `module_name.*`, so they SURVIVE the
+  eviction and a disable→enable reload keeps serving the OLD sibling
+  code (T4 stage-close M1, 2026-12-06). Consequence, binding: at
+  `__init__.py` exec time the plugin pops every `sys.modules` entry
+  whose `__file__` resolves under its own `scripts/` directory, so the
+  lazy imports that follow load fresh from disk and the taught
+  disable→enable reload is sufficient for script-changing upgrades
+  too. Consequence for `register()`: version from the manifest the
+  loader passes (re-parsed from `plugin.yaml` fresh every load) — never
+  a module-level constant.
 - This machine right now is the exact false-positive case for a naive
   check: the gateway started 2026-12-05 10:15, the plugin files were
   written 2026-12-06 10:58, and the live registry IS fresh (an 11:29
@@ -138,12 +144,19 @@ Rules:
   concurrent loaders do not corrupt each other's lines.
 - The log stays bounded: the writer trims `registrations.jsonl` to the
   last 100 lines whenever it grows past 150 (rewrite via temp file +
-  rename in the same directory), holding an `fcntl.flock` exclusive
-  lock on the file for the whole append-or-trim critical section (the
-  in-process lock alone does not cover other processes — every Hermes
-  CLI process that loads the plugin also appends; T3 stage-close
-  finding, 2026-12-06). On platforms without `fcntl`, append without
-  the lock (Windows is out of scope for the doctor).
+  rename in the same directory), holding an `fcntl.flock` LOCK_EX
+  (non-blocking with a short bounded retry, then skip the write — the
+  plugin-load path must never block indefinitely) on a SIBLING
+  `registrations.jsonl.lock` file for the whole append-or-trim critical
+  section (locking the evidence file itself would be orphaned by the
+  trim's `os.replace`; the in-process lock alone does not cover other
+  processes — every Hermes CLI process that loads the plugin also
+  appends; T3/T4 stage-close findings, 2026-12-06). On platforms
+  without `fcntl`, append without the lock. Trim is ALIVE-AWARE:
+  besides recency, the newest record of each distinct `(pid, pid_start)`
+  whose pid is still alive always survives the trim, so a healthy
+  gateway's registration cannot be pushed out by CLI loads (T4
+  MAJOR 2). On platforms without `fcntl`, append without the lock.
 - `version` comes from the manifest the loader passes to `register()`
   (re-parsed from `plugin.yaml` on every load, including force reloads
   — see the sys.modules receipt in Ground truth), never from a
@@ -205,6 +218,9 @@ Observation inputs:
   rests on pid-only matching is capped at WARN with an "identity
   unverified on this platform" detail — the doctor must never compare
   boot ticks against epoch seconds or crash on a missing `/proc`.
+  Cap lift (T4 MINOR 7, 2026-12-06): when `_ps_start_epoch(pid) <=
+  record ts`, the live process demonstrably wrote the record — the
+  cap lifts and the verdict is decided on the merits.
 
 Decision table:
 
@@ -236,7 +252,11 @@ Decision table:
    by design). When the plugin is also NOT enabled, this resolves to
    the rule 6 PASS instead — an unenabled plugin has no live registry
    to be stale. The detail line is prefixed `rule 7:` like every other
-   rule, and the check's docstring says rules 1-7.
+   rule, and the check's docstring says rules 1-7. Identity edges
+   (T4 MINOR 5, 2026-12-06): an alive pid with an unreadable
+   `/proc/<pid>/stat` is unverifiable (this WARN), not "no gateway";
+   on Windows the wording is "not observable"; and the enablement
+   resolution to rule 6 PASS applies to every unverifiable path.
 
 Fix hint (single wording, shared by doctor, installer, and tutorial).
 It is ONE line — the fenced block below shows it wrapped for reading;
@@ -252,8 +272,13 @@ for readability but the two commands and the doctor line are exact):
 run: hermes plugins disable curated-thoughts && hermes plugins enable curated-thoughts (the enable step reloads the running gateway), or restart the gateway: hermes gateway restart
 ```
 
-The check reports its evidence basis in the detail line (which of rules
-1–6 fired), so a WARN is never silently upgraded to a PASS by a reader.
+The check reports its evidence basis in the detail line (which of
+rules 1–7 fired), so a WARN is never silently upgraded to a PASS by
+a reader. Expected-set edges (T4 MINOR 8, 2026-12-06): a `SKILLS`
+tuple entry whose `SKILL.md` folder is missing cannot register, so
+it is excluded from the expected set (registry staleness FAILs must
+be fixable by the hint); the missing-file condition is reported in
+the detail as an installation defect instead.
 
 ### 3. Installer upgrade-completion step (`scripts/install.sh`)
 
