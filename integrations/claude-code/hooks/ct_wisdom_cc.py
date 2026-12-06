@@ -327,11 +327,11 @@ def _latch_invalid(ddir, sid, block="", boot_ids=()):
     return store
 
 
-def _io_failed(env, sid, failure_class, **detail):
+def _io_failed(env, sid, failure_class, channel="UserPromptSubmit", **detail):
     """An expected store I/O failure, called from its except block: one log
     line with the traceback, then the classified skip (spec D4)."""
     logger.debug("wisdom-cc: store io failed (%s)", failure_class, exc_info=True)
-    return _skip(sid, failure_class, env, **detail)
+    return _skip(sid, failure_class, env, channel=channel, **detail)
 
 
 def _act_io_failed(view, sid, failure_class, **detail):
@@ -383,9 +383,9 @@ def is_genuine_user_turn(payload):
     return _ENVELOPE_RE.match(prompt.lstrip()) is None
 
 
-def _skip(session_id, failure_class, env=None, **detail):
+def _skip(session_id, failure_class, env=None, channel="UserPromptSubmit", **detail):
     logger.debug("wisdom-cc: skip session=%s class=%s", session_id or "<empty>", failure_class)
-    ct_wisdom_verbose.record_non_delivery(dict(detail, host="claude-code", channel="UserPromptSubmit", session_id=session_id, reason=failure_class), env=ct_env.merged_env(env))
+    ct_wisdom_verbose.record_non_delivery(dict(detail, host="claude-code", channel=channel, session_id=session_id, reason=failure_class), env=ct_env.merged_env(env))
     return None
 
 
@@ -480,7 +480,7 @@ def _session_start(payload, env, render):
                 store = None
     except StoreUnreadable:
         # Unknown, not absent: nothing below may treat it as a new session.
-        _io_failed(env, sid, "store_busy")
+        _io_failed(env, sid, "store_busy", channel='SessionStart')
         store, unreadable = None, True
 
     if source == "compact":
@@ -504,10 +504,14 @@ def _session_start(payload, env, render):
                 try:
                     current = load_store(ddir, sid) or store
                 except StoreUnreadable:
-                    _io_failed(env, sid, "store_busy")
+                    _io_failed(env, sid, "store_busy", channel='SessionStart')
                     current = store
                 if current is INVALID:
-                    _latch_invalid(ddir, sid)
+                    # opus-review m1: the first read was valid — carry its
+                    # block and ids into the OFF latch so a later compact
+                    # can still replay the original delivery (rule 2).
+                    _latch_invalid(ddir, sid, store["bootstrap_block"],
+                                   store["bootstrap_ids"])
                     return ""
                 if current["state"] != "off":
                     current["state"] = "off"
@@ -527,7 +531,10 @@ def _session_start(payload, env, render):
             current = load_store(ddir, sid)
             if current is INVALID:
                 _latch_invalid(ddir, sid, text, ct_ledger.scan_ids(text))
-                return text
+                # F7/rule 1: on resume the original block is already in
+                # the replayed transcript — emit nothing rather than the
+                # fresh re-render of the same facts (Opus-review M1).
+                return "" if source == "resume" else text
             if current is None:
                 current = new_store(sid, "off", text, ct_ledger.scan_ids(text), off_reason=reason)
             else:
@@ -573,7 +580,7 @@ def _user_prompt_submit(payload, env):
     except LockTimeout:
         return _skip(sid, "lock_timeout", env)
     except StoreUnreadable:
-        return _io_failed(env, sid, "store_busy")
+        return _io_failed(env, sid, "store_busy", channel='UserPromptSubmit')
     if store is None:
         return _skip(sid, "no_store", env)
     if store["state"] != "on":  # latching OFF switch, before anything else
@@ -619,9 +626,9 @@ def _user_prompt_submit(payload, env):
             try:
                 save_store(ddir, sid, note_ids(current, "live_ids", delivered))
             except OSError:
-                return _io_failed(env, sid, "store_failed")
+                return _io_failed(env, sid, "store_failed", channel='UserPromptSubmit')
     except StoreUnreadable:
-        return _io_failed(env, sid, "store_busy")
+        return _io_failed(env, sid, "store_busy", channel='UserPromptSubmit')
     logger.debug("wisdom-cc: deliver session=%s ids=%s", sid, ",".join(delivered))
     ct_wisdom_verbose.record_delivery({"host": "claude-code", "channel": "UserPromptSubmit", "session_id": sid, "query": query, "result": result, "ledger": ledger_of(current) - set(delivered), "delivered": list(delivered), "block": block}, env=view)
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
@@ -745,9 +752,9 @@ def _post_tool_use(payload, env):
                     save_store(ddir, sid, store)
                 except OSError:
                     # The stub only removes repeats, so still return it (R1).
-                    _io_failed(env, sid, "store_failed")
+                    _io_failed(env, sid, "store_failed", channel='PostToolUse')
     except StoreUnreadable:
-        return _io_failed(env, sid, "store_busy")
+        return _io_failed(env, sid, "store_busy", channel='PostToolUse')
     if updated is None:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
@@ -780,11 +787,11 @@ def record_executed(payload, env=None):
             store["executed"] = (store["executed"] + [use_id])[-EXECUTED_MAX:]
             save_store(ddir, sid, store)
     except StoreUnreadable:
-        _io_failed(env, sid, "store_busy")
+        _io_failed(env, sid, "store_busy", channel='PostToolUse')
     except LockTimeout:
         logger.debug("wisdom-cc: executed record failed", exc_info=True)
     except OSError:
-        _io_failed(env, sid, "store_failed")
+        _io_failed(env, sid, "store_failed", channel='PostToolUse')
     except Exception:
         logger.debug("wisdom-cc: executed record failed", exc_info=True)
     return None
@@ -1135,11 +1142,11 @@ def _release_key(ddir, sid, agent, key):
                 entry["keys"].remove(key)
                 save_store(ddir, sid, cur)
     except StoreUnreadable:
-        _io_failed(None, sid, "store_busy")
+        _io_failed(None, sid, "store_busy", channel='PostToolUse')
     except LockTimeout:
         logger.debug("wisdom-cc: key release failed", exc_info=True)
     except OSError:
-        _io_failed(None, sid, "store_failed")
+        _io_failed(None, sid, "store_failed", channel='PostToolUse')
     except Exception:
         logger.debug("wisdom-cc: key release failed", exc_info=True)
 
@@ -1337,6 +1344,10 @@ def _post_tool_batch(payload, env):
     except StoreUnreadable:
         return _act_io_failed(view, sid, "store_busy", **base)
     except OSError:
+        # Unlike the LockTimeout branch, the key stays claimed here
+        # (opus-review m6, intentional): the store may hold a partial
+        # record this step can't verify, so a retry must NOT re-run the
+        # activity — fail-closed beats double-delivery (rule 1).
         return _act_io_failed(view, sid, "store_failed", **base)
     logger.debug("wisdom-cc: activity deliver session=%s id=%s", sid, picked[0])
     _record("delivery", view, dict(base, session_id=sid, result=result, ledger=sorted(ledger),

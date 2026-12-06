@@ -88,9 +88,9 @@ def atomic_write(path, data):
     the replace is retried up to 5 tries with exponential backoff
     (20/40/80/160 ms; third-party openers such as Defender and the
     indexer cannot be serialized by the caller, and holds routinely
-    exceed the flat 100 ms the original schedule allowed).
-    Any other ``OSError`` raises at once. On final failure the temp is
-    best-effort removed and the original error re-raised.
+    exceed the flat 100 ms the original schedule allowed). The temp is
+    best-effort removed on EVERY failed attempt (the retry writes a new
+    one) and on any non-retry failure the original error re-raises.
     """
     directory = os.path.dirname(path)
     if directory:
@@ -98,19 +98,25 @@ def atomic_write(path, data):
     for attempt in range(5):
         tmp = "%s.%d.%d.%d.tmp" % (
             path, os.getpid(), threading.get_ident(), next(_TEMP_COUNTER))
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False)
         try:
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False)
             os.replace(tmp, path)
             return
-        except PermissionError as exc:
+        except PermissionError:
+            if attempt < 4:
+                time.sleep(0.02 * (2 ** attempt))
+                continue
+            raise
+        finally:
+            # D3.3: best-effort temp cleanup on EVERY failed attempt —
+            # a retry writes a brand-new temp, and after a successful
+            # replace this name no longer exists, so the removal is
+            # either real cleanup or a harmless ENOENT.
             try:
                 os.remove(tmp)
             except OSError:
                 pass
-            if attempt == 4:
-                raise
-            time.sleep(0.02 * (2 ** attempt))
 
 
 def _try_lock(fd):

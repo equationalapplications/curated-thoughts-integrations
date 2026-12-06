@@ -6,7 +6,7 @@ All notable changes to this integration. Versions follow SemVer; tags are
 ## 0.4.1 — 2026-12-05
 
 - Fixed: `atomic_write` gives every attempt a unique temp name (pid + thread id + counter) instead of a per-PID name — concurrent writers in one process no longer collide on the temp path (the FileNotFoundError that surfaced as the #106 seed-252 Windows window) (#128, #129).
-- Fixed: `atomic_write` closes the temp handle before `os.replace` and retries a Windows `PermissionError` (sharing/DELETE_PENDING, e.g. Defender or the indexer holding the just-written temp) up to 5 tries 20 ms apart; every other `OSError` raises at once and the temp is removed on final failure (#128).
+- Fixed: `atomic_write` closes the temp handle before `os.replace` and retries a Windows `PermissionError` (sharing/DELETE_PENDING, e.g. Defender or the indexer holding the just-written temp) up to 5 tries with exponential backoff (20/40/80/160 ms); every other `OSError` raises at once and the temp is removed on final failure (#128).
 - Fixed: store lifecycle across the hook — reads of a mutated session's store happen inside the lock (previously unlocked pre-reads), absent/unreadable/invalid stores are distinguished (an unreadable store raises `StoreUnreadable` and is never overwritten; a mid-session invalid store latches OFF with `off_reason=invalid_store`), and write failures are classified skips (`store io failed`, `store_failed`/`store_busy`) instead of silent swallows (#128, #129).
 
 ## 0.4.0 — 2026-12-01

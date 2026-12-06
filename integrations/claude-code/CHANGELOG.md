@@ -6,7 +6,7 @@ heading format below is load-bearing: `## <version> — <date>`.
 
 ## 0.9.1 — 2026-12-05
 
-- Fixed: the same store-lifecycle hardening as docker-agent 0.4.1, mirrored (`atomic_write` unique temp names + closed handle + bounded Windows `PermissionError` retry; locked-across-read; absent/unreadable/invalid tri-state; classified write-failure skips) (#128, #129). `ct_hook_store.py` remains byte-identical across integrations.
+- Fixed: the same store-lifecycle hardening as docker-agent 0.4.1, mirrored: `atomic_write` unique temp names, closed handle before replace, bounded Windows `PermissionError` retry (5 tries, 20/40/80/160 ms backoff); locked-across-read; absent/unreadable/invalid tri-state (mid-session invalid latches OFF with `off_reason=invalid_store`); classified write-failure skips (`store io failed` — `store_failed`/`store_busy`) (#128, #129). `ct_hook_store.py` remains byte-identical across integrations.
 
 ## 0.9.0 — 2026-12-04
 

@@ -40,12 +40,6 @@ import threading
 import time
 import traceback
 import unittest
-import json
-import os
-import random
-import sys
-import tempfile
-import unittest
 from collections import Counter
 from pathlib import Path
 from unittest import mock
@@ -673,10 +667,23 @@ class StoreLifecycleTestsCC(CCEnv):
         for bad in ("{not json", json.dumps(data), "[]"):
             self.put("s", bad)
             self.assertIs(self.store("s"), cc.INVALID)
-            self.start("s", "resume")
+            # F7/rule 1: on resume the original block is already in the
+            # replayed transcript — the hook must latch OFF *and* emit
+            # nothing, not the fresh re-render of the same facts.
+            self.assertEqual(self.start("s", "resume"), "")
             self.assertEqual((self.store("s")["state"], self.store("s")["off_reason"]),
                              ("off", "invalid_store"))
             self.assertIsNone(self.prompt("s"))
+
+    def test_invalid_resume_reread_emits_nothing(self):
+        # Opus-review M1, second path: valid at the pre-read, INVALID at
+        # the locked re-read — the fresh render must not reach the
+        # transcript on resume either.
+        self.start("s")
+        self.put("s", "{not json")
+        with mock.patch.object(cc, "_read_store", return_value=None):
+            self.assertEqual(self.start("s", "resume"), "")
+        self.assertEqual(self.store("s")["off_reason"], "invalid_store")
 
     def test_invalid_at_resume_reread_latches_off(self):
         self.start("s")
@@ -685,6 +692,12 @@ class StoreLifecycleTestsCC(CCEnv):
         with mock.patch.object(cc, "_read_store", return_value=valid):
             self.start("s", "resume")
         self.assertEqual(self.store("s")["off_reason"], "invalid_store")
+        # opus-review m1: the OFF latch preserves the first delivery's
+        # block and ids for a later compact replay (rule 2).
+        self.assertEqual(self.store("s")["bootstrap_block"],
+                         valid["bootstrap_block"])
+        self.assertEqual(self.store("s")["bootstrap_ids"],
+                         valid["bootstrap_ids"])
 
     def test_invalid_startup_and_clear_new_initialize_on(self):
         for source in ("startup", "clear"):

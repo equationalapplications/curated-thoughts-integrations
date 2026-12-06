@@ -638,9 +638,9 @@ class HookStoreTests(unittest.TestCase):
 
     def test_atomic_write_retries_permission_error(self):
         # D3 / Testing item 2: PermissionError on os.replace is retried
-        # up to 5 tries (20 ms apart); any other OSError raises after
-        # exactly one call. On final failure the temp is removed and the
-        # target is byte-unchanged.
+        # up to 5 tries (20/40/80/160 ms backoff); any other OSError
+        # raises after exactly one call. On final failure the temp is
+        # removed and the target is byte-unchanged.
         from unittest import mock
         target = os.path.join(self.dir, "retry.json")
         with open(target, "w", encoding="utf-8") as handle:
@@ -687,6 +687,9 @@ class HookStoreTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 hs.atomic_write(target, {"attempt": "other"})
         self.assertEqual(calls["n"], 1)
+        # D3.3 / opus-review m3: the non-retry failure leaves no .tmp.
+        self.assertEqual([n for n in os.listdir(self.dir)
+                          if n.endswith(".tmp")], [])
 
 
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None
