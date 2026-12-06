@@ -120,6 +120,7 @@ EXPECTED_CHECKS = (
     "embedding-backend",
     "sidecar-env",
     "claude-code-registration",
+    "config-credentials",
     "import-preflight",
     "version-compat",
 )

@@ -907,6 +907,83 @@ def check_sidecar_env(brain_paths=None, env=None, cwd=None):
     )
 
 
+# The TypeScript ports mirror these constants and the rules below.
+CREDENTIAL_SHAPES = (
+    "sk-or-", "sk-", "sk-ant-", "ghp_", "gho_", "github_pat_", "glpat-",
+    "xoxb-", "xoxp-", "xoxa-", "AKIA", "AIza", "hf_",
+)
+CREDENTIAL_WORDS = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+    "BEARER", "PAT",
+)
+BENIGN_VALUES = ("ollama", "none", "local", "true", "false", "unset")
+_TOKEN_VALUE = re.compile(r"[A-Za-z0-9_.=-]{24,}")
+_UUID_VALUE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _is_credential_name(name):
+    upper = name.upper()
+    return any(word in upper for word in CREDENTIAL_WORDS)
+
+
+def _is_literal_credential(name, value):
+    """True when `value`, configured under `name`, looks like a literal key."""
+    value = value.strip()
+    if (
+        not value
+        or _ENV_REF.match(value)
+        or value.lower() in BENIGN_VALUES
+        or "://" in value
+        or value.startswith(("/", "~"))
+    ):
+        return False
+    if value.startswith(CREDENTIAL_SHAPES):
+        return True
+    return bool(
+        _is_credential_name(name)
+        and _TOKEN_VALUE.fullmatch(value)
+        and re.search(r"[A-Za-z]", value)
+        and re.search(r"[0-9]", value)
+        and not _UUID_VALUE.fullmatch(value)
+    )
+
+
+def check_config_credentials(brain_paths=None, env=None):
+    """No literal credential sits in the host config. WARN-only, read-only.
+
+    Output names only the config path, server key and entry name: never any
+    part of a value, nor its length. `brain_paths` and `env` are unused; they
+    keep the common check signature.
+    """
+    where, entries = _config_credential_entries()
+    if entries is None:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            f"skipped: no readable config at {where}",
+        )
+    found = []
+    for server, name, value in entries:
+        if _is_literal_credential(name, value):
+            label = f"{name} (MCP server {server})" if server else name
+            if label not in found:
+                found.append(label)
+    if not found:
+        return CheckResult(
+            "config-credentials", PASS, f"no literal credentials in {where}"
+        )
+    return CheckResult(
+        "config-credentials",
+        WARN,
+        f"literal credential in {where}: {', '.join(found)}",
+        f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
+        'config with the "${VAR}" placeholder form, and rotate the key, '
+        "because it sat in plaintext.",
+    )
+
+
 # >>> harness-specific: registration-check
 def _read_json_file(path):
     """Read a JSON object. Returns (data|None, reason|None).
@@ -1222,6 +1299,48 @@ def _sidecar_env_route(cwd=None):
     env = entry.get("env")
     forwarded = {k: v for k, v in env.items() if isinstance(v, str)} if isinstance(env, dict) else {}
     return forwarded, set(), str(source)
+
+
+def _config_credential_entries():
+    """(where, [(server key, name, value)] | None when unreadable).
+
+    Every mcpServers.*.env entry of .claude.json: user scope, plus local
+    scope (projects[<cwd>]). The read limit is raised because .claude.json
+    also holds session history and outgrows the default.
+    """
+    where = str(CLAUDE_CONFIG)
+    text = _read_text_file(CLAUDE_CONFIG, limit=64 * 1024 * 1024)
+    if text is None:
+        return where, None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return where, None
+    if not isinstance(data, dict):
+        return where, None
+    scopes = [data]
+    projects = data.get("projects")
+    if isinstance(projects, dict):
+        wanted = Path(os.getcwd()).resolve()
+        scopes.extend(
+            project
+            for key, project in projects.items()
+            if isinstance(project, dict) and Path(key).resolve() == wanted
+        )
+    entries = []
+    for scope in scopes:
+        servers = scope.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        for server, entry in servers.items():
+            env = entry.get("env") if isinstance(entry, dict) else None
+            if isinstance(env, dict):
+                entries.extend(
+                    (server, name, value)
+                    for name, value in env.items()
+                    if isinstance(value, str)
+                )
+    return where, entries
 
 
 def _sidecar_env_fix(needs):
@@ -1589,6 +1708,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
+    results.append(check_config_credentials(brain_paths, env=merged))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged

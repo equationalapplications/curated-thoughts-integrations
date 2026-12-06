@@ -882,6 +882,83 @@ def check_sidecar_env(brain_paths=None, env=None, cwd=None):
     )
 
 
+# The TypeScript ports mirror these constants and the rules below.
+CREDENTIAL_SHAPES = (
+    "sk-or-", "sk-", "sk-ant-", "ghp_", "gho_", "github_pat_", "glpat-",
+    "xoxb-", "xoxp-", "xoxa-", "AKIA", "AIza", "hf_",
+)
+CREDENTIAL_WORDS = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+    "BEARER", "PAT",
+)
+BENIGN_VALUES = ("ollama", "none", "local", "true", "false", "unset")
+_TOKEN_VALUE = re.compile(r"[A-Za-z0-9_.=-]{24,}")
+_UUID_VALUE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _is_credential_name(name):
+    upper = name.upper()
+    return any(word in upper for word in CREDENTIAL_WORDS)
+
+
+def _is_literal_credential(name, value):
+    """True when `value`, configured under `name`, looks like a literal key."""
+    value = value.strip()
+    if (
+        not value
+        or _ENV_REF.match(value)
+        or value.lower() in BENIGN_VALUES
+        or "://" in value
+        or value.startswith(("/", "~"))
+    ):
+        return False
+    if value.startswith(CREDENTIAL_SHAPES):
+        return True
+    return bool(
+        _is_credential_name(name)
+        and _TOKEN_VALUE.fullmatch(value)
+        and re.search(r"[A-Za-z]", value)
+        and re.search(r"[0-9]", value)
+        and not _UUID_VALUE.fullmatch(value)
+    )
+
+
+def check_config_credentials(brain_paths=None, env=None):
+    """No literal credential sits in the host config. WARN-only, read-only.
+
+    Output names only the config path, server key and entry name: never any
+    part of a value, nor its length. `brain_paths` and `env` are unused; they
+    keep the common check signature.
+    """
+    where, entries = _config_credential_entries()
+    if entries is None:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            f"skipped: no readable config at {where}",
+        )
+    found = []
+    for server, name, value in entries:
+        if _is_literal_credential(name, value):
+            label = f"{name} (MCP server {server})" if server else name
+            if label not in found:
+                found.append(label)
+    if not found:
+        return CheckResult(
+            "config-credentials", PASS, f"no literal credentials in {where}"
+        )
+    return CheckResult(
+        "config-credentials",
+        WARN,
+        f"literal credential in {where}: {', '.join(found)}",
+        f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
+        'config with the "${VAR}" placeholder form, and rotate the key, '
+        "because it sat in plaintext.",
+    )
+
+
 # >>> harness-specific: registration-check
 _DROPIN_COMMAND_RE = re.compile(r"""^\s*command:\s*'"([^"]+)" "([^"]+)" \|\| exit 0'\s*$""")
 
@@ -966,6 +1043,31 @@ def _sidecar_env_route(cwd=None):
     Docker Agent was started with: None means "inherits".
     """
     return None
+
+
+_YAML_SCALAR_PAIR = re.compile(
+    r"(?:^\s*(?:-\s+)?|[{,]\s*)['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:[ \t]+"
+    r"(\"[^\"\n]*\"|'[^'\n]*'|[^,{}#\s][^,}#\n]*)",
+    re.M,
+)
+
+
+def _config_credential_entries():
+    """(where, [(None, name, value)] | None when unreadable).
+
+    Every `name: value` scalar of the drop-in, block or flow style. Text
+    scan; agent files are never read.
+    """
+    text = _read_text_file(DROPIN_PATH)
+    if text is None:
+        return str(DROPIN_PATH), None
+    entries = []
+    for name, value in _YAML_SCALAR_PAIR.findall(text):
+        value = value.strip()
+        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        entries.append((None, name, value))
+    return str(DROPIN_PATH), entries
 
 
 def _yaml_quote(value):
@@ -1339,6 +1441,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
+    results.append(check_config_credentials(brain_paths, env=merged))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged
