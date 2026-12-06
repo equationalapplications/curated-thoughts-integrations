@@ -72,10 +72,10 @@ time. For epoch-ms, run `date +%s` and append three zeros
 result is 13 digits; if it is not, re-run the command once. If it
 still is not: on a SKIP-class write, skip the write quietly; on a
 FIRED write, still save `last_digest_at` and the `ids` union and keep
-the fresh copy's `cursor` if it has one, otherwise the cursor the
-attempt started from (a malformed clock value is never recorded as
-such, and a delivered digest is never left unrecorded either — its
-re-delivery path stays closed). For the date, use
+the cursor per the fired-write rule below (the window cursor when a
+window was read — it never comes from the clock; otherwise the fresh
+copy's `cursor`, else the attempt's starting cursor, else omit the
+line). For the date, use
 `date +%F`.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
@@ -125,9 +125,12 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    10 pages. Bound: if paging would
    exceed 10 pages, stop, report everything you read — the newest page
    in full, the older delivered pages compactly (counts of the rows
-   you read and their titles, no further detail) — as a catch-up
+   you read and their titles, sized by the rule-14 dial: at "tell me
+   less" give the counts and the newest few titles and offer the rest
+   on request) — as a catch-up
    baseline (say plainly "older unreported rows
-   were not summarized" — never an exact total of what you did not
+   may remain unsummarized" — a full tenth page does not prove more
+   exist — never an exact total of what you did not
    read, never an invented count), and advance the cursor over
    what you delivered. A first-ever baseline pages the same way: the
    newest page is the headline and the older delivered pages follow it,
@@ -177,10 +180,17 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      is skip-class on a lost race: discard and restart. A first-ever
      attempt that FIRED is a FIRED write and reapplies. A FIRED write
      never restarts: reapply it onto the fresh copy — `last_digest_at`
-     = today, `ids` = the UNION of the fresh copy's `ids` and the queue
-     IDs your delivered digest covered, `cursor` = whichever is LATER
-     of the fresh copy's cursor and your own computed cursor — and
-     write. The union errs only one way: an item that left the queue
+     = the LATER of the fresh copy's date and today, `ids` = the UNION
+     of the fresh copy's `ids` and the queue IDs your delivered digest
+     covered, `cursor` = the window cursor (`max_seen_created_at + 1`
+     over what you read) whenever a contradiction window was read —
+     that cursor comes from the rows, not the clock; only when no
+     window was read does the clock matter, and then the fresh copy's
+     `cursor` wins if it has one, else the cursor the attempt started
+     from, else — if neither exists and the clock is unusable — write
+     the record without a `cursor` line (a missing `cursor` line reads
+     as a first-ever baseline next attempt, and the `ids` union still
+     holds). The union errs only one way: an item that left the queue
      while two sessions raced and later returns may be treated as
      already-reported. That omission is accepted here and only here —
      a fired write cannot restart, the stale IDs are purged at the

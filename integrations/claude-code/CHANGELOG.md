@@ -12,8 +12,9 @@ heading format below is load-bearing: `## <version> — <date>`.
   read-only surface (CT v3.32.0's `curated_contradictions` /
   `curated_signature_list` MCP tools and the `ct wisdom
   contradictions/signatures` CLI), tell the person what is new at most
-  once a day (two sessions that run at the same instant can each send
-  one), and skip when nothing is new. The digest reads CT only and
+  once a day (two sessions whose attempts overlap — including a
+  session that starts before another writes its bookmark — can each
+  send one), and skip when nothing is new. The digest reads CT only and
   writes one bookmark file in the vault's working-memory folder — no
   brain writes, no signing, no reversal (app-only).
 

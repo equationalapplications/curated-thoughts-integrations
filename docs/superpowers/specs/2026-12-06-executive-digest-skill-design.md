@@ -219,13 +219,21 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     and restart; a first-ever attempt that FIRED is a fired write and
     reapplies (T4 cycle-3 M1 — an unscoped "baseline is skip-class"
     rule would have restarted a delivered digest). A FIRED write never
-    restarts: it reapplies onto the fresh copy (date = today, ids =
-    the UNION of the fresh copy's ids and the queue IDs the delivered
-    digest covered, cursor = the LATER of the fresh cursor and its
-    own) — a fired write that restarted could deliver the same digest
-    twice in a row when the other writer was a skip or a nothing-new
-    baseline (no digest day stops it), and would leave the delivered
-    rows unrecorded. The ids union errs only one way: an item that
+    restarts: it reapplies onto the fresh copy (date = the LATER of
+    the fresh copy's date and today — a pre-midnight delivery must not
+    overwrite a post-midnight date and reopen the other session's day;
+    ids = the UNION of the fresh copy's ids and the queue IDs the
+    delivered digest covered; cursor = the window cursor,
+    `max_seen_created_at + 1` over what was read, whenever a
+    contradiction window was read — that cursor comes from the rows,
+    never the clock; only on an empty window does the clock matter,
+    and then the fresh copy's cursor wins if present, else the
+    attempt's starting cursor, else the record carries no `cursor`
+    line and reads as a first-ever baseline on the next attempt, the
+    ids union still holding) — a fired write that restarted could
+    deliver the same digest twice in a row when the other writer was a
+    skip or a nothing-new baseline (no digest day stops it), and would
+    leave the delivered rows unrecorded. The ids union errs only one way: an item that
     left the queue while two sessions raced and later returns may be
     treated as already-reported. That omission is accepted here and
     only here — a fired write cannot restart, the stale IDs are purged
@@ -287,10 +295,11 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   known size — at most 2,000 rows over 10 pages — and if exhaustion
   paging would exceed 10 pages, the attempt stops, reports everything
   it read — the newest page in full, the older delivered pages
-  compactly (counts of the rows read and their titles, no further
-  detail) — as a catch-up baseline (labeled as such —
-  "older unreported rows were not summarized", never an exact total or
-  an invented count), and advances the cursor over what was delivered.
+  compactly (counts of the rows read and their titles, sized by the
+  rule-14 dial) — as a catch-up baseline (labeled as such — "older
+  unreported rows MAY remain unsummarized": a full tenth page does not
+  prove more exist; never an exact total or an invented count of what
+  was not read), and advances the cursor over what was delivered.
   The backlog after a gap is stale history, not
   owed news; the honest label keeps D3 intact.
 - **What it says:** a short digest — the new contradiction rows' verdicts
