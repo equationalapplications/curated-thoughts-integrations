@@ -281,10 +281,10 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
   `os.environ.get("HERMES_HOME", ~/.hermes)` exactly like
   `ct_registry_evidence._hermes_home`).
 
-- [ ] **Step 1: Read the doctor's home-resolution + constants section**
+- [x] **Step 1: Read the doctor's home-resolution + constants section**
       and note the exact helper name for reuse.
 
-- [ ] **Step 2: Write failing tests** — fixture home dir with a fake
+- [x] **Step 2: Write failing tests** — fixture home dir with a fake
       `gateway.pid` (`{"pid": <os.getpid()>, "kind": "hermes-gateway",
       "start_time": <this process's real field 22>, ...}` so liveness
       passes), fake `cache/ct-plugin-evidence/registrations.jsonl`
@@ -302,7 +302,7 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
       `__pycache__/` and still returns their dir mtimes from a real
       `skills/**/SKILL.md` change.
 
-- [ ] **Step 3: Run to failure** (`...tests.test_ct_doctor_liveness -v`
+- [x] **Step 3: Run to failure** (`...tests.test_ct_doctor_liveness -v`
       → AttributeError), implement the helpers (each ≤ ~25 lines,
       stdlib only, every `/proc` read wrapped in try/except returning
       None; `ps -p <pid> -o lstart=` invoked with
@@ -310,7 +310,7 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
       parsed with `time.strptime(s, "%a %b %d %H:%M:%S %Y")` →
       `time.mktime`), run to PASS.
 
-- [ ] **Step 4: Commit** — `feat(doctor): gateway-identity + evidence
+- [x] **Step 4: Commit** — `feat(doctor): gateway-identity + evidence
       helpers with pinned units (spec Task 2)`.
 
 ### Task 3: Doctor — `check_registry_liveness` decision table
