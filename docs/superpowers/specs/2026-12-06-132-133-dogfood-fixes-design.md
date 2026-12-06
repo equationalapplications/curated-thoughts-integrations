@@ -79,8 +79,9 @@ For each credential-bearing entry (config path + key name + value), strip
 quotes, then:
 
 - Clean (never warn) when the value: is empty; matches the placeholder form
-  `^$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$` — both `${VAR}` and the
-  bash-default `${VAR:-default}` count as clean placeholder forms; is one of
+  `^$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$` — `${VAR}`, the bash-default
+  `${VAR:-default}`, and Hermes's `${env:VAR}` form (existing `_ENV_REF`
+  accepts the `env:` prefix) all count as clean placeholder forms; is one of
   the benign tokens `ollama`, `none`, `local`, `true`, `false`, `unset`
   (case-insensitive); contains `://` (a URL); or starts with `/` or `~`
   (a path).
@@ -121,6 +122,8 @@ opencode line 1410): 1 if any FAIL, else 2 if any WARN, else 0. The new
 check is WARN-only, so a clean machine keeps exit 0 and `0 FAIL` exit-0
 callers only see a change when a literal key is actually present (exit 2).
 No caller-contract change; this parity stays pinned by existing tests.
+The opencode doctor additionally carries a fourth status UNKNOWN, which its
+`exitCodeFor` ignores (a WARN-only check never emits it; harmless here).
 
 ### Part B — installer collision recursion (#133, hermes port only)
 
