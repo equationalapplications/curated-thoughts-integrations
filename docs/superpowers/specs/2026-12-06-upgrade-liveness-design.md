@@ -218,11 +218,15 @@ Decision table:
    by the existing `hermes-registration` check; this check must not
    double-report.
 
-Fix hint (single wording, shared by doctor, installer, and tutorial):
+Fix hint (single wording, shared by doctor, installer, and tutorial).
+It is ONE line — the fenced block below shows it wrapped for reading;
+the canonical string joins the two display lines with a single space
+(pinned 2026-12-06 after Task 2 review flagged the ambiguity; the
+doctor's `fix:` output and the installer's printed block both use the
+single-line form):
 
 ```
-run: hermes plugins disable curated-thoughts && hermes plugins enable curated-thoughts
-(the enable step reloads the running gateway), or restart the gateway: hermes gateway restart
+run: hermes plugins disable curated-thoughts && hermes plugins enable curated-thoughts (the enable step reloads the running gateway), or restart the gateway: hermes gateway restart
 ```
 
 The check reports its evidence basis in the detail line (which of rules
