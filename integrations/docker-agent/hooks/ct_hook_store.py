@@ -85,8 +85,10 @@ def atomic_write(path, data):
     the temp handle is closed before the replace attempt (fold 4 — an
     open local handle would fail MoveFileExW with a sharing violation on
     Windows), and a Windows sharing/DELETE_PENDING ``PermissionError`` on
-    the replace is retried up to 5 tries 20 ms apart (third-party openers
-    such as Defender and the indexer cannot be serialized by the caller).
+    the replace is retried up to 5 tries with exponential backoff
+    (20/40/80/160 ms; third-party openers such as Defender and the
+    indexer cannot be serialized by the caller, and holds routinely
+    exceed the flat 100 ms the original schedule allowed).
     Any other ``OSError`` raises at once. On final failure the temp is
     best-effort removed and the original error re-raised.
     """
@@ -108,7 +110,7 @@ def atomic_write(path, data):
                 pass
             if attempt == 4:
                 raise
-            time.sleep(0.02)
+            time.sleep(0.02 * (2 ** attempt))
 
 
 def _try_lock(fd):

@@ -639,3 +639,15 @@ lock test cover the mechanism.
 
 **Open questions.** O-A, O-B and O-C (D10). Residual R1 (D4) is accepted
 unless the owner asks for a latch-OFF-on-write-failure design.
+
+## Errata (implementation-time)
+
+1. **D3 retry schedule** — shipped as exponential backoff 20/40/80/160 ms
+   (5 tries), not the flat 20 ms the section was written with. Evidence:
+   the Step M dispatch run `47597157224` (windows-latest 3.9 plain leg)
+   recorded one `PermissionError(13)` surviving the flat schedule's
+   ~100 ms total under the evidence harness's adversarial replace
+   contention; the primitive raised per its bounded-retry contract and
+   the D3 unit test caught it. Recorded per the D5 discipline (no
+   re-run to green); backoff keeps the bounded shape (~620 ms worst
+   case) while absorbing AV/indexer holds of realistic length.
