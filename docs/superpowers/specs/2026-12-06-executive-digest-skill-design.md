@@ -104,21 +104,45 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   `documents/records/`, per the usage skill's §A-1 wording this lane
   inherits), and that record carries **both** diff inputs the digest
   needs:
-  - **The contradiction cursor.** `since_ms` set to the time of the last
-    digest, stored as `max_seen_created_at + 1`. The boundary is
-    **inclusive**: CT's read applies `?1 IS NULL OR c.created_at >= ?1`
+  - **The contradiction cursor.** `since_ms` set to the digest record's
+    stored cursor value. The boundary is **inclusive**: CT's read applies
+    `?1 IS NULL OR c.created_at >= ?1`
     (`src-tauri/src/db/contradiction.rs`, `contradiction::report` SQL
-    WHERE clause [CT], verified live 2026-12-06), so re-passing the raw
-    `max_seen_created_at` would repeat the boundary row every day. A
-    first-ever digest runs with no `since_ms` (first page only — the
-    digest is a headline, not a backfill).
+    WHERE clause [CT], verified live 2026-12-06), so the record stores
+    **`max_seen_created_at + 1`** after the window has been fully read
+    (the advance rule is pinned below). A first-ever digest runs with no
+    `since_ms` and reads the newest page only — it is the headline
+    baseline, not a backfill, so nothing below that first page is owed —
+    and stores the same `max_seen_created_at + 1`.
+  - **The daily window is read to exhaustion before the cursor advances
+    (supersedes the owner ruling's "say 200+" alternative — strictly
+    narrower, disclosed 2026-12-06).** CT's read returns the **newest**
+    page of the window first (`ORDER BY created_at DESC … LIMIT` [CT]).
+    If a daily window's first page fills (`min(limit, 1000)` rows), the
+    unreported oldest rows sit BEHIND it, and a cursor advanced to
+    `max_seen + 1` after a filled first page would skip them forever.
+    The skill therefore pins: when a page fills, page onward with
+    `(before_ms, before_id)` copied from the last row's `created_at` and
+    `id` until a page comes back short; only then is the window
+    exhausted, the total exact, and the cursor advanced. A filled page
+    is never reported as a total (no "200", no "200+") and never left
+    behind an advanced cursor. The "say 200+" presentation the owner's
+    fold allowed is retired as unsafe with this cursor rule; the exact
+    count the same ruling's paging option produces is the shipped
+    behavior. The daily window is bounded by one day of one brain's
+    contradiction volume, so exhaustion paging is a small local read.
   - **The last-reported signature ID set.** The signature queue has no
     timestamps and no `since_ms` parameter (`curated_signature_list` /
     `ct wisdom signatures` return `fact_id` / `proposal_id`-keyed items
     only [CT]), so "what is new" on that half is identity diffing: the
     record stores the set of `fact_id` / `proposal_id` values it last
     reported. An unsigned item carried over from yesterday must not
-    re-trigger the daily digest.
+    re-trigger the daily digest. **The recorded set is rewritten from the
+    current queue listing on EVERY digest attempt — fired or skipped.**
+    Overwriting on skips is what makes a reappearing item fire again: if
+    the set were only rewritten when the digest fires, an item that
+    disappears (signed) while its ID lingers in the recorded set could
+    reappear later and stay silent.
   - **The skip rule combines both:** skip when the new-contradictions
     read is empty **and** the current signature ID set contains no IDs
     outside the recorded set. When the digest fires (either side has
@@ -133,14 +157,15 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   the dial ("tell me more" / "tell me less" changes what reaches the
   person) without redefining it. The full trail stays in the CT app
   (rule 14).
-- **Page counts are never invented (D3).** A `since_ms` pull that fills a
-  whole page (`min(limit, 1000)` rows — default page is 200) may have
-  more rows behind it. The skill pins the two honest moves: page onward
-  with `(before_ms, before_id)` copied from the last row's `created_at`
-  and `id` (stop when a page comes back short) when an exact count is
-  wanted, or say "200+" — never report a filled page as an exact total.
-  (Paging contract verified live [CT]: `before_ms` is a strict `<
-  created_at` with a `rowid` tie-break against `before_id`.)
+- **Page counts are always exact (D3, rewritten by the T1.5 fold).** A
+  page that fills (`min(limit, 1000)` rows — default page is 200) means
+  more rows exist; the skill's only honest moves are to page onward with
+  `(before_ms, before_id)` until a short page — the daily window's
+  canonical path above — or, for the first-ever baseline page, to treat
+  the read as the headline baseline rather than a total. Reporting a
+  filled page as an exact total ("200") or as a vague total ("200+") is
+  pinned out. (Paging contract verified live [CT]: `before_ms` is a
+  strict `< created_at` with a `rowid` tie-break against `before_id`.)
 - **Older CT degrades quietly (D2).** The digest skill may meet a CT
   install older than v3.32.0, or a sidecar whose tool registry predates
   the two read tools. If the MCP tools are absent from the registry, the
@@ -215,6 +240,17 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    `[CT]` citation against CT `origin/main` at implementation time, and
    re-checks the CT sidecar's tool registry still exposes both tools
    (registry pinned at 19 names [CT]) before the skill text freezes.
+4. **Digest-rule walkthrough fixture (T1.5 fold).** Because the skip,
+   cursor, and paging logic lives in skill text, the implementer walks a
+   four-case worked example through the skill's rules BEFORE the text
+   freezes and records the walked outcomes in the plan: (a) empty window
+   + unchanged signature set → skip; (b) new contradictions within one
+   page → digest fires, cursor stores `max_seen_created_at + 1`; (c)
+   carry-over unsigned item + no new contradictions → skip, recorded set
+   rewritten from the live queue; (d) filled first page → exhaustion
+   paging via `(before_ms, before_id)`, exact total, cursor advanced only
+   after the short page. Each case's outcome must be derivable from the
+   skill text alone — any case the text cannot decide is a text defect.
 5. **Releases.** After merge, five `*-v*` tags per the
    `cti-tag-release-lifecycle` SOP: version triple agreement
    (integration.yaml / CHANGELOG / README), 2-asset release, notes =
@@ -271,10 +307,23 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 4. **`shared/compat.yaml` fold.** CT #440 handed the 17 → 19 tool-count
    commentary update to CTI #124; folded into §3's file list with the
    `tools: 14` tier minimum explicitly unchanged.
-5. **D2 (older-CT quiet skip) and D3 (filled-page honesty) folded** —
-   refusal/absence skips the digest per rule 4, `brain.db` is never
-   opened directly (rule 7), and a filled page is either paged for an
-   exact count or reported as "200+".
+5. **D2 (older-CT quiet skip) folded** — refusal/absence skips the
+   digest per rule 4, `brain.db` is never opened directly (rule 7).
+6. **D3 rewritten by the T1.5 ladder (rung 1, haiku depth-high,
+   2026-12-06).** The rung's MAJOR showed the "say 200+" alternative the
+   owner's fold allowed is UNSAFE together with the `max_seen + 1`
+   cursor: CT returns the newest page first, so a filled first page
+   followed by an advanced cursor silently drops the unreported oldest
+   rows of the window. Folded as a strictly-narrower supersession: the
+   daily window is paged to exhaustion (short page) before the cursor
+   advances; totals are always exact; "200+" is retired. The
+   owner-approved parts of D1 (working-memory carrier, ID-set diffing,
+   skip rule) are unchanged. Disclosure to the owner rides the next
+   status update.
+7. **Signature-set rewrite-on-every-attempt folded (T1.5 rung 1
+   MINOR).** The recorded set is rewritten from the live queue on every
+   digest attempt, fired or skipped, so an item that disappears and
+   reappears re-triggers the digest.
 
 ## Open questions
 
