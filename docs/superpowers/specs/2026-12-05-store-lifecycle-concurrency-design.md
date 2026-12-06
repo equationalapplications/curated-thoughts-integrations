@@ -1,7 +1,7 @@
 # Store-lifecycle concurrency: the #128 window and the #129 swallowed hook failure — design
 
 **Date:** 2026-12-05
-**Status:** Draft. Implementation is HELD until the owner signs off this spec.
+**Status:** Reviewed — owner-approved with rulings and 4 mechanical folds (msg 1578936374403407953). Implementation authorized per D9, starting at Step 0.
 **Branch:** spec/128-w2-store-lifecycle
 **Priority:** high. Both symptoms are exactly-once failures (rule 1) or silent
 failures (rule 4) on a supported platform.
@@ -374,6 +374,15 @@ The evidence workflow gains one step that runs this lane on its existing
 six legs, after the Docker Agent lane. Its matrix and its knob defaults
 are unchanged (`exactly-once-evidence.yml:45-53`, `:10-16` [V]).
 
+**Timeout (owner fold 2):** measured on the first dispatch (run
+`47580115983`, N=400/K=2000): the slowest Windows leg stacked xproc
+(90–93 s) plus the Docker Agent lane (64.5 s) well inside the 45-minute
+cap — but the D5 lane adds a third stacked block on the same legs and its
+runtime is unmeasured. `timeout-minutes` rises **45 → 75** when the CC
+lane lands (an implementation change to `exactly-once-evidence.yml`), and
+the CC lane splits into its own matrix leg if a leg approaches the cap.
+The plan's Step M records per-leg wall times.
+
 ### D6. Tests
 
 **Deterministic fault injection.** These run on every OS, in default CI.
@@ -439,12 +448,14 @@ Patch bumps, because no setting, output format or host contract changes.
 1. **Step 0 (test-only, no product change).**
    - Widen the detector message to include tracebacks (D4.4, its
      message half only).
-   - Dispatch the evidence workflow at defaults on that commit.
+   - Dispatch the evidence workflow at defaults on that commit, ALWAYS
+     with `--ref spec/128-w2-store-lifecycle` (owner fold 1: never
+     dispatch `main` from a lane branch).
    - Record the exception class and site of any `hook failed`; F1 → F2
-     predicts `PermissionError` from `os.replace` inside `save_store`.
+      predicts `PermissionError` from `os.replace` inside `save_store`.
    - Re-confirm the D1 table's line numbers.
    - Pull run `47556396098`'s log and record whether it shows anything
-     beyond the window assertion.
+      beyond the window assertion.
 
    If Step 0 shows a different class or site, implementation stops. The
    new evidence goes to the owner before any product code is written,
@@ -459,7 +470,8 @@ Patch bumps, because no setting, output format or host contract changes.
 6. **Step M.**
    - Default CI must be green on every leg.
    - Then three evidence dispatches at defaults (N = 400, K = 2000), all
-     six legs.
+     six legs, each dispatched with
+     `--ref spec/128-w2-store-lifecycle` (owner fold 1).
    - Verdict: zero windows, zero hook failures, zero store I/O failures,
      and D4 cross-process violations, timeouts and infra all 0 in every
      dispatch.
@@ -467,19 +479,31 @@ Patch bumps, because no setting, output format or host contract changes.
    Three dispatches give three times the exposure that reproduced #129
    (first failure at seed 330 of 400). Clean dispatches are evidence, not
    proof; the deterministic tests are the proof of mechanism.
-7. **Release (D8)**, then the PR. The PR goes through the two-review rule
-   (`CONTRIBUTING.md:46-49` [V]). It closes #128 and #129 only on the
-   owner's word (O-C).
+7. **Version/changelog bumps (D8) on the branch** — BEFORE the final PR
+   CI and review ladder (owner fold 1: the exact commit under review is
+   the release-ready tree). Git tags and releases stay post-merge as
+   usual.
+8. **Final PR CI + review ladder.** The PR goes through the two-review
+   rule (`CONTRIBUTING.md:46-49` [V]). It closes #128 and #129 only on
+   the owner's word after the owner reviews the Step M verdict (O-C).
 
 ### D10. Owner-decision items
 
-- **O-A.** Should D2 latch a session OFF when its store holds invalid
-  content, including a `STORE_VERSION` mismatch after an upgrade
-  mid-session? Default: yes (rule 1).
-- **O-B.** Should the Claude Code lane run in the evidence workflow (D5)?
-  Default: yes.
-- **O-C.** Close #128 and #129 after the Step M verdict? Default: the
-  owner decides on reading the verdict.
+- **O-A. RESOLVED (owner, yes):** D2 latches a session OFF when its store
+  holds invalid content, including a `STORE_VERSION` mismatch after an
+  upgrade mid-session, with `off_reason = "invalid_store"` (rule 1).
+  Testing item 6 pins it.
+- **O-B. RESOLVED (owner, yes):** the Claude Code lane runs in the
+  evidence workflow (D5), with `timeout-minutes` raised per the measured
+  data in D5.
+- **O-C. RESOLVED (owner, hold):** #128 and #129 closure waits for the
+  owner's review of the Step M verdict at merge/release time; #106 stays
+  open under the D7 KEEP (narrowed / linked) disposition (#106 comment,
+  2026-12-05: lock primitives proven, lifecycle exposure tracked via
+  #128 + #129).
+- **Residual R1 (A10/C7): ACCEPTED as written** — `store_failed` logged
+  and counted by the harness detector while returning the already-stubbed
+  output.
 - **O1** (previous lane) stays closed. Nothing here touches the lock
   layer.
 
