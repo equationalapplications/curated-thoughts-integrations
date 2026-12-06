@@ -63,8 +63,34 @@ for hermes, deepseek, openclaw, opencode — byte-identical bodies
 7. What it never does: no signing, no reversal, no mutation (app-only),
    sizing points at the INTENT rule-14 dial.
 
-**Gate:** the seven-case walkthrough (test plan item 5) walked against
-the drafted text; any undecidable case = text fix before Task 2.
+**Gate — WALKED, outcomes recorded (impl rung-3 fold).** The seven-case
+walkthrough (spec test plan item 5, amended to eight cases by the impl
+ladder) was walked against the frozen text; the deciding text and outcome
+per case:
+
+- (a) empty window + unchanged set → skip; cursor/date unchanged; `ids`
+  rewritten from the live queue (decided by attempt step 5 + step 6
+  genuine-skip arm).
+- (b) new contradictions within one page → fires; cursor =
+  `max_seen_created_at + 1`; `last_digest_at` = today (steps 3, 6 fired
+  arm).
+- (c) carry-over unsigned item, no new contradictions → skip; `ids`
+  rewritten (steps 4-6).
+- (d) filled first page → EVERY page carries the same `since_ms` plus
+  `(before_ms, before_id)` (impl rung-3 amendment); exhaustion to a
+  short page; exact total; cursor advanced only after the short page
+  (step 3).
+- (e) same-day second attempt → step 1 gate: no reads, no write.
+- (f) one read fails → step 2: record untouched, quiet skip.
+- (g) window past the 10-page bound → catch-up baseline over the newest
+  page, label "older unreported rows were not summarized" (no count —
+  impl rung-3 amendment), cursor advanced over what was delivered
+  (step 3 bound).
+- (h) working-memory folder not `chunks-only` → skip quietly, point the
+  person at the usage skill's setup remedy; the digest configures
+  nothing (bookmark-record section, impl rung-3 fold).
+
+Every case is decidable from the shipped text alone.
 
 ## Task 2 — claude-code adaptation
 

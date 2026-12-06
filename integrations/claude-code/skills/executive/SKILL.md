@@ -44,11 +44,9 @@ configured working-memory folder (config-first, per the usage skill's
 tiered `chunks-only` in the brain's `config.json` (the usage skill's
 untiered-fallback check) — CT extracts nothing from a chunks-only tier,
 so this bookmark never becomes brain content. If the tier is missing,
-follow the usage skill's remedy — set it through CT's own command
-(`ct librarian set --tier <prefix>=chunks-only`; the age has no CLI
-setter, so ask the person to set `ingest.folder_ages`). If the tier
-cannot be confirmed or set, skip the digest quietly: a digest whose
-bookmark cannot persist would fire every session.
+skip the digest quietly and point the person to the usage skill's setup
+remedy (`ct librarian set --tier <prefix>=chunks-only`) — the digest
+itself configures nothing; it stays read-only.
 
 The record carries three fields and nothing else — it is opaque
 bookmark state (IDs and dates only, never knowledge claims, never
@@ -91,11 +89,14 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    repeated. CT returns the NEWEST page first, so a page that fills
    (`min(limit, 1000)` rows) means older unreported rows sit behind it:
    page onward with `before_ms` + `before_id` copied from the last
-   row's `created_at` and `id` until a page comes back short. Advance
+   row's `created_at` and `id` until a page comes back short — and
+   EVERY page carries the same `since_ms` (the stored cursor) alongside
+   them, or rows older than the cursor leak back in as "new". Advance
    the cursor only over a fully read window. Bound: if paging would
    exceed 10 pages, stop, report the newest page as a catch-up baseline
-   (say plainly "N older rows not summarized" — never an exact total),
-   and advance the cursor over what you delivered. A first-ever
+   (say plainly "older unreported rows were not summarized" — never an
+   exact total, never an invented count), and advance the cursor over
+   what you delivered. A first-ever
    baseline reads the newest page only — it is the headline, not a
    backfill. An empty window leaves the cursor unchanged.
 4. **The signature half.** The queue has no timestamps, so "new" is

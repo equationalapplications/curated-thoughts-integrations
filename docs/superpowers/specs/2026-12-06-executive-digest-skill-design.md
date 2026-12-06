@@ -126,7 +126,13 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     "The only writer of the log. Append-only" and stamps `ms_now()` at
     insert (`src-tauri/src/db/contradiction.rs` [CT], verified live
     2026-12-06), so no row can land below the cursor after the cursor
-    passed it. An empty window leaves the
+    passed it — except the same-millisecond edge: a second row stamped
+    in the same ms as `max_seen` but committed after the read would sit
+    below `max_seen + 1` and be skipped. Accepted residual (impl rung-3
+    fold): CT's detector inserts are serialized per brain, the digest
+    runs at most daily, and the alternative (raw `max_seen` cursor)
+    re-reports boundary rows daily and breaks the skip rule. An empty
+    window leaves the
     cursor unchanged — there is no `max_seen` to advance from. A
     first-ever digest (no record on disk) runs with no `since_ms`, reads
     the newest page only — it is the headline baseline, not a backfill,
@@ -154,7 +160,10 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     is one repeated digest, never a wrong fact).
   - **The record never becomes brain content (rung-3 fold).** The record
     is written only into a folder the usage skill's §A-1 untiered-
-    fallback check has confirmed as `chunks-only` — CT extracts nothing
+    fallback check has confirmed as `chunks-only`; if the tier is
+    missing, the digest skips quietly and points the person at the
+    usage skill's setup remedy — the executive skill configures nothing
+    (impl rung-3 fold) — CT extracts nothing
     from a chunks-only tier, and `folder_ages` only ages its chunks out
     of search, never into Librarian extraction ([CT]; the same trap the
     usage skill's untiered-fallback check exists for). Its content is
@@ -210,8 +219,11 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   it, and a cursor advanced to `max_seen + 1` after a filled first page
   would skip them forever. The skill pins: when a page fills, page
   onward with `(before_ms, before_id)` copied from the last row's
-  `created_at` and `id` until a page comes back short; only then is the
-  window exhausted, the total exact, and the cursor advanced. A filled
+  `created_at` and `id` until a page comes back short — and every page
+  carries the same `since_ms` (the stored cursor) alongside them, or
+  rows older than the cursor leak back in as "new" (CT's read applies
+  both bounds together, verified live); only then is the window
+  exhausted, the total exact, and the cursor advanced. A filled
   page inside a window is never reported as a total ("200", "200+") and
   never left behind an advanced cursor. The "say 200+" presentation the
   owner's fold allowed is retired as unsafe with this cursor rule; the
@@ -221,9 +233,9 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   but the window runs from the stored cursor to now, so after a long
   gap (machine off, record lost, vacation) it is not. **Backlog bound:**
   if exhaustion paging would exceed 10 pages, the attempt stops, reports
-  the newest page as a catch-up baseline (labeled as such — "N older
-  rows not summarized", never an exact total), and advances the cursor
-  over what was delivered. The backlog after a gap is stale history, not
+  the newest page as a catch-up baseline (labeled as such — "older
+  unreported rows were not summarized", never an exact total or an
+  invented count), and advances the cursor over what was delivered. The backlog after a gap is stale history, not
   owed news; the honest label keeps D3 intact.
 - **What it says:** a short digest — the new contradiction rows' verdicts
   with target and incoming titles, and the pending-signature queue's
@@ -316,24 +328,29 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    `[CT]` citation against CT `origin/main` at implementation time, and
    re-checks the CT sidecar's tool registry still exposes both tools
    (registry pinned at 19 names [CT]) before the skill text freezes.
-5. **Digest-rule walkthrough fixture (T1.5 folds).** Because the skip,
-   cursor, and paging logic lives in skill text, the implementer walks a
-   seven-case worked example through the skill's rules BEFORE the text
-   freezes and records the walked outcomes in the plan: (a) empty window
-   + unchanged signature set → skip, record's cursor and date unchanged,
-   set rewritten from the live queue; (b) new contradictions within one
-   page → digest fires, cursor stores `max_seen_created_at + 1`,
+5. **Digest-rule walkthrough fixture (T1.5 folds; WALKED — outcomes
+   recorded in the plan's Task 1 gate).** Because the skip, cursor, and
+   paging logic lives in skill text, the implementer walks an eight-case
+   worked example through the skill's rules BEFORE the text freezes and
+   records the walked outcomes in the plan: (a) empty window + unchanged
+   signature set → skip, record's cursor and date unchanged, set
+   rewritten from the live queue; (b) new contradictions within one page
+   → digest fires, cursor stores `max_seen_created_at + 1`,
    `last_digest_at` = today; (c) carry-over unsigned item + no new
    contradictions → skip, recorded set rewritten from the live queue;
    (d) filled first page → exhaustion paging via `(before_ms,
-   before_id)`, exact total, cursor advanced only after the short page;
+   before_id)` with the SAME `since_ms` on every page (impl rung-3
+   amendment), exact total, cursor advanced only after the short page;
    (e) second attempt on the same day as a fired digest → skip with no
    reads and no write (`last_digest_at` gate); (f) one read surface
    fails → record untouched, quiet skip (rule 4); (g) window older than
    the 10-page bound → catch-up baseline over the newest page, honest
-   "N older rows not summarized" label, cursor advanced over what was
-   delivered. Each case's outcome must be derivable from the skill text
-   alone — any case the text cannot decide is a text defect.
+   "older unreported rows were not summarized" label (no invented
+   count), cursor advanced over what was delivered; (h) working-memory
+   folder not `chunks-only` → skip quietly and point the person at the
+   usage skill's setup remedy (impl rung-3 fold). Each case's outcome
+   must be derivable from the skill text alone — any case the text
+   cannot decide is a text defect.
 6. **Releases.** After merge, five `*-v*` tags per the
    `cti-tag-release-lifecycle` SOP: version triple agreement
    (integration.yaml / CHANGELOG / README), 2-asset release, notes =
@@ -440,6 +457,21 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    (date = today, empty set, cursor = the empty read's epoch-ms time).
    (e) "Local date" pinned to the machine's local calendar date, the
    timezone-change residual accepted (one shifted digest at most).
+10. **Implementation-stage folds (2026-12-06, impl T1.5 rungs 1-3).**
+   Rung 1 (haiku high, $0.028): content/manifest pins extended on the
+   remaining three ports; fixture delimiter; README/install counts;
+   changelogs tailored per port, read-only claim worded honestly (one
+   bookmark write). Rung 2 (sonnet xhigh, $0.48): BLOCKER — the ci.yml
+   Hermes stub-host step asserted four skills; fixed to five and
+   controller-verified live; packaging lists (archive/build/e2e/install)
+   extended; stale "four" wording swept; the skill pins the two
+   undefined cases (tier-missing remedy; record format as a literal
+   three-line example). Rung 3 (haiku max, $0.034): every paging request
+   carries the same `since_ms`; the catch-up label drops the
+   incomputable count; the tier remedy downgraded to skip-and-point (the
+   executive skill configures nothing); the same-millisecond cursor edge
+   documented as an accepted residual; walkthrough outcomes recorded in
+   the plan.
 
 ## Open questions
 
