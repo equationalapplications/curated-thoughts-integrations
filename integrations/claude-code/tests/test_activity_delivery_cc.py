@@ -1021,7 +1021,7 @@ class ReviewFixTests(Base):
 
         def flaky(path, wait=None):
             state["n"] += 1
-            if state["n"] == 2:  # Phase A is the first lock of the batch hook
+            if state["n"] == 3:  # the pre-read, then Phase A, then Phase C
                 raise cc.LockTimeout(path)
             return real(path, wait)
 

@@ -185,19 +185,19 @@ class StoreTests(AdapterTestCase):
         self.assertEqual(back["state"], "on")
         self.assertEqual(cc.ledger_of(back), {"a", "b"})
 
-    def test_missing_corrupt_or_mismatched_store_reads_as_none(self):
+    def test_missing_corrupt_or_mismatched_store_is_not_a_store(self):
         self.assertIsNone(self.store())
         path = cc.session_path(self.data, SID)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         Path(path).write_text("{not json", encoding="utf-8")
-        self.assertIsNone(self.store())
+        self.assertIs(self.store(), cc.INVALID)
         Path(path).write_text(json.dumps(dict(cc.new_store("other", "on", "", []))),
                               encoding="utf-8")
-        self.assertIsNone(self.store())
+        self.assertIs(self.store(), cc.INVALID)
         st = cc.new_store(SID, "on", "", [])
         st["v"] = 99
         Path(path).write_text(json.dumps(st), encoding="utf-8")
-        self.assertIsNone(self.store())
+        self.assertIs(self.store(), cc.INVALID)
 
     def test_exclude_is_newest_first_unique_and_capped(self):
         st = cc.new_store(SID, "on", "", ["boot"])
