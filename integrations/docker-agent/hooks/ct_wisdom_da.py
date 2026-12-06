@@ -883,15 +883,25 @@ def before_llm_call(payload, view):
             try:
                 with locked(session_path(wdir, sid)):
                     cur = load_store(wdir, sid)
-                    if cur is None or cur is INVALID:
+                    if cur is None:
                         cur = new_store(sid)
-                    cur["state"], cur["off_reason"] = "off", "unreadable"
+                        off_reason = "unreadable"
+                    elif cur is INVALID:
+                        # O-A: latch OFF; the ruled reason replaces the
+                        # unreadable sentinel.
+                        cur = new_store(sid)
+                        off_reason = "invalid_store"
+                    else:
+                        # A pending store confirms OFF ("unreadable").
+                        off_reason = "unreadable"
+                    cur["state"] = "off"
+                    cur["off_reason"] = off_reason
                     save_store(wdir, sid, cur)
             except StoreUnreadable:
                 return _io_failed(view, sid, "store_busy")
             except OSError:
                 return _io_failed(view, sid, "store_failed")
-            return _skip(view, sid, "unreadable")
+            return _skip(view, sid, off_reason)
         seen = scan_messages(messages)
         prune(wdir)
         try:

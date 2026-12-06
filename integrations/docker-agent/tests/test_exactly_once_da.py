@@ -1333,6 +1333,21 @@ class StoreLifecycleTests(unittest.TestCase):
                     site()
                     self.assert_latched()
 
+    def test_invalid_at_reconfirm_latches_off(self):
+        # Fold 3 hole (controller probe): the store turns INVALID BETWEEN
+        # the unlocked pre-read (which converts INVALID to None) and the
+        # locked re-confirm of a pending session. The re-confirm must
+        # latch OFF with off_reason="invalid_store" (O-A) — not the
+        # generic "unreadable", and never a sentinel mutation.
+        self.pending_store()
+        self.corrupt("json")
+        self.assertIsNone(self.hook(llm(self.SID)))
+        self.assert_latched()
+        with open(self.path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle).get("off_reason"),
+                             "invalid_store")
+        self.assertEqual(self.count("hook failed"), 0)
+
     def test_invalid_under_fallback_never_writes(self):
         self.lock_times_out()
         for kind in ("json", "version"):
