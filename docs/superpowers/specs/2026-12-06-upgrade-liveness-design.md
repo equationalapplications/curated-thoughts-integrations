@@ -1,0 +1,285 @@
+# Upgrade liveness: doctor registry check + installer activation step — design
+
+**Date:** 2026-12-06
+**Status:** Draft — awaiting owner review
+**Branch:** spec/upgrade-liveness
+**Issue:** #134 (scope addendum, comment issuecomment-7460870328) + #135
+(tutorial half ships in the company-in-a-box-tutorial repo, separate PR)
+
+Evidence marks: `[V]` = verified live on this machine or read in this
+worktree at `7d6de2c` (branch base, `origin/main`) on 2026-12-06. Claims
+about the installed hermes CLI are pinned to the machine's installed trees
+(install tree `~/.hermes/installs/…/hermes_cli` and gateway checkout
+`~/.hermes/hermes-agent`, code_version 0.23.4) and to the published
+hermes-agent docs, all read 2026-12-06.
+
+## Problem
+
+After an in-place plugin file upgrade, the running Hermes gateway keeps
+serving the OLD skill registry. New sessions never see the new version's
+skills, every disk-based check stays green, and the upgrade is silently
+dead until something reloads the gateway. Hit for real during the
+0.12.0 → 0.13.0 dogfood upgrade on 2026-12-06: on-disk `plugin.yaml` read
+0.13.0, `ct_doctor.py check` reported 10 PASS / 0 FAIL, yet the live
+registry exposed only 2 of 5 skills. Filed upstream as hermes-agent
+#165078. The upstream fix is out of scope for this lane; #134's
+owner-approved scope addendum asks for two CTI-side mitigations:
+
+1. An upgrade-completion step: the installer's upgrade path runs or
+   instructs the activation, so an upgrade goes live.
+2. A doctor check comparing the LIVE gateway's registered skill set
+   against the on-disk `plugin.yaml` + shipped `SKILL.md` set, producing
+   WARN/FAIL with a fix hint, instead of a false all-green.
+
+## Ground truth: how the gateway registry really works `[V]`
+
+These facts decide the design. Each was verified on 2026-12-06 against
+the installed trees; the spec's first job was resolving them.
+
+- Plugin skills register once at gateway process start. Plugin
+  `register(ctx)` calls `ctx.register_skill()`
+  (`hermes_cli/plugins_content.py`), which fills
+  `manager._plugin_skills`. Sessions served by the gateway inherit that
+  registry. A fresh process importing the plugin manager shows 0 skills.
+- The gateway control socket (`gateway/control_socket.py`) answers
+  `identify` and `status` plus these verbs: `pause-for-update`,
+  `rescan-profiles`, `migrate-profile-identity`, `unserve-profile`,
+  `serve-profile`, `purge-profile-identity`, `active-work`,
+  `reload-plugins`, `relay-link`, and the webapp verbs. The ONLY
+  plugin-aware verb is `reload-plugins` (`gateway/run_plugin_rewire.py`).
+  It answers `{"reloaded", "plugins", "activations", ...}` — but it
+  MUTATES: it runs `discover_plugins(force=True)` in the gateway and
+  re-wires live adapters. A doctor must observe, not mutate, so this
+  verb cannot be the check.
+- `status` is answered from `read_runtime_status()`, which persists to
+  `${HERMES_HOME}/gateway_state.json`. That record carries pid, start
+  time, code version, platform state — NO plugin or skill data. There is
+  no durable on-disk record of what the gateway has registered.
+- **`hermes plugins activate <name>` does not exist.** Verified: the
+  command is refused ("'activate' is not a `hermes plugins` command") in
+  the installed 0.23.4 CLI; neither installed tree's source defines it
+  (grep over both `hermes_cli/` trees); the published hermes-agent docs
+  list install/enable/update as the only plugin commands. The #134 scope
+  addendum and the dogfood verdict cite this command; the dogfood
+  verdict's own parenthetical "(→ `activate_plugin_now`)" points at the
+  FUNCTION, not a CLI command. The real mid-run activation surfaces
+  (`hermes_cli/plugins_cmd*.py`) are: `plugins install` (installs and
+  enables), `plugins update` (after a real update), and `plugins enable`
+  (from the disabled state) — each ends in
+  `activate_plugin_now(name)`, which reloads the running gateway over
+  the control socket (`gateway_reloaded: true`).
+  `plugins enable` on an already-enabled plugin prints "already enabled"
+  and does NOT reload. So the real, verified no-restart reload command
+  for an installed-and-enabled plugin is a disable→enable cycle:
+  `hermes plugins disable curated-thoughts && hermes plugins enable curated-thoughts`.
+  The deterministic alternative is `hermes gateway restart`.
+- `${HERMES_HOME}/gateway.pid` is a JSON record:
+  `{"pid", "kind", "argv", "start_time", "hermes_home", "pidns"}`.
+  `start_time` is process-start in seconds-since-boot (this machine:
+  gateway pid 2627, start_time 2381, boot ≈ 40 min earlier `[V]`). The
+  doctor can read this record stdlib-only and confirm liveness with
+  `os.kill(pid, 0)` plus a `/proc/<pid>/stat` field-22 match on Linux.
+- This machine right now is the exact false-positive case for a naive
+  check: the gateway started 2026-12-05 10:15, the plugin files were
+  written 2026-12-06 10:58, and the live registry IS fresh (an 11:29
+  reload registered the new files; a session opened 11:57 resolves all
+  five `curated-thoughts:*` skills). A check that only compares gateway
+  start time against file mtimes would warn forever on this healthy
+  machine. The design must survive this state.
+
+## Design
+
+Three pieces ship in one PR: a registration-evidence record written by
+the plugin itself, a doctor check that consumes it, and an installer
+upgrade-completion step.
+
+### 1. Registration evidence (plugin `__init__.py`)
+
+On every successful `register(ctx)`, the plugin appends one JSON line to
+`${HERMES_HOME}/cache/ct-plugin-evidence/registrations.jsonl`:
+
+- `ts` — `time.time()` at registration.
+- `pid` — `os.getpid()` of the loading process.
+- `pid_start` — process start in seconds-since-boot from
+  `/proc/self/stat` field 22 (Linux; `None` elsewhere).
+- `home` — the resolved Hermes home directory.
+- `plugin_path` — the plugin directory's resolved path.
+- `version` — the manifest version.
+- `skills` — the sorted qualified skill names actually registered.
+
+Rules:
+
+- The write is best-effort and fail-safe: any error (missing dir,
+  permission, full disk) logs to stderr and never fails plugin load.
+- The evidence directory is created with mode 0700. The file is appended
+  with a single small `write()` (O_APPEND semantics on Linux), so
+  concurrent loaders do not corrupt each other's lines.
+- The plugin writes ONLY inside `${HERMES_HOME}/cache/`. It never writes
+  under `~/.hermes/plugins/` (standing rule: the plugin dir is
+  installer-owned; evidence is runtime state, and hermes owns cache
+  pruning).
+- The registered skill names come from what `register()` actually
+  registered, not from a directory scan — the record describes the live
+  registry content by construction.
+
+### 2. Doctor check: `check_registry_liveness`
+
+A new check function in `scripts/ct_doctor.py`, added to `run_checks`.
+Stdlib only, like every other check. Name: `registry-liveness`.
+
+Observation inputs:
+
+- Gateway identity from `${HERMES_HOME}/gateway.pid`, filtered by
+  `hermes_home` matching the doctor's effective home; a pid that fails
+  `os.kill(pid, 0)` (or whose `/proc/<pid>/stat` start disagrees with
+  the record's `start_time`, on Linux) counts as NO gateway.
+- Newest mtime over the plugin dir's registry-load-bearing files:
+  `plugin.yaml`, `__init__.py`, `skills/**/*.md`, `scripts/**/*.py`,
+  and `hooks/**` — excluding `__pycache__/` and `tests/`. (A user
+  editing a test file must not trip the check.)
+- The expected on-disk skill set: the qualified
+  `<plugin.yaml name>:<skill name>` names derived from the shipped
+  `SKILL.md` files, plus the on-disk `plugin.yaml` version.
+- The evidence file from part 1, filtered to entries whose `home`,
+  `plugin_path`, `pid`, and `pid_start` all match the live gateway.
+
+Decision table:
+
+1. No live gateway → PASS. Nothing can go stale; a gateway starting
+   later loads the current files at boot.
+2. A gateway-matching evidence entry exists, is at least as new as the
+   newest load-bearing mtime, and its `skills` and `version` match disk
+   → PASS. The gateway provably registered the current files.
+3. A gateway-matching evidence entry exists but is stale (older than
+   newest mtime, or `skills`/`version` mismatch with disk) → FAIL with
+   the fix hint. The live registry provably predates the current files.
+4. No gateway-matching entry, the plugin is listed under
+   `plugins.enabled`, and the gateway started BEFORE the newest
+   load-bearing mtime → WARN with the fix hint: the gateway predates
+   the files, and the plugin version on disk carries no evidence code
+   (a pre-evidence install) or the evidence was pruned — the registry
+   is unverifiable, not proven fresh.
+5. No gateway-matching entry but the gateway started AFTER the newest
+   load-bearing mtime → PASS. Boot-time discovery necessarily loaded
+   the current files (the gateway registers every enabled plugin at
+   start). This covers pruned/missing evidence.
+6. No gateway-matching entry, gateway predates the files, plugin NOT
+   enabled → PASS for this check. Enablement state is already covered
+   by the existing `hermes-registration` check; this check must not
+   double-report.
+
+Fix hint (single wording, shared by doctor, installer, and tutorial):
+
+```
+run: hermes plugins disable curated-thoughts && hermes plugins enable curated-thoughts
+(the enable step reloads the running gateway), or restart the gateway: hermes gateway restart
+```
+
+The check reports its evidence basis in the detail line (which of rules
+1–6 fired), so a WARN is never silently upgraded to a PASS by a reader.
+
+### 3. Installer upgrade-completion step (`scripts/install.sh`)
+
+`install_plugin_files` already detects the upgrade shape (`DEST_DIR`
+existed). The installer captures that fact and, in the `== Done ==`
+section only when the install was upgrade-shaped, prints:
+
+- One sentence naming the gap: copied files do not go live until the
+  running gateway reloads or restarts.
+- The fix hint above (same wording as the doctor).
+- The verify command: `python3 ~/.hermes/plugins/curated-thoughts/scripts/ct_doctor.py check`,
+  noting that the new `registry-liveness` check must PASS (not just
+  `0 FAIL`).
+
+The fresh-install path keeps its current output unchanged.
+
+### Versioning
+
+One minor bump of the hermes integration (`0.13.0` → `0.14.0`) with a
+CHANGELOG entry, per the per-integration tag lifecycle. Tags are cut in
+the post-merge release pass, not in this PR.
+
+## Test plan
+
+- Python ports use `python3 -m unittest discover -s tests` from the port
+  dir; judge by BASELINE PARITY against a clean main clone, not by green
+  (documented environment-dependent failures exist on main).
+- New unit tests for `check_registry_liveness` (tmpdir `HERMES_HOME`
+  fixtures, one per decision-table rule): no gateway → PASS; fresh
+  matching evidence → PASS; stale evidence entry → FAIL with hint;
+  evidence entry with mismatched skill set → FAIL with hint; no entry +
+  gateway predates files + enabled → WARN; no entry + gateway postdates
+  files → PASS; disabled + no entry → PASS.
+- New unit tests for the evidence writer: happy-path line shape; a
+  forced write failure does not raise out of `register()`; concurrent
+  appends do not lose lines (two writer processes, line count == 2).
+- Existing hermes-port tests that pin the registered skill list stay
+  green unchanged — the evidence write must not alter registration.
+- Installer: a fixture run against a temp `HERMES_HOME` with a
+  pre-existing `DEST_DIR` must print the activation hint; a fresh
+  install must NOT print it.
+- Live verification on this machine before the ready flip: the doctor
+  run reports `registry-liveness` PASS via rule 2 (the 11:29 reload
+  left the gateway's registration fresher than every load-bearing
+  file), total tally `0 FAIL`, exit code 0.
+- The tutorial's positive skill-resolution check (`hermes -s …`) is
+  verified live in the tutorial lane before that page ships; its
+  command shape (`Error: unknown_skill` on a bad name) is already
+  verified `[V]`.
+
+## Alignment with INTENT.md
+
+- INTENT rule (installation accuracy): the tutorial and installer teach
+  only verified commands. This spec removes a phantom command
+  (`hermes plugins activate`) from the lane's surfaces and replaces it
+  with a verified disable→enable reload. The correction is flagged to
+  the owner in the same message that presents this spec.
+- INTENT goal (Intuitive Wisdom at session start): a stale registry
+  silently breaks the session-start delivery of wisdom facts for EVERY
+  session until a manual reload — the exact failure class this lane
+  detects and repairs.
+- The doctor stays read-only and advisory: it never reloads, restarts,
+  or writes outside its own report; the human (or agent) runs the
+  activation. Consistent with the standing rule that the plugin dir is
+  never written by check code — the evidence write lives in the
+  plugin's own registration path under hermes' cache area.
+
+## Rejected alternatives
+
+1. **Naive gateway-start-vs-mtime check (no evidence record).**
+   Simplest possible check, but it warns forever on a machine that
+   fixed itself with a reload instead of a restart — proven on this
+   machine right now (gateway Dec 5, files Dec 6, registry fresh). It
+   also contradicts the very flow this lane teaches (reload after
+   upgrade, then verify with the doctor). Rejected as the primary
+   check; its logic survives as decision rule 4's shape.
+2. **Query the gateway control socket with `reload-plugins` and read
+   the answer's `activations`.** Gives the exact live registry, but the
+   verb mutates (forced re-discovery + adapter re-wire). A doctor that
+   fixes what it diagnoses cannot distinguish "was stale, now fixed"
+   from "was fresh all along", and re-running it changes state. The
+   doctor must observe. Rejected.
+3. **Extend the gateway with a read-only registry verb (upstream
+   change).** The clean fix, but upstream is out of scope for this lane
+   by owner ruling; the CTI-side mitigation must work without it.
+   Surfaced to the owner as a recommendation when this lane lands.
+4. **Have the installer run the reload automatically.** Rejected: the
+   installer must stay non-destructive and must not restart or mutate a
+   running gateway the user did not ask it to touch (other sessions may
+   be live on it).
+5. **Teach only `hermes gateway restart` as the fix.** Deterministic
+   and simplest to verify, but far heavier than a disable→enable cycle
+   (drops all gateway state mid-day, disrupts live sessions), and the
+   cycle is verified to reload the gateway in the same CLI release.
+   Restart stays in the hint as the deterministic fallback.
+
+## Open questions
+
+1. **Owner: activation wording.** The owner-approved scope addendum
+   cites `hermes plugins activate curated-thoughts`, which does not
+   exist in any installed or documented hermes surface `[V]`. This spec
+   replaces it with the verified disable→enable cycle (primary) and
+   `hermes gateway restart` (fallback). Owner approval of this wording
+   is requested with the spec review; every surface (doctor hint,
+   installer output, tutorial page, and the eventual #134/#135
+   completion comments) will use the ruled wording.
