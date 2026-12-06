@@ -34,6 +34,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -882,6 +883,158 @@ def _plugin_listed_under_enabled(text):
             r"^[ \t]+-[ \t]+" + re.escape(PLUGIN_NAME) + r"[ \t]*$", block, re.M
         )
     )
+
+
+REGISTRY_HINT = (
+    "run: hermes plugins disable curated-thoughts && hermes plugins enable "
+    "curated-thoughts (the enable step reloads the running gateway), or "
+    "restart the gateway: hermes gateway restart"
+)
+
+
+# --- gateway identity + registration evidence (spec: upgrade-liveness) -----
+# UNITS: gateway.pid start_time and evidence pid_start are RAW CLOCK TICKS
+# (/proc/<pid>/stat field 22). File mtimes and evidence ts are epoch seconds.
+# Never compare the two directly; convert with _epoch_from.
+
+def _resolved_home(home=None):
+    base = Path(home) if home else Path(
+        os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")
+    )
+    try:
+        return base.resolve()
+    except OSError:
+        return base
+
+
+def _proc_start_ticks(pid):
+    """/proc/<pid>/stat field 22 as int clock ticks; None if unavailable."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as f:
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except Exception:
+        return None
+
+
+def _gateway_record(home=None):
+    """Live gateway.pid record (dict with pid/start_time) or None."""
+    base = _resolved_home(home)
+    try:
+        rec = json.loads((base / "gateway.pid").read_text(encoding="utf-8"))
+        pid = rec["pid"]
+        if not isinstance(rec, dict) or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        os.kill(pid, 0)
+    except PermissionError:
+        pass  # process exists, owned by someone else
+    except Exception:
+        return None
+    if os.path.exists("/proc/self/stat"):
+        ticks = _proc_start_ticks(pid)
+        st = rec.get("start_time")
+        if ticks is None or isinstance(st, bool) or not isinstance(st, int) or ticks != st:
+            return None
+    return rec
+
+
+def _epoch_from(btime, uptime, ticks, clk_tck=100):
+    """Pure: epoch seconds of a process that started `ticks` after boot."""
+    return btime + (uptime - ticks / clk_tck)
+
+
+def _gateway_start_epoch(rec, home=None):
+    """Gateway start as epoch seconds, or None (off-Linux / unreadable)."""
+    try:
+        ticks = int(rec["start_time"])
+        btime = None
+        with open("/proc/stat", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    btime = int(line.split()[1])
+                    break
+        if btime is None:
+            return None
+        with open("/proc/uptime", encoding="ascii") as f:
+            uptime = float(f.read().split()[0])
+        clk = os.sysconf("SC_CLK_TCK")
+        return _epoch_from(btime, uptime, ticks, clk)
+    except Exception:
+        return None
+
+
+def _ps_start_epoch(pid):
+    """Process start via `ps -o lstart=` as epoch seconds, or None."""
+    try:
+        out = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "lstart="],
+            capture_output=True, text=True, timeout=5,
+            env={"LC_ALL": "C", "PATH": os.environ.get("PATH", "")},
+        )
+        if out.returncode != 0:
+            return None
+        return time.mktime(time.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y"))
+    except Exception:
+        return None
+
+
+def _latest_evidence(home=None, plugin_path=None):
+    """Latest registration-evidence record from the live gateway process."""
+    base = _resolved_home(home)
+    rec = _gateway_record(base)
+    if rec is None:
+        return None
+    plugin = str(
+        Path(plugin_path).resolve() if plugin_path
+        else Path(__file__).resolve().parent.parent
+    )
+    linux = os.path.exists("/proc/self/stat")
+    path = base / "cache" / "ct-plugin-evidence" / "registrations.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if r.get("home") != str(base) or r.get("plugin_path") != plugin:
+            continue
+        if r.get("pid") != rec["pid"]:
+            continue
+        ps = r.get("pid_start")
+        if ps is None:
+            if linux:
+                continue
+        elif ps != rec.get("start_time"):
+            continue
+        return r
+    return None
+
+
+def _load_bearing_mtime(plugin_dir):
+    """Newest mtime of files the gateway loads; skips __pycache__/ and tests/."""
+    root = Path(plugin_dir)
+    newest = 0.0
+
+    def consider(f):
+        nonlocal newest
+        try:
+            newest = max(newest, f.stat().st_mtime)
+        except OSError:
+            pass
+
+    for name in ("plugin.yaml", "__init__.py"):
+        consider(root / name)
+    for sub, suffix in (("skills", ".md"), ("scripts", ".py"), ("hooks", None)):
+        for dirpath, dirnames, filenames in os.walk(root / sub):
+            dirnames[:] = [d for d in dirnames if d not in ("__pycache__", "tests")]
+            for fn in filenames:
+                if suffix is None or fn.endswith(suffix):
+                    consider(Path(dirpath) / fn)
+    return newest
 
 
 def check_hermes_registration():
