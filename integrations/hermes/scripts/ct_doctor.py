@@ -854,6 +854,83 @@ def check_sidecar_env(brain_paths=None, env=None, cwd=None):
     )
 
 
+# The TypeScript ports mirror these constants and the rules below.
+CREDENTIAL_SHAPES = (
+    "sk-or-", "sk-", "sk-ant-", "ghp_", "gho_", "github_pat_", "glpat-",
+    "xoxb-", "xoxp-", "xoxa-", "AKIA", "AIza", "hf_",
+)
+CREDENTIAL_WORDS = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+    "BEARER", "PAT",
+)
+BENIGN_VALUES = ("ollama", "none", "local", "true", "false", "unset")
+_TOKEN_VALUE = re.compile(r"[A-Za-z0-9_.=-]{24,}")
+_UUID_VALUE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+def _is_credential_name(name):
+    upper = name.upper()
+    return any(word in upper for word in CREDENTIAL_WORDS)
+
+
+def _is_literal_credential(name, value):
+    """True when `value`, configured under `name`, looks like a literal key."""
+    value = value.strip()
+    if (
+        not value
+        or _ENV_REF.match(value)
+        or value.lower() in BENIGN_VALUES
+        or "://" in value
+        or value.startswith(("/", "~"))
+    ):
+        return False
+    if value.startswith(CREDENTIAL_SHAPES):
+        return True
+    return bool(
+        _is_credential_name(name)
+        and _TOKEN_VALUE.fullmatch(value)
+        and re.search(r"[A-Za-z]", value)
+        and re.search(r"[0-9]", value)
+        and not _UUID_VALUE.fullmatch(value)
+    )
+
+
+def check_config_credentials(brain_paths=None, env=None):
+    """No literal credential sits in the host config. WARN-only, read-only.
+
+    Output names only the config path, server key and entry name: never any
+    part of a value, nor its length. `brain_paths` and `env` are unused; they
+    keep the common check signature.
+    """
+    where, entries = _config_credential_entries()
+    if entries is None:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            f"skipped: no readable config at {where}",
+        )
+    found = []
+    for server, name, value in entries:
+        if _is_literal_credential(name, value):
+            label = f"{name} (MCP server {server})" if server else name
+            if label not in found:
+                found.append(label)
+    if not found:
+        return CheckResult(
+            "config-credentials", PASS, f"no literal credentials in {where}"
+        )
+    return CheckResult(
+        "config-credentials",
+        WARN,
+        f"literal credential in {where}: {', '.join(found)}",
+        f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
+        'config with the "${VAR}" placeholder form, and rotate the key, '
+        "because it sat in plaintext.",
+    )
+
+
 # >>> harness-specific: registration-check
 def _plugin_listed_under_enabled(text):
     """True if PLUGIN_NAME appears under `plugins.enabled` specifically.
@@ -1441,6 +1518,57 @@ def _sidecar_env_route(cwd=None):
     return _forwarded_env(body), _hermes_dotenv_names(), str(HERMES_CONFIG)
 
 
+def _config_credential_entries():
+    """(where, [(server key | None, name, value)] | None when unreadable).
+
+    Every mcp_servers.*.env entry (read with `_forwarded_env`), plus every
+    other scalar whose key name carries a credential word. String scan.
+    """
+    text = _read_text_file(HERMES_CONFIG)
+    if text is None:
+        return str(HERMES_CONFIG), None
+    servers, others = {}, []
+    in_section, server_indent, server = False, None, None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_section = bool(re.match(r"mcp_servers:\s*(#.*)?$", stripped))
+            server_indent, server = None, None
+        elif in_section:
+            if server_indent is None:
+                server_indent = indent
+            if indent <= server_indent:
+                m = re.match(r"['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:\s*(.*)$", stripped)
+                server = m.group(1) if m else None
+                if server:
+                    flow_env = re.search(r"\benv:\s*\{.*", m.group(2))
+                    servers[server] = [flow_env.group()] if flow_env else []
+            elif server:
+                servers[server].append(line)
+        pairs = re.findall(r"[{,]\s*" + _YAML_PAIR, stripped)
+        m = re.match(
+            r"(?:-\s+)?['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:\s+"
+            r"(\"[^\"]*\"|'[^']*'|.*?)(?:\s+#.*)?$",
+            stripped,
+        )
+        if m:
+            pairs.append(m.groups())
+        others.extend(
+            (server, name, _yaml_scalar(value))
+            for name, value in pairs
+            if _is_credential_name(name)
+        )
+    entries = [
+        (key, name, value)
+        for key, body in servers.items()
+        for name, value in _forwarded_env(body).items()
+    ]
+    return str(HERMES_CONFIG), entries + others
+
+
 def _sidecar_env_fix(needs):
     """The exact config.yaml lines that forward `needs` (names only)."""
     rows = []
@@ -1806,6 +1934,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
+    results.append(check_config_credentials(brain_paths, env=merged))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged
