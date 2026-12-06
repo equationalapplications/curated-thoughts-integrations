@@ -1,6 +1,6 @@
 # Design: #132 + #133 — doctor literal-credential warning and installer collision recursion
 
-Status: Draft
+Status: Reviewed (conditional approve, Kurt 2026-12-06, msgs 1579265869161173023 + 1579265875515547741; four amendment items folded)
 Date: 2026-12-06
 Lane: kanban `t_11f36ad4` (board `curated-thoughts`, CTI session, thread 1576279384430481560)
 Issues: closes #132, closes #133
@@ -13,7 +13,7 @@ opencode-v0.10.0. This PR bumps all six ports to the next minor.
 Two findings from the 2026-12-06 dogfood install review of hermes v0.13.0.
 
 **#132.** A user (or an early installer generation) can paste a literal API key
-into the host config's MCP env block instead of the `"${VAR}"` placeholder form.
+into the host config instead of the `"${VAR}"` placeholder form.
 On a real machine a 73-char `sk-or-...` key sat in plaintext in config.yaml.
 `ct_doctor.py check` reported 10 PASS / 0 WARN / 0 FAIL. No doctor check reads
 env values, so the doctor misses this failure mode entirely.
@@ -36,39 +36,67 @@ because the check compares directory basenames at the top level only.
 - Both findings reproduced on the dogfood machine this morning; receipts in
   the two issue bodies.
 
+### Where exactly the #132 key sat (review item 1, resolved)
+
+The verdict record pins the finding as "literal OpenRouter API key in
+`~/.hermes/config.yaml`" paired with the installer's
+`"${OPENROUTER_API_KEY}"` env-placeholder form
+(records/investigations/cti-dogfood-install-2026-12-06/c1-verdict.md,
+finding 1). The records do not state whether the literal sat inside the
+`mcp_servers.*.env` block or a provider-style `api_key` entry, and the
+machine's config is since remediated, so the original block is no longer
+inspectable. The check therefore inspects BOTH shapes in `HERMES_CONFIG`:
+every `mcp_servers.*.env` entry and every other scalar entry whose key name
+carries a credential-bearing word (including `api_key`, e.g. a provider
+block). This guarantees the check catches the exact reproduction shape from
+#132 regardless of which block held it.
+
 ## Proposed change
 
 ### Part A — new doctor check `config-credentials` (#132)
 
 Each port's doctor gains one WARN-only check named `config-credentials`.
-It reads the host config and inspects every MCP server env entry's value.
+It reads the host config and inspects credential-bearing scalar values.
 It never writes anything.
 
 Ports and config surfaces (verified on origin/main 831ed71):
 
 | Port | Doctor | Config surface |
 |---|---|---|
-| hermes | scripts/ct_doctor.py | HERMES_CONFIG yaml, `mcp_servers.<key>.env` block |
-| claude-code | scripts/ct_doctor.py (mirror) | same shape as its registration check reads |
-| docker-agent | scripts/ct_doctor.py (mirror) | same shape as its registration check reads |
-| deepseek | scripts/ct_doctor.ts | ~/.hermes/config.yaml `mcp_servers:` block |
+| hermes | scripts/ct_doctor.py | HERMES_CONFIG yaml: `mcp_servers.<key>.env` entries + any `api_key` / credential-named scalar anywhere in the file |
+| claude-code | scripts/ct_doctor.py (mirror) | `~/.claude.json` (root `mcpServers.*.env` and `projects[<cwd>].mcpServers.*.env`; `CLAUDE_CONFIG_DIR` relocates both) |
+| docker-agent | scripts/ct_doctor.py (mirror) | `<config_dir>/hooks.d/50-curated-thoughts.yaml` scalar values + any env block (`$DOCKER_AGENT_CONFIG_DIR` else `$CAGENT_CONFIG_DIR` else `~/.config/cagent`; Docker Agent has no global MCP config — ct_doctor.py:891) |
+| deepseek | scripts/ct_doctor.ts | `~/.hermes/config.yaml` `mcp_servers:` block + credential-named scalars (same surface as hermes) |
 | openclaw | scripts/ct_doctor.ts | openclaw.json JSON5, `mcp.servers["curated-thoughts"]` env |
 | opencode | scripts/ct_doctor.ts | global opencode.json[c] MCP entry env |
 
 Shared-script parity (tests/tools/test_shared_script_parity.py) must stay
 green; TS ports add per-port tests mirroring the Python cases.
 
-Detection must be deterministic. For each env entry value, strip quotes, then:
+### Detection rules (deterministic; review items 1-2 folded)
+
+For each credential-bearing entry (config path + key name + value), strip
+quotes, then:
 
 - Clean (never warn) when the value: is empty; matches the placeholder form
-  `^$\{[A-Za-z_][A-Za-z0-9_]*\}$`; is one of the benign tokens `ollama`,
-  `none`, `local`, `true`, `false`, `unset` (case-insensitive); contains
-  `://` (a URL); or starts with `/` or `~` (a path).
-- A credential (warn) when the value starts with a known key shape:
-  `sk-or-`, `sk-`, `sk-ant-`, `ghp_`, `gho_`, `github_pat_`, `glpat-`,
-  `xoxb-`, `xoxp-`, `xoxa-`, `AKIA`, `AIza`, `hf_`; or when the value is a
-  token of 24+ characters drawn only from `[A-Za-z0-9_=-]` that contains
-  both a letter and a digit.
+  `^$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$` — both `${VAR}` and the
+  bash-default `${VAR:-default}` count as clean placeholder forms; is one of
+  the benign tokens `ollama`, `none`, `local`, `true`, `false`, `unset`
+  (case-insensitive); contains `://` (a URL); or starts with `/` or `~`
+  (a path).
+- Shape rule — fires on ANY key name, regardless of the key's name: the
+  value starts with a known key shape: `sk-or-`, `sk-`, `sk-ant-`, `ghp_`,
+  `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `xoxa-`, `AKIA`,
+  `AIza`, `hf_`.
+- Token rule — fires ONLY when the entry's key NAME carries a
+  credential-bearing word: case-insensitive substring match on `KEY`,
+  `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `BEARER`,
+  `PAT`. The value must be 24+ characters drawn only from
+  `[A-Za-z0-9_.=-]` (dot included so dotted/JWT-style tokens match) and
+  contain both a letter and a digit, AND must not be a standard UUID
+  (`8-4-4-4-12` hex). This scoping is required: `MODEL=claude-3-5-sonnet-20241022`
+  (26 chars, letters + digits, key name MODEL) must not warn; a UUID in a
+  config must not warn.
 - Everything else is clean. No entropy scoring.
 
 ### Redaction rules (hard requirement)
@@ -84,6 +112,16 @@ Tests must pin this: plant a fake secret, run the check, and assert that no
 substring of the fake secret (any 4-character window) appears in stdout or
 in the JSON.
 
+### Exit-code parity (review item 3, verified on origin/main 831ed71)
+
+WARN with zero FAIL exits 2 on every port today, and all implementations are
+identical: Python `exit_code_for` (hermes ct_doctor.py lines 1829-1833) and
+`exitCodeFor` in all three TS ports (deepseek line 1098, openclaw line 1371,
+opencode line 1410): 1 if any FAIL, else 2 if any WARN, else 0. The new
+check is WARN-only, so a clean machine keeps exit 0 and `0 FAIL` exit-0
+callers only see a change when a literal key is actually present (exit 2).
+No caller-contract change; this parity stays pinned by existing tests.
+
 ### Part B — installer collision recursion (#133, hermes port only)
 
 `check_skill_collisions` in hermes `scripts/install.sh` becomes a two-pass scan.
@@ -96,18 +134,26 @@ Pass 2 adds:
 - Enumerate shipped names: read `name:` from the frontmatter of every
   `${SCRIPT_SRC}/skills/*/SKILL.md`, plus `${PLUGIN_NAME}` itself.
 - Enumerate local skills: `find "${HERMES_HOME}/skills" -name SKILL.md` at
-  any depth. For each, extract the `name:` declared in its frontmatter
-  (the first `name:` line before the second `---`). Fall back to the parent
-  directory basename when no frontmatter name exists.
+  any depth. For each, extract the `name:` declared in its frontmatter.
+  Frontmatter parsing rules (review item 4): parse frontmatter ONLY when
+  line 1 of the SKILL.md is exactly `---`; stop at the closing `---`; take
+  the first `name:` line inside that block; strip surrounding whitespace
+  and `'...'` / `"..."` quotes from the value. When the file has no
+  frontmatter or no `name:` line, fall back to the parent directory
+  basename.
 - WARN when a local declared name equals a shipped name. The warn prints the
   local path and the declared name and suggests renaming the local skill.
+- Deduplicate Pass 1 and Pass 2 (review item 4): a path already reported by
+  Pass 1 never reports again in Pass 2 — each colliding path emits exactly
+  one warning.
 - Skip the plugin's own destination directory if it appears under the scan
   root, so a prior install does not self-collide.
 
 A bash test mirrors `tests/test_install_upgrade_hint.sh`: build a fake
 HERMES_HOME with a nested category skill declaring a shipped name, run the
-check, and assert the warn fires with the path; then a benign case where the
-local name differs and no warn fires.
+check, and assert the warn fires with the path and fires exactly once; then
+a benign case where the local name differs and no warn fires; plus a
+no-frontmatter fallback case.
 
 ### Sibling-port survey (required by Kurt, recorded here)
 
@@ -131,6 +177,9 @@ update per that port's version_mirror pattern.
 
 1. RED-first: write the failing redaction, false-positive, and detection
    tests before the Python implementation. Commit shows red, then green.
+   False-positive cases must include: `MODEL=claude-3-5-sonnet-20241022`,
+   a config UUID (`8-4-4-4-12` hex), `KEY=${VAR}`, `KEY=${VAR:-default}`,
+   and the benign token list.
 2. Python (hermes, claude-code, docker-agent): run each port's pytest suite;
    run tests/tools/test_shared_script_parity.py. Read the real output.
 3. TypeScript (deepseek, openclaw, opencode): run each port's test script.
@@ -138,8 +187,8 @@ update per that port's version_mirror pattern.
 5. Full repo CI gates locally before any push (prettier format:check on
    touched files runs before push if the repo gates it).
 6. Dogfood check: run hermes ct_doctor.py check against this machine's
-   config; expected 11 PASS / 0 WARN (placeholder form present) and the new
-   check visible in output.
+   config; expect the new check visible and PASS on the remediated config
+   (placeholder form present), exit code unchanged.
 
 ## Rejected alternatives
 
@@ -150,11 +199,14 @@ update per that port's version_mirror pattern.
   the doctor is stdlib-only by design; check_hermes_registration already sets
   the regex-on-text precedent. TS ports use their existing config readers.
 - Shannon-entropy scoring for unknown key shapes. Rejected: opaque threshold,
-  false positives on model IDs and base URLs. The shape list plus the token
-  rule is auditable and testable line by line.
+  false positives on model IDs and base URLs. The shape list plus the
+  name-scoped token rule is auditable and testable line by line.
 - FAIL instead of WARN for a literal key. Rejected: the value may be
-  intentional; the doctor's WARN tier (exit 2) already surfaces it without
-  breaking automation.
+  intentional; the doctor's WARN tier (exit 2, verified identical on all six
+  ports) surfaces it without breaking automation.
+- Unscoped 24+ char token rule. Rejected in review: fires on model IDs
+  (`claude-3-5-sonnet-20241022`) and UUIDs. Replaced by the key-name-scoped
+  token rule with UUID exclusion.
 - Add collision scans to the five sibling installers. Rejected: none has a
   scan today and copy-style installs have no shadow mechanism; recorded as a
   survey finding, not a code change.
@@ -163,5 +215,6 @@ update per that port's version_mirror pattern.
 
 INTENT.md scope: integrations repo, doctor and installer are core surfaces;
 this PR adds no new product surface. Kurt's redaction and false-positive
-rules from msg 1579264024481235046 are honored verbatim in the Redaction
-rules section. Merge is held for Kurt's word.
+rules from msgs 1579264024481235046, 1579265869161173023 and
+1579265875515547741 are honored verbatim in the Detection and Redaction
+sections. Merge is held for Kurt's word.
