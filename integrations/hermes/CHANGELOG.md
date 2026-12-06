@@ -1,6 +1,6 @@
 # Changelog — Hermes Agent integration
 
-## 0.14.0 - 2026-12-06
+## 0.14.0 — 2026-12-06
 
 ### Added
 
