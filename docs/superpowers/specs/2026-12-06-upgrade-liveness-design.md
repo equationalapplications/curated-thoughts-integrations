@@ -242,8 +242,11 @@ Fix hint (single wording, shared by doctor, installer, and tutorial).
 It is ONE line — the fenced block below shows it wrapped for reading;
 the canonical string joins the two display lines with a single space
 (pinned 2026-12-06 after Task 2 review flagged the ambiguity; the
-doctor's `fix:` output and the installer's printed block both use the
-single-line form):
+doctor's `fix:` output uses the single-line form verbatim). The
+INSTALLER presents the same wording as a short terminal block whose
+COMMAND LINES are the pinned commands byte-for-byte (installer block
+amended per T3 delta MINOR 6, 2026-12-06; surrounding prose may wrap
+for readability but the two commands and the doctor line are exact):
 
 ```
 run: hermes plugins disable curated-thoughts && hermes plugins enable curated-thoughts (the enable step reloads the running gateway), or restart the gateway: hermes gateway restart
@@ -322,6 +325,19 @@ the post-merge release pass, not in this PR.
   24 s window. The re-capture (later run) shows rule 3 FAIL — a
   gateway-matching evidence record from the earlier reload now predates
   the re-copied files, the stronger and correct verdict.
+  Freshness basis (T3 delta MAJOR 1, 2026-12-06): the newest
+  load-bearing mtime is `max(st_mtime, st_ctime)` per file — tar/rsync
+  -a/cp -p preserve source mtimes, and ctime cannot be set from
+  userspace, so a timestamp-preserving copy can no longer hide an
+  upgrade.
+  Enablement scope (T3 delta MINOR 4, 2026-12-06): the rule 4/6/7
+  enablement probe reads the HOME-SCOPED config
+  (`$HERMES_CONFIG` override, else `<resolved home>/config.yaml`) —
+  deliberately NOT `check_hermes_registration`'s ambient constant, so
+  profile-scoped installs judge their own config. Rule 6's detail
+  points at the hermes-registration check for enablement state; the
+  two may read different files on a non-default home, and that is
+  the pinned design (this check is the more precise one).
 - The tutorial's positive skill-resolution check (`hermes -s …`) is
   verified live in the tutorial lane before that page ships; its
   command shape (`Error: unknown_skill` on a bad name) is already
