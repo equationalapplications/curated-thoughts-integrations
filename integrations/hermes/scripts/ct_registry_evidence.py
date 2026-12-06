@@ -44,6 +44,20 @@ def _proc_start_ticks():
         return None
 
 
+def _pid_alive(pid) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+    return True
+
+
 def _maybe_trim(path: Path) -> None:
     try:
         with open(path, encoding="utf-8") as f:
@@ -52,10 +66,24 @@ def _maybe_trim(path: Path) -> None:
         return
     if len(lines) <= _TRIM_OVER:
         return
+    keep = set(range(max(0, len(lines) - _TRIM_KEEP), len(lines)))
+    seen = set()
+    for i in range(len(lines) - 1, -1, -1):
+        try:
+            r = json.loads(lines[i])
+            key = (r["pid"], r.get("pid_start"))
+            hash(key)
+        except Exception:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        if _pid_alive(key[0]):
+            keep.add(i)  # never evict a live process's newest record
     tmp = path.with_name(path.name + ".tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.writelines(lines[-_TRIM_KEEP:])
+            f.writelines(lines[i] for i in sorted(keep))
         os.replace(tmp, path)
     except OSError:
         with contextlib.suppress(OSError):

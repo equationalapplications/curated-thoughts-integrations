@@ -945,7 +945,12 @@ def _gateway_record(home=None):
     if os.path.exists("/proc/self/stat"):
         ticks = _proc_start_ticks(pid)
         st = rec.get("start_time")
-        if ticks is None or isinstance(st, bool) or not isinstance(st, int) or ticks != st:
+        if ticks is None:
+            return None
+        if isinstance(st, bool) or not isinstance(st, int):
+            # alive pid, identity unverifiable: not "no gateway"
+            return dict(rec, _identity_unverifiable=True)
+        if ticks != st:
             return None
     return rec
 
@@ -1034,14 +1039,17 @@ def _latest_evidence(home=None, plugin_path=None, record=None):
 
 
 def _load_bearing_mtime(plugin_dir):
-    """Newest mtime of files the gateway loads; skips __pycache__/ and tests/."""
+    """Newest max(mtime, ctime) of files the gateway loads; skips __pycache__/
+    and tests/. ctime cannot be backdated, so timestamp-preserving copies
+    (tar x, rsync -a, cp -p) still register as fresh."""
     root = Path(plugin_dir)
     newest = 0.0
 
     def consider(f):
         nonlocal newest
         try:
-            newest = max(newest, f.stat().st_mtime)
+            st = f.stat()
+            newest = max(newest, st.st_mtime, st.st_ctime)
         except OSError:
             pass
 
@@ -1117,6 +1125,10 @@ def check_registry_liveness(env=None, plugin_dir=None):
         return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
                            "nothing to go stale; a new gateway loads current files")
     linux = os.path.exists("/proc/self/stat")
+    if gw.get("_identity_unverifiable"):
+        return CheckResult(nm, WARN, "rule 7: gateway identity unverifiable "
+                           "(gateway.pid lacks a usable start_time): registry "
+                           "unverifiable", REGISTRY_HINT)
     mtime = _load_bearing_mtime(pdir)
     ev = _latest_evidence(home, pdir, record=gw)
     if ev is not None:

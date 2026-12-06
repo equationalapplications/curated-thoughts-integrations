@@ -62,6 +62,23 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(json.loads(lines[-1])["skills"], ["s154"])
         self.assertEqual(json.loads(lines[0])["skills"], ["s51"])  # 151st write trimmed to last 100
 
+    def test_trim_alive_record_behind_150_newer_foreign(self):
+        path = evidence_path(self.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mine = json.dumps({"ts": 1.0, "pid": os.getpid(), "pid_start": 7,
+                           "home": "h", "plugin_path": "/p", "version": "1",
+                           "skills": ["mine"]}) + "\n"
+        foreign = "".join(
+            json.dumps({"ts": 2.0, "pid": 2**22 + 99, "pid_start": 1,
+                        "home": "h", "plugin_path": "/p", "version": "1",
+                        "skills": [f"f{i}"]}) + "\n" for i in range(150))
+        path.write_text(mine + foreign)
+        from ct_registry_evidence import _maybe_trim
+        _maybe_trim(path)
+        lines = path.read_text().splitlines()
+        self.assertEqual(len(lines), 101)
+        self.assertEqual(json.loads(lines[0])["skills"], ["mine"])
+
     def test_concurrent_process_appends_keep_all_lines(self):
         import subprocess
         code = (
@@ -69,7 +86,7 @@ class TestEvidence(unittest.TestCase):
             "from pathlib import Path;"
             "from ct_registry_evidence import record;"
             "[record(Path('/p'), 'curated-thoughts', '1', [sys.argv[3] + str(i)],"
-            " home=sys.argv[2]) for i in range(60)]"
+            " home=sys.argv[2]) for i in range(80)]"
         )
         scripts = str(Path(__file__).resolve().parents[1] / "scripts")
         procs = [subprocess.Popen([sys.executable, "-c", code, scripts,
@@ -79,8 +96,9 @@ class TestEvidence(unittest.TestCase):
         lines = evidence_path(self.home).read_text().splitlines()
         for ln in lines:
             json.loads(ln)  # no torn lines
-        # 120 writes total, trim bounds to <=150 and keeps the tail: none lost
-        self.assertEqual(len(lines), 120)
+        # 160 writes cross the 150 threshold: trimmed, but intact
+        self.assertLessEqual(len(lines), 150)
+        self.assertGreaterEqual(len(lines), 100)
 
 
 if __name__ == "__main__":

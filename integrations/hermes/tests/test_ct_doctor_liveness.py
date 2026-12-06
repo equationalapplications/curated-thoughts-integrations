@@ -179,27 +179,36 @@ class EvidenceTests(_Base):
 
 
 class LoadBearingMtimeTests(_Base):
-    def test_ignores_tests_and_pycache(self):
-        p = self.home
-        old = 1_000_000_000
-        new = 2_000_000_000
-
-        def mk(rel, t):
-            f = p / rel
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text("x")
+    def _mk(self, rel, t=None):
+        f = self.home / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+        if t is not None:
             os.utime(f, (t, t))
+        return f
 
-        mk("plugin.yaml", old)
-        mk("__init__.py", old + 5)
-        mk("skills/a/SKILL.md", old + 10)
-        mk("scripts/x.py", old + 20)
-        mk("hooks/h.sh", old + 30)
-        mk("tests/test_x.py", new)
-        mk("scripts/__pycache__/x.pyc", new)
-        mk("scripts/tests/t.py", new)
-        mk("README.md", new)
-        self.assertEqual(ct_doctor._load_bearing_mtime(p), old + 30)
+    def test_ignores_tests_and_pycache(self):
+        far = time.time() + 100_000
+        for rel in ("plugin.yaml", "__init__.py", "skills/a/SKILL.md",
+                    "scripts/x.py", "hooks/h.sh"):
+            self._mk(rel)
+        for rel in ("tests/test_x.py", "scripts/__pycache__/x.pyc",
+                    "scripts/tests/t.py", "README.md"):
+            self._mk(rel, far)
+        got = ct_doctor._load_bearing_mtime(self.home)
+        self.assertLess(got, far - 50_000)
+        self.assertGreater(got, time.time() - 60)
+
+    def test_future_mtime_counts(self):
+        fut = time.time() + 3600
+        self._mk("scripts/x.py", fut)
+        self.assertEqual(ct_doctor._load_bearing_mtime(self.home), fut)
+
+    def test_ctime_defeats_preserved_old_mtime(self):
+        # tar x / rsync -a / cp -p keep an old mtime; ctime is still now
+        self._mk("plugin.yaml", 1_000_000_000)
+        self.assertGreater(ct_doctor._load_bearing_mtime(self.home),
+                           time.time() - 60)
 
     def test_hint_constant(self):
         self.assertEqual(
@@ -210,8 +219,6 @@ class LoadBearingMtimeTests(_Base):
 
 
 class RegistryLivenessTests(_Base):
-    MT = 1_700_000_000.0
-
     def setUp(self):
         super().setUp()
         self.plugin = (self.home / "plugin").resolve()
@@ -219,9 +226,7 @@ class RegistryLivenessTests(_Base):
         (self.plugin / "skills" / "alpha" / "SKILL.md").write_text("x")
         (self.plugin / "plugin.yaml").write_text("name: demo\nversion: 2.0\n")
         (self.plugin / "__init__.py").write_text('SKILLS = (\n    "alpha",\n)\n')
-        for f in (self.plugin / "plugin.yaml", self.plugin / "__init__.py",
-                  self.plugin / "skills" / "alpha" / "SKILL.md"):
-            os.utime(f, (self.MT, self.MT))
+        self.MT = ct_doctor._load_bearing_mtime(self.plugin)
         self.rec = _write_gateway(self.home)
         cfg = self.home / "config.yaml"
         cfg.write_text("plugins:\n  enabled:\n    - curated-thoughts\n")
@@ -229,6 +234,9 @@ class RegistryLivenessTests(_Base):
         old = ct_doctor.HERMES_CONFIG
         ct_doctor.HERMES_CONFIG = cfg
         self.addCleanup(setattr, ct_doctor, "HERMES_CONFIG", old)
+        env_cfg = os.environ.pop("HERMES_CONFIG", None)
+        if env_cfg is not None:
+            self.addCleanup(os.environ.__setitem__, "HERMES_CONFIG", env_cfg)
         self.epoch = None
         old_e = ct_doctor._gateway_start_epoch
         ct_doctor._gateway_start_epoch = lambda rec, home=None: self.epoch
@@ -301,9 +309,6 @@ class RegistryLivenessTests(_Base):
         self._cfg.write_text("plugins:\n  enabled:\n    - other\n")
         (prof / "config.yaml").write_text("plugins:\n  enabled:\n    - curated-thoughts\n")
         self.epoch = self.MT - 100
-        old = os.environ.pop("HERMES_CONFIG", None)
-        if old is not None:
-            self.addCleanup(os.environ.__setitem__, "HERMES_CONFIG", old)
         r = ct_doctor.check_registry_liveness(
             env={"HERMES_HOME": str(prof)}, plugin_dir=self.plugin)
         self.assertEqual(r.status, ct_doctor.WARN)
@@ -346,7 +351,6 @@ class RegistryLivenessTests(_Base):
         # stale folder left behind by a removed skill must be ignored
         (self.plugin / "skills" / "gone").mkdir()
         (self.plugin / "skills" / "gone" / "SKILL.md").write_text("x")
-        os.utime(self.plugin / "skills" / "gone" / "SKILL.md", (self.MT, self.MT))
         _write_evidence(self.home, [self._r()])
         r = self._run()
         self.assertEqual(r.status, ct_doctor.PASS)
@@ -354,7 +358,6 @@ class RegistryLivenessTests(_Base):
 
     def test_unparseable_init_falls_back_and_warns(self):
         (self.plugin / "__init__.py").write_text("SKILLS = (\n")
-        os.utime(self.plugin / "__init__.py", (self.MT, self.MT))
         _write_evidence(self.home, [self._r(skills=[])])
         r = self._run()
         self.assertEqual(r.status, ct_doctor.WARN)
@@ -363,7 +366,6 @@ class RegistryLivenessTests(_Base):
 
     def test_unparseable_init_matching_scan_still_passes(self):
         (self.plugin / "__init__.py").write_text("SKILLS = (\n")
-        os.utime(self.plugin / "__init__.py", (self.MT, self.MT))
         _write_evidence(self.home, [self._r()])
         self.assertEqual(self._run().status, ct_doctor.PASS)
 
@@ -375,7 +377,6 @@ class RegistryLivenessTests(_Base):
 
     def test_none_both_versions_is_mismatch(self):
         (self.plugin / "plugin.yaml").write_text("name: demo\n")
-        os.utime(self.plugin / "plugin.yaml", (self.MT, self.MT))
         _write_evidence(self.home, [self._r(version=None)])
         r = self._run()
         self.assertEqual(r.status, ct_doctor.FAIL)
@@ -409,6 +410,16 @@ class RegistryLivenessTests(_Base):
         r = self._run()
         self.assertEqual(r.status, ct_doctor.WARN)
         self.assertIn("identity unverified on this platform", r.detail)
+
+    @unittest.skipUnless(LINUX, "needs /proc")
+    def test_missing_start_time_alive_pid_warns_not_rule1(self):
+        rec = _write_gateway(self.home)
+        del rec["start_time"]
+        (self.home / "gateway.pid").write_text(json.dumps(rec))
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("rule 7", r.detail)
+        self.assertIn("identity unverifiable", r.detail)
 
     def test_in_run_checks_last(self):
         import inspect
