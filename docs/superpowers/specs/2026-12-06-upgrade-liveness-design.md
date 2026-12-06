@@ -108,7 +108,13 @@ the installed trees; the spec's first job was resolving them.
   hash mismatch as script-code staleness — rule 3 FAIL with a
   RESTART-only hint, because the taught cycle genuinely cannot refresh
   those modules; skills-only upgrades (hashes unchanged) keep the
-  cycle hint. Consequence for `register()`: version from the manifest
+  cycle hint. `__init__.py` is EXCLUDED from the hash map (T3 delta-3
+  MINOR 1, 2026-12-06): a force reload re-executes it, so its staleness
+  is cycle-fixable and is already covered by the record-`ts` vs
+  load-bearing-mtime comparison. The writer itself being stale until a
+  restart (record-format evolution caveat, T3 delta-3 B1 note): records
+  written by an older cached writer carry no `script_hashes`, and the
+  doctor treats that as hash-unknown, never a false PASS. Consequence for `register()`: version from the manifest
   the loader passes (re-parsed from `plugin.yaml` fresh every load) —
   never a module-level constant.
 - This machine right now is the exact false-positive case for a naive
@@ -161,7 +167,8 @@ Rules:
   besides recency, the newest record of each distinct `(pid, pid_start)`
   whose pid is still alive always survives the trim, so a healthy
   gateway's registration cannot be pushed out by CLI loads (T4
-  MAJOR 2). On platforms without `fcntl`, append without the lock.
+  MAJOR 2). The record key contract is ts, pid, pid_start, home,
+  plugin_path, version, skills, script_hashes (T3 delta-3 MINOR 3).
 - `version` comes from the manifest the loader passes to `register()`
   (re-parsed from `plugin.yaml` on every load, including force reloads
   — see the sys.modules receipt in Ground truth), never from a

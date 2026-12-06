@@ -8,10 +8,10 @@ format below is load-bearing: `## <version> — <date>`.
 
 ### Added
 
-- Doctor check `registry-liveness`: compares the live gateway's
-  registered skill set against the on-disk plugin files and warns or
-  fails with the reload hint when the registry predates them (the
-  false-10-PASS upgrade state from the 0.13.0 dogfood).
+- Doctor check `registry-liveness`: compares the registration
+  evidence the gateway recorded against the on-disk plugin files and
+  warns or fails with the reload hint when the registry predates them
+  (the false-10-PASS upgrade state from the 0.13.0 dogfood).
 - Registration evidence: `register()` appends a fail-safe JSONL record
   (pid, start ticks, home, version, registered skills) to
   `~/.hermes/cache/ct-plugin-evidence/registrations.jsonl` so the doctor

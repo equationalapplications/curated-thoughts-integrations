@@ -50,7 +50,7 @@ conversions, and owner folds live there and are normative).
   mtimes and evidence `ts` are epoch seconds; conversion is
   `btime + start_time / SC_CLK_TCK` (uptime not involved).
 - Evidence record keys, in order: `ts, pid, pid_start, home,
-  plugin_path, version, skills`.
+  plugin_path, version, skills, script_hashes`.
 - Log bound: trim to last 100 lines when the file exceeds 150 lines.
 - This PR is Part of #134 (addendum half only); PR #136 must not
   auto-close #134.
