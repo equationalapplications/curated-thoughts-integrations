@@ -20,10 +20,10 @@ copied here because scratch is 24h-pruned.
 
 | Task | Status | Receipt |
 |---|---|---|
-| 0 — citation re-verification | pending | |
-| 1 — four byte-identical skill bodies | pending | |
-| 2 — claude-code adaptation | pending | |
-| 3 — bumps/mirrors/compat/README/changelogs | pending | |
-| 4 — controller-run gates | pending | |
+| 0 — citation re-verification | DONE 2026-12-06 | Registry: 19 `#[tool(` in CT origin/main `src-tauri/src/mcp_server.rs` (grep count). CLI: `Contradictions { json, since_ms(allow_negative_numbers), limit, before_ms, before_id }` + `Signatures { json }` (ct.rs:589, 1259). report SQL `>= since_ms` / clamp(0,1000) / DESC+rowid / strict `<` cursor tie-break — verified live this session. append: "The only writer of the log. Append-only" + `ms_now()` — verified live. usage-spec §A-1 wording + compat.yaml "ship 17"/tools:14 — read on this branch. Mirror inventory: openclaw carries a SECOND manifest `openclaw.plugin.json` (0.8.0) — Task 3.2 covers six files, not five |
+| 1 — four byte-identical skill bodies | DONE | md5 6e496ef7... equal ×4 (re-verified after the compat-tier sentence add); seven-case walkthrough (a-g) walked against the drafted text — all decidable |
+| 2 — claude-code adaptation | DONE | diff vs hermes body = name line only (frontmatter description-only per port convention) |
+| 3 — bumps/mirrors/compat/README/changelogs | DONE | 16 version edits across 12 files + compat.yaml 17→19 + 5 changelog sections + README rows; 6 mirror manifests incl. openclaw openclaw.plugin.json; README prose count corrections incl. pre-existing stale opencode 'three skills' |
+| 4 — controller-run gates | DONE | G-POLICY ok (architecture/compat/versions); tag-drift exit 0 (expected unreleased-minor warnings); hermes 681 tests = 2 failures (clean-main baseline, verified on primary at 84386ce); claude-code 19F+3E identical on clean main; deepseek 414 passed + 4 = documented env set (#117 adjudication); openclaw 392 passed/2 skipped 0F; opencode 443 passed + 3 = documented env set; md5 parity ×4 equal; tsc --noEmit ×3 clean; ruff E9/F ×2 clean; skill pins extended not rewritten: hermes SKILLS tuple + registration tests, opencode SKILL_NAMES ×3 + doctor fixture + install fixture, deepseek SKILL_NAMES/DESCRIPTIONS + resilience pins; opencode READ_ONLY_SKILLS exemption for the curated_add_wisdom write-path term (executive teaches compat tier, no writes) |
 | 5 — implementation ladder + bot sweep + flip | pending | |
 | Merge + tags | HELD for Kurt | |

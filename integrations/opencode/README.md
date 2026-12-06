@@ -129,7 +129,7 @@ The installer touches exactly:
   (`$XDG_DATA_HOME/curated-thoughts/opencode/`, default
   `~/.local/share/curated-thoughts/opencode/`),
 - `~/.config/opencode/plugins/curated-thoughts.js` (the loader file),
-- `~/.config/opencode/skills/curated-thoughts-*/` (four skills, as files),
+- `~/.config/opencode/skills/curated-thoughts-*/` (five skills, as files),
 - the `curated-thoughts` `mcp` entry in `opencode.json` (JSONC comments are
   preserved; a competing `.json` file is never written beside a `.jsonc`).
 

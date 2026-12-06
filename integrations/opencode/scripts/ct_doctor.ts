@@ -90,6 +90,7 @@ const SKILL_NAMES: readonly string[] = [
   'curated-thoughts-ops',
   'curated-thoughts-sidecar',
   'curated-thoughts-areas',
+  'curated-thoughts-executive',
 ];
 // The mcp entry shape the installer writes (registration.ts's McpEntry).
 const EXPECTED_MCP_TYPE = 'local';
@@ -1051,7 +1052,7 @@ export function checkOpencodeRegistration(
       detail: `mcp["${MCP_NAME}"] not found in ${configPath}; OpenCode also merges `
         + 'project and managed config the doctor cannot see'
         + (loaderVerdict === 'present' ? `; loader file present at ${loaderPath}` : '')
-        + (skillsPresent ? `; all four skills present under ${skillsDir}` : ''),
+        + (skillsPresent ? `; all five skills present under ${skillsDir}` : ''),
       hint: `Re-run install.sh (preview) and apply with CT_INSTALL_EDIT=1 to add the entry, or merge it manually. ${scope}`,
     };
   }
@@ -1060,7 +1061,7 @@ export function checkOpencodeRegistration(
       'opencode-registration',
       `mcp["${MCP_NAME}"] in ${configPath} is explicitly disabled`
         + (loaderVerdict === 'present' ? '; loader file present' : '')
-        + (skillsPresent ? '; all four skills present' : ''),
+        + (skillsPresent ? '; all five skills present' : ''),
       'Set "enabled": true on the entry if you want Curated Thoughts active in OpenCode.',
     );
   }
@@ -1081,7 +1082,7 @@ export function checkOpencodeRegistration(
         ? `${loaderDetail} (the mcp entry is what mounts the server)`
         : `loader file absent from ${pluginsDir} (the mcp entry is what mounts the server)`;
   const skillsNote = skillsPresent
-    ? `all four skills present under ${skillsDir}`
+    ? `all five skills present under ${skillsDir}`
     : `skills missing under ${skillsDir}: ${missingSkills.join(', ')}`;
   if (!skillsPresent) {
     return _warn(

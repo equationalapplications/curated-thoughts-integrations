@@ -48,6 +48,7 @@ SKILLS = (
     "curated-thoughts-ops",
     "curated-thoughts-sidecar",
     "curated-thoughts-areas",
+    "curated-thoughts-executive",
 )
 
 # Cached snapshot, refreshed at session start so the system-prompt section

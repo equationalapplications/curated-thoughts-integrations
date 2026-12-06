@@ -28,7 +28,8 @@ Curated Thoughts skills teach reads, writes, deposits, and areas.
   schema-upgrade refusal: **skip the digest quietly and say nothing.**
   Never open `brain.db` directly, never read the vault as a substitute.
   Failing quietly beats failing the session; only the digest goes
-  silent until CT is upgraded.
+  silent until CT is upgraded. Detect capability from the live tool
+  list, never a version string (the tiers live in `shared/compat.yaml`).
 - These reads never mutate anything. `can_reverse` and
   `can_retire_older` describe actions the PERSON takes in the CT app.
   You never sign, never reverse, never propose — reversal and signing

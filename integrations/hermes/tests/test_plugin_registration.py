@@ -44,13 +44,14 @@ class _FakeCtx:
 
 
 class RegisterSkillTests(unittest.TestCase):
-    def test_registers_exactly_the_four_shipped_skills(self):
+    def test_registers_exactly_the_five_shipped_skills(self):
         ctx = _FakeCtx()
         plugin.register(ctx)
         self.assertEqual(
             sorted(ctx.skills),
             [
                 "curated-thoughts-areas",
+                "curated-thoughts-executive",
                 "curated-thoughts-ops",
                 "curated-thoughts-sidecar",
                 "curated-thoughts-usage",
