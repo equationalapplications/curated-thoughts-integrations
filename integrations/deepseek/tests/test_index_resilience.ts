@@ -59,11 +59,11 @@ describe('apply survives a broken skill', () => {
     warn.mockRestore();
   });
 
-  it('registers all four skills when nothing is wrong', () => {
+  it('registers all five skills when nothing is wrong', () => {
     const m = mockCtx();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     apply(m.ctx as any, {});
-    expect(m.registered).toHaveLength(4);
+    expect(m.registered).toHaveLength(5);
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -76,6 +76,7 @@ describe('apply survives a broken skill', () => {
       'curated-thoughts-usage',
       'curated-thoughts-sidecar',
       'curated-thoughts-areas',
+      'curated-thoughts-executive',
     ]);
     // The plugin still does its real job: the prompt context must survive a
     // bad skill file. (The MCP client is mounted by the shipped bundle
@@ -92,6 +93,7 @@ describe('apply survives a broken skill', () => {
       'curated-thoughts-ops',
       'curated-thoughts-sidecar',
       'curated-thoughts-areas',
+      'curated-thoughts-executive',
     ]);
     expect(warn).toHaveBeenCalledOnce();
   });

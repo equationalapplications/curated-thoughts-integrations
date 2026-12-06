@@ -23,8 +23,9 @@ three-rule discipline, re-shaped around Claude Code's plugin directory,
   always exits 0.
 - **Intuitive Wisdom** — the curated fact arrives when it is relevant, and
   only once. See [Intuitive Wisdom](#intuitive-wisdom) below.
-- **Four skills** — `/curated-thoughts:usage`, `/curated-thoughts:ops`,
-  `/curated-thoughts:sidecar`, `/curated-thoughts:areas` (bodies verbatim
+- **Five skills** — `/curated-thoughts:usage`, `/curated-thoughts:ops`,
+  `/curated-thoughts:sidecar`, `/curated-thoughts:areas`,
+  `/curated-thoughts:executive` (bodies verbatim
   from Hermes; the areas skill ships as `areas` here).
 - **Doctor** — `python3 scripts/ct_doctor.py check` runs the nine deep checks
   (sidecar binary / identity / MCP reachable / brain / vault / embedding

@@ -4,6 +4,20 @@ All notable changes to `integrations/hermes/` are recorded here. This file is
 the source of the GitHub Release body for every `hermes-v*` tag, so the heading
 format below is load-bearing: `## <version> — <date>`.
 
+## 0.13.0 — 2026-12-06
+
+- Added: the `curated-thoughts-executive` skill beside the existing four
+  — the executive digest, taught to the agent as ruled on CTI #98/#124:
+  read the new contradiction rows and the pending-signature queue through
+  CT's read-only surface (CT v3.32.0's `curated_contradictions` /
+  `curated_signature_list` MCP tools and the `ct wisdom
+  contradictions/signatures` CLI), tell the person what is new at most
+  once a day (two sessions whose attempts overlap — including a
+  session that starts before another writes its bookmark — can each
+  send one), and skip when nothing is new. The digest reads CT only and
+  writes one bookmark file in the vault's working-memory folder — no
+  brain writes, no signing, no reversal (app-only).
+
 ## 0.12.0 — 2026-12-04
 
 - Added: the usage skill's "Where things go" section — where each kind of writing belongs: session records/handoffs to the working-memory folder (tiered `chunks-only` with `folder_ages`, default `documents/records/`, never a root-level `records/`), lessons/decisions as own notes at session end via `wisdom_deposit` / `ct wisdom deposit --kind`, and person corrections as attributed supersessions via `wisdom_propose_supersession` / `ct wisdom propose-supersession` (#98).

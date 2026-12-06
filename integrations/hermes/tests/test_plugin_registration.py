@@ -2,7 +2,7 @@
 """Registration tests for the hermes plugin entry point (__init__.py.register).
 
 The shipped-skills install test proves the SKILL.md files LAND on disk; this
-module proves register() actually hands all four to the host (the T1.5-r1
+module proves register() actually hands all five to the host (the T1.5-r1
 review BLOCKER: a SKILLS-tuple omission would silently ship a skill no
 session can invoke).
 
@@ -44,13 +44,14 @@ class _FakeCtx:
 
 
 class RegisterSkillTests(unittest.TestCase):
-    def test_registers_exactly_the_four_shipped_skills(self):
+    def test_registers_exactly_the_five_shipped_skills(self):
         ctx = _FakeCtx()
         plugin.register(ctx)
         self.assertEqual(
             sorted(ctx.skills),
             [
                 "curated-thoughts-areas",
+                "curated-thoughts-executive",
                 "curated-thoughts-ops",
                 "curated-thoughts-sidecar",
                 "curated-thoughts-usage",

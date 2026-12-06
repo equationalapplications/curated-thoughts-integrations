@@ -101,6 +101,7 @@ function makeRegistrationFixture(
     'curated-thoughts-ops',
     'curated-thoughts-sidecar',
     'curated-thoughts-areas',
+    'curated-thoughts-executive',
   ]) {
     mkdirSync(join(skillsDir, name), { recursive: true });
     writeFileSync(join(skillsDir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n`);
@@ -345,7 +346,7 @@ describe('checkOpencodeRegistration', () => {
       expect(r.status).toBe(PASS);
       expect(r.detail).toContain('mcp["curated-thoughts"]');
       expect(r.detail).toContain('loader file');
-      expect(r.detail).toContain('all four skills');
+      expect(r.detail).toContain('all five skills');
     } finally {
       cleanupHome(fx.home);
     }
@@ -359,6 +360,36 @@ describe('checkOpencodeRegistration', () => {
       expect(r.detail).toContain('not found in');
       expect(r.detail).toContain('also merges project and managed config');
       expect(r.hint).toBeTruthy();
+    } finally {
+      cleanupHome(fx.home);
+    }
+  });
+
+  it('the not-found verdict names the missing skills (CR r1 fold)', () => {
+    const fx = makeRegistrationFixture({ configText: '{}', skills: [] });
+    try {
+      const r = checkOpencodeRegistration(fx.env);
+      expect(r.status).toBe(UNKNOWN);
+      expect(r.detail).toContain('skills missing');
+      expect(r.detail).toContain('curated-thoughts-executive');
+    } finally {
+      cleanupHome(fx.home);
+    }
+  });
+
+  it('the disabled verdict names missing skills and carries the reinstall hint (CR r1 fold)', () => {
+    const fx = makeRegistrationFixture({
+      configText: JSON.stringify({
+        mcp: { 'curated-thoughts': { type: 'local', command: ['curated-thoughts-mcp', '--mcp'], enabled: false } },
+      }),
+      skills: [],
+    });
+    try {
+      const r = checkOpencodeRegistration(fx.env);
+      expect(r.status).toBe(WARN);
+      expect(r.detail).toContain('explicitly disabled');
+      expect(r.detail).toContain('skills missing');
+      expect(r.hint).toContain('Re-run the install');
     } finally {
       cleanupHome(fx.home);
     }

@@ -174,6 +174,7 @@ const ARCHIVE_FILES = [
   'skills/curated-thoughts-ops/SKILL.md',
   'skills/curated-thoughts-sidecar/SKILL.md',
   'skills/curated-thoughts-areas/SKILL.md',
+  'skills/curated-thoughts-executive/SKILL.md',
 ];
 
 describe('release archive (ct_ci.py package)', () => {

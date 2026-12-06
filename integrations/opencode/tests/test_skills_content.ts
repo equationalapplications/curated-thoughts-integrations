@@ -17,12 +17,17 @@ import { fileURLToPath } from 'node:url';
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SKILLS_DIR = join(PKG_ROOT, 'skills');
 
-const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas'] as const;
+const SKILL_NAMES = ['curated-thoughts-usage', 'curated-thoughts-ops', 'curated-thoughts-sidecar', 'curated-thoughts-areas', 'curated-thoughts-executive'] as const;
 
 // Skills that point at the `ct` CLI rather than the MCP tool surface: they
 // legitimately carry neither `shared/compat.yaml` nor `curated_add_wisdom`,
 // so the tool-surface term pin below skips them.
 const CONSULTATIVE_SKILLS = new Set<string>(['curated-thoughts-areas']);
+// Read-only skills: they teach no write path, so the `curated_add_wisdom`
+// tier/write-path signal is out of scope for them (they still carry the
+// `shared/compat.yaml` tier term — the executive's older-CT skip is
+// tier-aware).
+const READ_ONLY_SKILLS = new Set<string>(['curated-thoughts-executive']);
 
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 // Only these frontmatter keys are recognized by OpenCode's skill loader.
@@ -56,7 +61,7 @@ function skillSource(name: string): string {
 }
 
 describe('packaged skills', () => {
-  it('ships exactly the four skill directories', () => {
+  it('ships exactly the five skill directories', () => {
     expect(readdirSync(SKILLS_DIR).sort()).toEqual([...SKILL_NAMES].sort());
   });
 
@@ -98,7 +103,9 @@ describe('packaged skills', () => {
         // (see CONSULTATIVE_SKILLS above).
         if (CONSULTATIVE_SKILLS.has(name)) return;
         expect(body).toContain('shared/compat.yaml');
-        expect(body).toContain('curated_add_wisdom'); // the tier/write-path signal
+        if (!READ_ONLY_SKILLS.has(name)) {
+          expect(body).toContain('curated_add_wisdom'); // the tier/write-path signal
+        }
       });
     });
   }

@@ -10,7 +10,7 @@
  *     JSONC-tolerant parse for the `mcp["curated-thoughts"]`
  *     entry, plus two independent pieces of local evidence: the loader file
  *     `~/.config/opencode/plugins/curated-thoughts.js` AND the payload it
- *     names, and the four skill directories under
+ *     names, and the five skill directories under
  *     `~/.config/opencode/skills/`. The doctor reads the global config ONLY:
  *     OpenCode merges remote, project, `.opencode/`, OPENCODE_CONFIG,
  *     OPENCODE_CONFIG_CONTENT and managed sources it cannot see, so a
@@ -90,6 +90,7 @@ const SKILL_NAMES: readonly string[] = [
   'curated-thoughts-ops',
   'curated-thoughts-sidecar',
   'curated-thoughts-areas',
+  'curated-thoughts-executive',
 ];
 // The mcp entry shape the installer writes (registration.ts's McpEntry).
 const EXPECTED_MCP_TYPE = 'local';
@@ -862,7 +863,7 @@ function _isPlainObject(v: unknown): v is Record<string, unknown> {
  *   b. the loader file present AND the payload it names readable — local,
  *      unambiguous evidence, so a loader pointing at a missing payload is
  *      FAIL with a reinstall hint, exempt from the scope caveat below;
- *   c. the four skill directories under the global skills path.
+ *   c. the five skill directories under the global skills path.
  *
  * Scope statement, printed with the result: the doctor reads the GLOBAL
  * config only. OpenCode also merges remote, project, `.opencode/`,
@@ -979,7 +980,7 @@ export function checkOpencodeRegistration(
     }
   }
 
-  // --- (c) the four skill directories ------------------------------------
+  // --- (c) the five skill directories ------------------------------------
   const missingSkills = SKILL_NAMES.filter((n) => {
     try {
       // true = MISSING (kept by filter); a nonexistent file throws. OpenCode
@@ -1051,7 +1052,9 @@ export function checkOpencodeRegistration(
       detail: `mcp["${MCP_NAME}"] not found in ${configPath}; OpenCode also merges `
         + 'project and managed config the doctor cannot see'
         + (loaderVerdict === 'present' ? `; loader file present at ${loaderPath}` : '')
-        + (skillsPresent ? `; all four skills present under ${skillsDir}` : ''),
+        + (skillsPresent
+          ? `; all five skills present under ${skillsDir}`
+          : `; skills missing under ${skillsDir}: ${missingSkills.join(', ')}`),
       hint: `Re-run install.sh (preview) and apply with CT_INSTALL_EDIT=1 to add the entry, or merge it manually. ${scope}`,
     };
   }
@@ -1060,8 +1063,11 @@ export function checkOpencodeRegistration(
       'opencode-registration',
       `mcp["${MCP_NAME}"] in ${configPath} is explicitly disabled`
         + (loaderVerdict === 'present' ? '; loader file present' : '')
-        + (skillsPresent ? '; all four skills present' : ''),
-      'Set "enabled": true on the entry if you want Curated Thoughts active in OpenCode.',
+        + (skillsPresent
+          ? '; all five skills present'
+          : `; skills missing under ${skillsDir}: ${missingSkills.join(', ')}`),
+      'Set "enabled": true on the entry if you want Curated Thoughts active in OpenCode.'
+        + (skillsPresent ? '' : ` ${reinstallHint}`),
     );
   }
   if (mcpVerdict !== 'present') {
@@ -1081,7 +1087,7 @@ export function checkOpencodeRegistration(
         ? `${loaderDetail} (the mcp entry is what mounts the server)`
         : `loader file absent from ${pluginsDir} (the mcp entry is what mounts the server)`;
   const skillsNote = skillsPresent
-    ? `all four skills present under ${skillsDir}`
+    ? `all five skills present under ${skillsDir}`
     : `skills missing under ${skillsDir}: ${missingSkills.join(', ')}`;
   if (!skillsPresent) {
     return _warn(

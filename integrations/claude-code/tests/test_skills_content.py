@@ -1,4 +1,4 @@
-"""Parity and content tests for the four shipped SKILL.md files.
+"""Parity and content tests for the five shipped SKILL.md files.
 
 Ported from `integrations/deepseek/tests/test_skills_content.ts`. The contract
 is not "the right words appear somewhere" -- it is that each skill **body is
@@ -47,6 +47,7 @@ SKILLS = (
     ("ops", "curated-thoughts-ops"),
     ("sidecar", "curated-thoughts-sidecar"),
     ("areas", "curated-thoughts-areas"),
+    ("executive", "curated-thoughts-executive"),
 )
 
 FRONTMATTER_RE = re.compile(r"\A---\n(?P<fm>.*?)\n---\n", re.DOTALL)

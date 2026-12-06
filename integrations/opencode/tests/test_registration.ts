@@ -312,10 +312,10 @@ describe('propose — payload and loader', () => {
 });
 
 describe('propose — skills', () => {
-  it('plans four { from, to } copies into <config>/opencode/skills/<name>/SKILL.md', () => {
+  it('plans five { from, to } copies into <config>/opencode/skills/<name>/SKILL.md', () => {
     expect([...SKILL_NAMES]).toEqual(SKILLS);
     const proposal = run();
-    expect(proposal.skills).toHaveLength(4);
+    expect(proposal.skills).toHaveLength(5);
     for (const name of SKILLS) {
       expect(proposal.skills).toContainEqual(
         expect.objectContaining({

@@ -4,6 +4,20 @@ All notable changes to `integrations/claude-code/` are recorded here. This file
 is the source of the GitHub Release body for every `claude-code-v*` tag, so the
 heading format below is load-bearing: `## <version> — <date>`.
 
+## 0.10.0 — 2026-12-06
+
+- Added: the `executive` skill beside the existing four — the executive
+  digest, taught to the agent as ruled on CTI #98/#124: read the new
+  contradiction rows and the pending-signature queue through CT's
+  read-only surface (CT v3.32.0's `curated_contradictions` /
+  `curated_signature_list` MCP tools and the `ct wisdom
+  contradictions/signatures` CLI), tell the person what is new at most
+  once a day (two sessions whose attempts overlap — including a
+  session that starts before another writes its bookmark — can each
+  send one), and skip when nothing is new. The digest reads CT only and
+  writes one bookmark file in the vault's working-memory folder — no
+  brain writes, no signing, no reversal (app-only).
+
 ## 0.9.1 — 2026-12-05
 
 - Fixed: the same store-lifecycle hardening as docker-agent 0.4.1, mirrored: `atomic_write` unique temp names, closed handle before replace, bounded Windows `PermissionError` retry (5 tries, 20/40/80/160 ms backoff); locked-across-read; absent/unreadable/invalid tri-state (mid-session invalid latches OFF with `off_reason=invalid_store`); classified write-failure skips (`store io failed` — `store_failed`/`store_busy`) (#128, #129). `ct_hook_store.py` remains byte-identical across integrations.

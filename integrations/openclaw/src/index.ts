@@ -3,7 +3,7 @@
  * openclaw@2026.10.3; spec docs/superpowers/specs/2026-10-16-openclaw-wisdom-parity-leg-design.md).
  *
  * The manifest (openclaw.plugin.json) owns the static surfaces: the
- * `curated-thoughts` MCP server and the four skill directories. This module
+ * `curated-thoughts` MCP server and the five skill directories. This module
  * owns the runtime surfaces:
  *
  *   agent_turn_prepare   — observe OUR drained next-turn injections so their

@@ -24,10 +24,12 @@ compat:
       tools: 14
       write_path: full
       notes: >-
-        First 2.5 builds shipped 14 tools; current CT builds (3.29.x) ship
-        17 — adding curated_superpowers_setup, curated_proposals_list,
+        First 2.5 builds shipped 14 tools; current CT builds (v3.32.0+)
+        ship 19 — adding curated_superpowers_setup, curated_proposals_list,
         curated_queue_list, wisdom_deposit, wisdom_deposit_status,
-        wisdom_pending and wisdom_propose_supersession. The pre-3.29
+        wisdom_pending, wisdom_propose_supersession, and (CT #440's
+        read-only surface, v3.32.0) curated_contradictions and
+        curated_signature_list. The pre-3.29
         generation exposed curated_add_wisdom / curated_update_wisdom /
         curated_archive_wisdom instead of the deposit family. The count
         here is the tier MINIMUM (the doctor's >= threshold); route by the
