@@ -134,13 +134,19 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     re-reports boundary rows daily and breaks the skip rule. An empty
     window leaves the
     cursor unchanged — there is no `max_seen` to advance from. A
-    first-ever digest (no record on disk) runs with no `since_ms`, reads
-    the newest page only — it is the headline baseline, not a backfill,
-    so nothing below that first page is owed — and stores
-    `max_seen_created_at + 1` from it; if that first-ever read finds
-    nothing new at all, the attempt still writes the record
-    (`last_digest_at` = today, empty set, cursor = the epoch-ms time the
-    empty read ran), so everything landing afterwards is genuinely new.
+    first-ever digest (no record on disk) runs with no `since_ms` and
+    pages the same way as any other read — newest page as the headline,
+    then backward under the same 10-page bound, reporting plainly that
+    older rows were not summarized if the bound stops the paging (the
+    backlog is capped, never silently dropped; T3 cycle-1 fold) — and
+    stores `max_seen_created_at + 1` over what it delivered; if that
+    first-ever read finds nothing new at all, the attempt still writes
+    the record (empty set, cursor = the epoch-ms time taken just BEFORE
+    the empty read starts, and NO `last_digest_at` line — a baseline
+    that fires no digest must not consume the day; the same-day gate
+    treats a missing line as "nothing has fired today", so a later
+    attempt the same day can still fire), so everything landing
+    afterwards is genuinely new.
   - **The last-reported signature ID set.** The signature queue has no
     timestamps and no `since_ms` parameter (`curated_signature_list` /
     `ct wisdom signatures` return `fact_id` / `proposal_id`-keyed items
@@ -161,9 +167,11 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   - **The record never becomes brain content (rung-3 fold).** The record
     is written only into a folder the usage skill's §A-1 untiered-
     fallback check has confirmed as `chunks-only`; if the tier is
-    missing, the digest skips quietly and points the person at the
-    usage skill's setup remedy — the executive skill configures nothing
-    (impl rung-3 fold) — CT extracts nothing
+    missing, the digest says so plainly, points the person at the
+    usage skill's setup remedy, and writes nothing — the pointer
+    repeats until the tier is configured (impl rung-3 fold, reworded by
+    the T3 cycle-1 fold) — the executive skill configures nothing;
+    CT extracts nothing
     from a chunks-only tier, and `folder_ages` only ages its chunks out
     of search, never into Librarian extraction ([CT]; the same trap the
     usage skill's untiered-fallback check exists for). Its content is
@@ -195,7 +203,13 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     sets all three fields of that copy, a genuine-skip rewrite touches
     only its set field — and lands as an atomic temp-file-plus-rename in
     the same folder, so a concurrent attempt never observes a half-
-    written record. Sessions and ports share the bookmark, and two
+    written record. A skip decided from a queue observation taken
+    earlier in the attempt must never be written over a record that
+    changed meanwhile: if the freshly re-read copy differs from the
+    record the attempt started from, the attempt restarts from its
+    first step — restoring older recorded IDs would make a reappearing
+    item look already-reported, a missed announcement (CR r1 fold).
+    Sessions and ports share the bookmark, and two
     attempts racing inside the same instant remain possible; the
     accepted residual is one duplicate digest on a day two sessions
     raced (the atomic write keeps the record consistent either way),
@@ -248,10 +262,12 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   more rows exist. Inside a window the only honest move is to page
   onward with `(before_ms, before_id)` until a short page — the
   canonical path above. The two bounded exceptions label themselves as
-  baselines, never as totals: the first-ever baseline page, and the
-  10-page catch-up stop after a gap ("older rows were not summarized"
-  — never a count; the impl rung-3 fold retired exact counts as
-  incomputable).
+  baselines, never as totals: the 10-page catch-up stop after a gap —
+  which a first-ever baseline that hits the bound also takes (its
+  headline page is the newest; anything behind the bound is labeled,
+  not silently dropped; T3 cycle-1 + r2 folds) ("older rows were not
+  summarized" — never a count; the impl rung-3 fold retired exact
+  counts as incomputable).
   Reporting a filled page as an exact total ("200") or a vague total
   ("200+") is pinned out. (Paging contract verified live [CT]:
   `before_ms` is a strict `< created_at` with a `rowid` tie-break
@@ -332,8 +348,10 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    (registry pinned at 19 names [CT]) before the skill text freezes.
 5. **Digest-rule walkthrough fixture (T1.5 folds; WALKED — outcomes
    recorded in the plan's Task 1 gate).** Because the skip, cursor, and
-   paging logic lives in skill text, the implementer walks an eight-case
-   worked example through the skill's rules BEFORE the text freezes and
+   paging logic lives in skill text, the implementer walks the worked-
+   example case list through the skill's rules BEFORE the text freezes
+   (eleven cases after the T3 cycle-1 and CodeRabbit r1 folds — the
+   plan records the count and the walked outcomes) and
    records the walked outcomes in the plan: (a) empty window + unchanged
    signature set → skip, record's cursor and date unchanged, set
    rewritten from the live queue; (b) new contradictions within one page
@@ -349,8 +367,10 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    the 10-page bound → catch-up baseline over the newest page, honest
    "older unreported rows were not summarized" label (no invented
    count), cursor advanced over what was delivered; (h) working-memory
-   folder not `chunks-only` → skip quietly and point the person at the
-   usage skill's setup remedy (impl rung-3 fold). Each case's outcome
+   folder not `chunks-only` → say so plainly, point the person at the
+   usage skill's setup remedy, and write nothing — the pointer repeats
+   until the tier is configured (impl rung-3 fold, reworded by the T3
+   cycle-1 fold). Each case's outcome
    must be derivable from the skill text alone — any case the text
    cannot decide is a text defect.
 6. **Releases.** After merge, five `*-v*` tags per the
@@ -459,7 +479,10 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    row is the accepted residual recorded in item 9 and in the cursor
    section above. (d) A
    first-ever attempt that finds nothing new still writes the record
-   (date = today, empty set, cursor = the empty read's epoch-ms time).
+   (empty set, cursor = the epoch-ms time taken just BEFORE the empty
+   read starts so a row inserted during the read still surfaces in the
+   next digest, and no digest-day: the record carries no
+   `last_digest_at` line, leaving the same-day gate open).
    (e) "Local date" pinned to the machine's local calendar date, the
    timezone-change residual accepted (one shifted digest at most).
 10. **Implementation-stage folds (2026-12-06, impl T1.5 rungs 1-3).**
@@ -477,6 +500,29 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    executive skill configures nothing); the same-millisecond cursor edge
    documented as an accepted residual; walkthrough outcomes recorded in
    the plan.
+11. **T3 cycle-1 + CodeRabbit r1 folds (2026-12-06).** From the T3
+   whole-branch review (opus-high, $1.157): the first-ever write always
+   carries a complete cursor, and the first-ever baseline pages under
+   the same 10-page bound with the catch-up label (no silent backlog
+   drop); the record example uses `fact_`-shaped IDs and a
+   controller-verified 2026 epoch-ms cursor; the tier gate is attempt
+   step 0; the spec's stale counted label and "cannot occur" phrasing
+   corrected; the INTENT rule-7 interpretation moved to Open questions.
+   From the CodeRabbit r1 review (on head cd4feb1, 2 MAJOR + 7 MINOR;
+   one finding already covered by the T3 fold): signature items carry
+   an explicit unvouched trust boundary in the read and output sections;
+   a skip decided from a stale queue observation is never written (the
+   attempt restarts when the record changed meanwhile — the accepted
+   race covers duplicate digests, never missed announcements); a
+   first-ever nothing-new baseline consumes no digest day (no
+   `last_digest_at` line); empty-read cursor timestamps are taken just
+   BEFORE the read starts; the opencode doctor's `not found` and
+   `disabled` verdicts name missing skills (the disabled verdict also
+   carries the reinstall hint); the release-note "once a day" claim is
+   qualified for same-instant sessions on all five ports; the opencode
+   changelog documents the manual resolution for the installer conflict
+   on the updated ops skill (the installer's previous-content
+   recognition remains an open design decision, flagged for the owner).
 
 ## Open questions
 

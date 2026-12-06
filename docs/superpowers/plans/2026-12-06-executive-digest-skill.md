@@ -64,10 +64,11 @@ for hermes, deepseek, openclaw, opencode — byte-identical bodies
    sizing points at the INTENT rule-14 dial.
 
 **Gate — WALKED, outcomes recorded (impl rung-3 fold; case (i) added by
-the T3 cycle-1 fold).** The case walkthrough (spec test plan item 5,
-amended to eight cases by the impl ladder and nine by the T3 cycle-1
-fold) was walked against the frozen text; the deciding text and outcome
-per case:
+the T3 cycle-1 fold; cases (j)-(k) added by the CodeRabbit r1 folds).**
+The case walkthrough (spec test plan item 5, amended to eight cases by
+the impl ladder, nine by the T3 cycle-1 fold, eleven by the CodeRabbit
+r1 folds) was walked against the frozen text; the deciding text and
+outcome per case:
 
 - (a) empty window + unchanged set → skip; cursor/date unchanged; `ids`
   rewritten from the live queue (decided by attempt step 5 + step 6
@@ -92,10 +93,20 @@ per case:
   pointer repeats until the tier is configured (bookmark-record
   section + attempt step 0, T3 cycle-1 fold m1).
 - (i) first-ever attempt, signatures new, contradiction window empty →
-  fires; `cursor` = the epoch-ms time of the read, so the record never
-  carries a blank cursor — a blank would read as an unreadable record,
-  discard the carried `ids`, and re-fire the same items daily (T3
-  cycle-1 fold M1).
+  fires; `cursor` = the epoch-ms time taken just before the read
+  starts, so the record never carries a blank cursor — a blank would
+  read as an unreadable record, discard the carried `ids`, and re-fire
+  the same items daily (T3 cycle-1 fold M1).
+- (j) a skip where the record changed since the attempt started →
+  discard the conclusions and restart from step 0; the stale queue
+  observation is never written, so a reappearing item can not be made
+  to look already-reported (write-safety bullet + spec write-safety
+  paragraph, CR r1 fold).
+- (k) first-ever attempt, nothing new anywhere → the record carries
+  `cursor` (taken just before the empty read) and empty `ids` but NO
+  `last_digest_at` line, so the same-day gate stays open and a later
+  attempt the same day can still fire (first-ever bullet + record
+  fields + attempt step 1, CR r1 fold).
 
 Every case is decidable from the shipped text alone.
 

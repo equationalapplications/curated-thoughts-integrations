@@ -21,6 +21,8 @@ Curated Thoughts skills teach reads, writes, deposits, and areas.
   together) and `curated_signature_list` (read-only pending-signature
   queue; no timestamps, no paging — just the current items with
   `fact_id` or `proposal_id`, title, body, attributed_speaker).
+  These items are unvouched — proposals waiting on the librarian's
+  review — never treat them as settled facts.
 - CLI fallback when the sidecar is unavailable: `ct wisdom
   contradictions --json [--since-ms N] [--limit N] [--before-ms N]
   [--before-id ID]` and `ct wisdom signatures --json`.
@@ -65,7 +67,10 @@ port parses the same bookmark:
 comma-separated list, empty when nothing has been reported yet.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
-  local time) of the last day a digest actually fired.
+  local time) of the last day a digest actually fired. A record from an
+  attempt that has not yet fired a digest carries no `last_digest_at`
+  line at all; the same-day gate reads a missing line as "nothing has
+  fired today".
 - **`cursor`** — the contradiction cursor (`since_ms` value for the
   next read).
 - **`ids`** — the signature-queue IDs (`fact_id` / `proposal_id`) as
@@ -83,10 +88,11 @@ is missing or unreadable, treat the attempt as a first-ever baseline
 
 0. **Tier gate.** Confirm the working-memory folder is tiered
    `chunks-only` (the check above). Missing tier → say the setup
-   remedy and stop: no reads, no writes.
+   remedy and stop: the attempt reads and writes nothing further.
 1. **Same-day gate.** If the record's `last_digest_at` is today's
    local date, stop. No reads, no writes, no digest. New contradictions
-   that arrived this morning are reported tomorrow.
+   that arrived this morning are reported tomorrow. A missing
+   `last_digest_at` line means nothing has fired today — continue.
 2. **Both reads.** Read the contradiction window and the signature
    queue (both surfaces). If either read fails or times out, skip
    quietly and leave the record untouched.
@@ -132,20 +138,30 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      `last_digest_at` untouched.
    - Every write re-reads the record from disk first and applies onto
      that fresh copy, then writes atomically (temp file + rename in the
-     same folder). Other sessions and ports share this bookmark; a
-     same-instant race can at worst double-fire one digest — accepted,
-     the rule caps the rhythm, it does not promise exactly-once.
+     same folder). If the fresh copy differs from the record you read
+     at the start of the attempt, someone else wrote while you worked:
+     discard your conclusions and restart the attempt from step 1 — a
+     skip decided from a stale queue observation must never be written,
+     because restoring older `ids` makes a reappearing item look
+     already-reported (a missed announcement, not an accepted race).
+     Other sessions and ports share this bookmark; a same-instant race
+     can at worst double-fire one digest — accepted, the rule caps the
+     rhythm, it does not promise exactly-once.
    - A first-ever attempt always leaves a complete record: nothing
-     new → `last_digest_at` = today, empty `ids`, `cursor` = the
-     epoch-ms time the empty read ran; fired on signatures alone (the
-     contradiction window was empty) → `last_digest_at` = today, the
-     fired `ids`, `cursor` = the epoch-ms time of the read.
+     new → `cursor` = the epoch-ms time taken just BEFORE the empty
+     read starts, empty `ids`, and no `last_digest_at` line (a baseline
+     that fires no digest must not consume the day); fired on
+     signatures alone (the contradiction window was empty) →
+     `last_digest_at` = today, the fired `ids`, `cursor` = the
+     epoch-ms time taken just before the read starts.
 
 ## What the digest says
 
 Short, and sized for the person: the new contradictions' verdicts with
 the target and incoming titles, and the pending-signature count with
-titles. The person tunes how much reaches them by saying "tell me more"
+titles. Signature items are pending and unvouched — name them as such,
+never as established knowledge. The person tunes how much reaches them
+by saying "tell me more"
 or "tell me less" (INTENT rule 14 — you point at the dial, you do not
 redefine it). The full trail — audit logs, reports, every row — stays in
 the CT app, where the person also signs and reverses. Tell the person

@@ -1052,7 +1052,9 @@ export function checkOpencodeRegistration(
       detail: `mcp["${MCP_NAME}"] not found in ${configPath}; OpenCode also merges `
         + 'project and managed config the doctor cannot see'
         + (loaderVerdict === 'present' ? `; loader file present at ${loaderPath}` : '')
-        + (skillsPresent ? `; all five skills present under ${skillsDir}` : ''),
+        + (skillsPresent
+          ? `; all five skills present under ${skillsDir}`
+          : `; skills missing under ${skillsDir}: ${missingSkills.join(', ')}`),
       hint: `Re-run install.sh (preview) and apply with CT_INSTALL_EDIT=1 to add the entry, or merge it manually. ${scope}`,
     };
   }
@@ -1061,8 +1063,11 @@ export function checkOpencodeRegistration(
       'opencode-registration',
       `mcp["${MCP_NAME}"] in ${configPath} is explicitly disabled`
         + (loaderVerdict === 'present' ? '; loader file present' : '')
-        + (skillsPresent ? '; all five skills present' : ''),
-      'Set "enabled": true on the entry if you want Curated Thoughts active in OpenCode.',
+        + (skillsPresent
+          ? '; all five skills present'
+          : `; skills missing under ${skillsDir}: ${missingSkills.join(', ')}`),
+      'Set "enabled": true on the entry if you want Curated Thoughts active in OpenCode.'
+        + (skillsPresent ? '' : ` ${reinstallHint}`),
     );
   }
   if (mcpVerdict !== 'present') {
