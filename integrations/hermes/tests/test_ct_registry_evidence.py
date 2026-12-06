@@ -127,6 +127,9 @@ class TestEvidence(unittest.TestCase):
         if _alive_supported():
             self.assertEqual(json.loads(lines[0])["skills"], ["mine"])
 
+    @unittest.skipIf(os.name == "nt",
+                     "cross-process append atomicity is fcntl-gated per "
+                     "spec; windows carries no such guarantee")
     def test_concurrent_process_appends_keep_all_lines(self):
         import subprocess
         code = (
