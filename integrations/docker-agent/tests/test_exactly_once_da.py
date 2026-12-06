@@ -1236,9 +1236,28 @@ class StoreLifecycleTests(unittest.TestCase):
 
         self.swap(da, "locked", counting)
         self.swap(da, "load_store", load)
-        result = unittest.TestResult()
-        ExactlyOnceTests("test_randomized_sessions").run(result)
-        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        # The nested run must not depend on ExactlyOnceTests.setUpClass
+        # having run in this process (selective -k / class-scoped runs
+        # skip it): seed the knobs explicitly, then restore whatever the
+        # class had (GLM review minor 1).
+        saved = (ExactlyOnceTests.__dict__.get("session_seeds"),
+                 ExactlyOnceTests.__dict__.get("sched_seeds"),
+                 ExactlyOnceTests.__dict__.get("env_narrowed"))
+        ExactlyOnceTests.session_seeds = range(7, 14)
+        ExactlyOnceTests.sched_seeds = range(5, 10)
+        ExactlyOnceTests.env_narrowed = True
+        try:
+            result = unittest.TestResult()
+            ExactlyOnceTests("test_randomized_sessions").run(result)
+            self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        finally:
+            for name, saved_value in (("session_seeds", saved[0]),
+                                      ("sched_seeds", saved[1]),
+                                      ("env_narrowed", saved[2])):
+                if saved_value is None:
+                    delattr(ExactlyOnceTests, name)
+                else:
+                    setattr(ExactlyOnceTests, name, saved_value)
         self.assertTrue(reads[0])
         self.assertEqual(sorted(set(unlocked)), [])
 

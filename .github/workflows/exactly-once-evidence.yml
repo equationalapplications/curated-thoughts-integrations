@@ -34,7 +34,7 @@ concurrency:
 jobs:
   evidence:
     # M2: least privilege and the D6 hard cap (GitHub's default job limit
-    # is 360 min). 45 min is the PER-DISPATCH cap: the D6 worst case of
+    # 75 min is the PER-DISPATCH cap: the D6 worst case of
     # 585 runner-minutes (<=405 Windows, plan Task 0 Step 3) covers a
     # dispatch PLUS a scheduled replay, not one run.
     permissions:
