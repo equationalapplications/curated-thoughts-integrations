@@ -273,13 +273,26 @@ Both hooks get the same contract:
   in the shared module). It is not an `OSError` subclass, so no existing
   `except OSError` swallows it by accident.
 - **Present but invalid** (bad JSON, `_valid_store` false, including a
-  `STORE_VERSION` mismatch) → returns the sentinel `INVALID`. Callers that
-  would create a store treat it as "latch OFF": they write
-  `new_store(sid, state="off")` with `off_reason="invalid_store"`. Other
-  callers treat it like `None` (skip). Today the Docker Agent code
-  overwrites such a store with a fresh ON-capable one (A3, A6, A8), which
-  is the F3 hazard. Per rule 1, a store we cannot interpret is one whose
-  ledger we cannot know.
+  `STORE_VERSION` mismatch) → returns the sentinel `INVALID`. Callers treat
+  `INVALID` by site (owner fold 3):
+  - **Mid-session create/resume callers (A3, A6, A8, C3) latch OFF:**
+    they write `new_store(sid, state="off")` with
+    `off_reason="invalid_store"`. A ledger we cannot interpret mid-session
+    is one whose delivered-ids we cannot know — the F3 hazard — so the
+    session stops delivering instead of guessing.
+  - **Session start (C2, `startup`/`clear-new`):** a brand-new session has
+    nothing in context yet, so `INVALID` initializes a fresh ON store
+    cleanly — a `STORE_VERSION` upgrade mid-deploy must not brick a
+    session that never accumulated state. This overrides the generic
+    latch-OFF rule for C2 only.
+  - **The unlocked Rule-2 fallbacks (A4, C1) never write an OFF latch:**
+    their fallback path runs outside the lock (rule 2), so on `INVALID`
+    they treat it like `None` (skip / read-only behavior) and return
+    without any store write.
+  Other callers treat `INVALID` like `None` (skip). Today the Docker Agent
+  code overwrites such a store with a fresh ON-capable one (A3, A6, A8),
+  which is the F3 hazard. Per rule 1, a store we cannot interpret is one
+  whose ledger we cannot know.
 
 Claude Code's `load_store` gains Docker Agent's bounded read retry
 (`_READ_TRIES = 5`, `_READ_RETRY_WAIT = 0.02`, `ct_wisdom_da.py:260-261`
@@ -305,6 +318,12 @@ This is the only change to `ct_hook_store.py`, and it is confined to
    once.
 3. **Cleanup on final failure:** best-effort `os.remove(tmp)`, then
    re-raise the original error.
+4. **The tmp fd is closed before any `os.replace` (owner fold 4):** the
+   write happens inside its own `with open(tmp, ...)` block, so our own
+   handle is closed before the replace attempt — including across every
+   retry. On Windows an open local handle would make `MoveFileExW` fail
+   with a sharing violation that no retry can clear; the retry loop must
+   never hold it.
 
 **No verify-after-replace.** Reading the file back opens a handle on the
 very path the next writer replaces, which recreates F1. A successful
@@ -548,9 +567,14 @@ Each item restates a decision. The drift check below maps it back.
    the store path raise `PermissionError` on every try. The hook returns a
    `store_busy` skip and emits nothing, and the file on disk is
    byte-identical afterwards.
-6. **Invalid store latches OFF (D2).** A store with bad JSON, or with
-   `v != STORE_VERSION`, becomes `state == "off"`,
-   `off_reason == "invalid_store"`, in both hooks. No later call delivers.
+6. **Invalid store by site (D2, owner fold 3).** A store with bad JSON,
+   or with `v != STORE_VERSION`, is classified `INVALID` in both hooks,
+   then: (a) mid-session callers A3/A6/A8/C3 latch it
+   `state == "off"` / `off_reason == "invalid_store"` and no later call
+   delivers; (b) session start C2 initializes a fresh ON store instead
+   (clean upgrade for a session with nothing in context); (c) the
+   unlocked fallbacks A4/C1 skip read-only and never write an OFF latch
+   (their store file is byte-identical afterwards).
 7. **Write failure classified (D4, #129 class).** For each D1 table row
    with "Write fails": with `os.replace` patched to always raise
    `PermissionError`, the hook does not log `hook failed`. It logs one
