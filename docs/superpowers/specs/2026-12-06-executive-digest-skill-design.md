@@ -99,73 +99,116 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   fallback when the sidecar is unavailable. Nothing else. Rule 7 holds:
   the digest only reads; integration code writes nothing to the brain.
 - **How it knows what is new (design decision D1, owner-approved
-  2026-12-06):** the skill directs the agent to keep one digest record in
-  the vault's configured working-memory folder (config-first, default
+  2026-12-06; record contract completed by the T1.5 rung-2 fold):** the
+  skill directs the agent to keep ONE digest record in the vault's
+  configured working-memory folder (config-first, default
   `documents/records/`, per the usage skill's §A-1 wording this lane
-  inherits), and that record carries **both** diff inputs the digest
-  needs:
+  inherits), at a stable filename the skill pins —
+  `executive-digest-state.md` in that folder — so every session and port
+  finds the same bookmark. The record carries three fields:
+  - **`last_digest_at`** — the local date of the last day a digest
+    actually FIRED. This is the "at most once a day" mechanism (owner
+    ruling 2026-11-13): an attempt whose `last_digest_at` is today skips
+    entirely — no reads, no record write — even if new contradictions
+    arrived since the morning's digest; tomorrow's attempt reports them.
   - **The contradiction cursor.** `since_ms` set to the digest record's
     stored cursor value. The boundary is **inclusive**: CT's read applies
     `?1 IS NULL OR c.created_at >= ?1`
     (`src-tauri/src/db/contradiction.rs`, `contradiction::report` SQL
     WHERE clause [CT], verified live 2026-12-06), so the record stores
     **`max_seen_created_at + 1`** after the window has been fully read
-    (the advance rule is pinned below). A first-ever digest runs with no
-    `since_ms` and reads the newest page only — it is the headline
-    baseline, not a backfill, so nothing below that first page is owed —
-    and stores the same `max_seen_created_at + 1`.
-  - **The daily window is read to exhaustion before the cursor advances
-    (supersedes the owner ruling's "say 200+" alternative — strictly
-    narrower, disclosed 2026-12-06).** CT's read returns the **newest**
-    page of the window first (`ORDER BY created_at DESC … LIMIT` [CT]).
-    If a daily window's first page fills (`min(limit, 1000)` rows), the
-    unreported oldest rows sit BEHIND it, and a cursor advanced to
-    `max_seen + 1` after a filled first page would skip them forever.
-    The skill therefore pins: when a page fills, page onward with
-    `(before_ms, before_id)` copied from the last row's `created_at` and
-    `id` until a page comes back short; only then is the window
-    exhausted, the total exact, and the cursor advanced. A filled page
-    is never reported as a total (no "200", no "200+") and never left
-    behind an advanced cursor. The "say 200+" presentation the owner's
-    fold allowed is retired as unsafe with this cursor rule; the exact
-    count the same ruling's paging option produces is the shipped
-    behavior. The daily window is bounded by one day of one brain's
-    contradiction volume, so exhaustion paging is a small local read.
+    (the advance rule is pinned below). An empty window leaves the
+    cursor unchanged — there is no `max_seen` to advance from. A
+    first-ever digest (no record on disk) runs with no `since_ms`, reads
+    the newest page only — it is the headline baseline, not a backfill,
+    so nothing below that first page is owed — and stores
+    `max_seen_created_at + 1` from it.
   - **The last-reported signature ID set.** The signature queue has no
     timestamps and no `since_ms` parameter (`curated_signature_list` /
     `ct wisdom signatures` return `fact_id` / `proposal_id`-keyed items
     only [CT]), so "what is new" on that half is identity diffing: the
     record stores the set of `fact_id` / `proposal_id` values it last
     reported. An unsigned item carried over from yesterday must not
-    re-trigger the daily digest. **The recorded set is rewritten from the
-    current queue listing on EVERY digest attempt — fired or skipped.**
-    Overwriting on skips is what makes a reappearing item fire again: if
-    the set were only rewritten when the digest fires, an item that
-    disappears (signed) while its ID lingers in the recorded set could
-    reappear later and stay silent.
+    re-trigger the daily digest.
+  - **The record is read by direct path, never through recall or
+    search.** The usage skill's working-memory tier is searchable and
+    ages out of search (`ingest.folder_ages` [CT]); the bookmark must
+    not depend on either. Reading the agent's OWN prior record by path
+    does not cross rule 7's line — that rule guards trusting vault
+    content CT has not yet ingested as brain truth, and this record is
+    the agent's own bookmark, not brain state; the skill says so
+    explicitly. When the record is missing or unreadable, the attempt
+    quietly becomes a first-ever baseline (the cost of a lost bookmark
+    is one repeated digest, never a wrong fact).
+  - **The record-write rule (rung-2 fold — no partial or mistimed
+    writes).** Both reads must succeed before anything is written: if
+    `curated_contradictions` or the signature listing fails or times
+    out, the record is left untouched and the attempt skips quietly
+    (rule 4 / D2). The three cases that write:
+    1. **Fired** — something is new: write all three fields (cursor =
+       `max_seen_created_at + 1` over the exhausted window, set = the
+       current queue's IDs, `last_digest_at` = today).
+    2. **Genuine nothing-new skip** — rewrite the signature ID set from
+       the live queue and leave the cursor and `last_digest_at`
+       unchanged. The rewrite is what makes a reappearing item fire
+       again: an item that disappears (signed) would otherwise linger in
+       the recorded set forever and stay silent when it reappears. (On
+       a true nothing-new attempt the live set equals the recorded set,
+       so the rewrite only ever shrinks it — the disappeared-item
+       bookkeeping.)
+    3. **Same-day skip** — no write at all (covered by the
+       `last_digest_at` gate above; a same-day rewrite would silently
+       absorb a reappeared item the person was never told about).
   - **The skip rule combines both:** skip when the new-contradictions
     read is empty **and** the current signature ID set contains no IDs
-    outside the recorded set. When the digest fires (either side has
-    something new), it may still mention the carry-over unsigned count.
+    outside the recorded set — and never on the same day a digest
+    already fired. When the digest fires (either side has something
+    new), it may still mention the carry-over unsigned count.
   This adds no new convention: the carrier is the working-memory record
   #98 §A already established, the mechanisms are existing tool
   parameters plus set membership. The alternative — storing the cursor
   in the brain — violates rule 7 (integration never writes).
+- **The window is read to exhaustion before the cursor advances — with a
+  bounded catch-up exception (rung folds; supersedes the owner ruling's
+  "say 200+" alternative — strictly narrower, disclosed 2026-12-06).**
+  CT's read returns the **newest** page of the window first
+  (`ORDER BY created_at DESC … LIMIT` [CT]). If the window's first page
+  fills (`min(limit, 1000)` rows), the unreported oldest rows sit BEHIND
+  it, and a cursor advanced to `max_seen + 1` after a filled first page
+  would skip them forever. The skill pins: when a page fills, page
+  onward with `(before_ms, before_id)` copied from the last row's
+  `created_at` and `id` until a page comes back short; only then is the
+  window exhausted, the total exact, and the cursor advanced. A filled
+  page inside a window is never reported as a total ("200", "200+") and
+  never left behind an advanced cursor. The "say 200+" presentation the
+  owner's fold allowed is retired as unsafe with this cursor rule; the
+  exact count the same ruling's paging option produces is the shipped
+  behavior. A normal daily window is one day of one brain's
+  contradiction volume, so exhaustion paging is a small local read —
+  but the window runs from the stored cursor to now, so after a long
+  gap (machine off, record lost, vacation) it is not. **Backlog bound:**
+  if exhaustion paging would exceed 10 pages, the attempt stops, reports
+  the newest page as a catch-up baseline (labeled as such — "N older
+  rows not summarized", never an exact total), and advances the cursor
+  over what was delivered. The backlog after a gap is stale history, not
+  owed news; the honest label keeps D3 intact.
 - **What it says:** a short digest — the new contradiction rows' verdicts
   with target and incoming titles, and the pending-signature queue's
   count with titles. Sized by INTENT rule 14's dial: the skill points at
   the dial ("tell me more" / "tell me less" changes what reaches the
   person) without redefining it. The full trail stays in the CT app
   (rule 14).
-- **Page counts are always exact (D3, rewritten by the T1.5 fold).** A
+- **Page counts are always exact (D3, rewritten by the T1.5 folds).** A
   page that fills (`min(limit, 1000)` rows — default page is 200) means
-  more rows exist; the skill's only honest moves are to page onward with
-  `(before_ms, before_id)` until a short page — the daily window's
-  canonical path above — or, for the first-ever baseline page, to treat
-  the read as the headline baseline rather than a total. Reporting a
-  filled page as an exact total ("200") or as a vague total ("200+") is
-  pinned out. (Paging contract verified live [CT]: `before_ms` is a
-  strict `< created_at` with a `rowid` tie-break against `before_id`.)
+  more rows exist. Inside a window the only honest move is to page
+  onward with `(before_ms, before_id)` until a short page — the
+  canonical path above. The two bounded exceptions label themselves as
+  baselines, never as totals: the first-ever baseline page, and the
+  10-page catch-up stop after a gap ("N older rows not summarized").
+  Reporting a filled page as an exact total ("200") or a vague total
+  ("200+") is pinned out. (Paging contract verified live [CT]:
+  `before_ms` is a strict `< created_at` with a `rowid` tie-break
+  against `before_id`.)
 - **Older CT degrades quietly (D2).** The digest skill may meet a CT
   install older than v3.32.0, or a sidecar whose tool registry predates
   the two read tools. If the MCP tools are absent from the registry, the
@@ -240,18 +283,25 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    `[CT]` citation against CT `origin/main` at implementation time, and
    re-checks the CT sidecar's tool registry still exposes both tools
    (registry pinned at 19 names [CT]) before the skill text freezes.
-4. **Digest-rule walkthrough fixture (T1.5 fold).** Because the skip,
+5. **Digest-rule walkthrough fixture (T1.5 folds).** Because the skip,
    cursor, and paging logic lives in skill text, the implementer walks a
-   four-case worked example through the skill's rules BEFORE the text
+   seven-case worked example through the skill's rules BEFORE the text
    freezes and records the walked outcomes in the plan: (a) empty window
-   + unchanged signature set → skip; (b) new contradictions within one
-   page → digest fires, cursor stores `max_seen_created_at + 1`; (c)
-   carry-over unsigned item + no new contradictions → skip, recorded set
-   rewritten from the live queue; (d) filled first page → exhaustion
-   paging via `(before_ms, before_id)`, exact total, cursor advanced only
-   after the short page. Each case's outcome must be derivable from the
-   skill text alone — any case the text cannot decide is a text defect.
-5. **Releases.** After merge, five `*-v*` tags per the
+   + unchanged signature set → skip, record's cursor and date unchanged,
+   set rewritten from the live queue; (b) new contradictions within one
+   page → digest fires, cursor stores `max_seen_created_at + 1`,
+   `last_digest_at` = today; (c) carry-over unsigned item + no new
+   contradictions → skip, recorded set rewritten from the live queue;
+   (d) filled first page → exhaustion paging via `(before_ms,
+   before_id)`, exact total, cursor advanced only after the short page;
+   (e) second attempt on the same day as a fired digest → skip with no
+   reads and no write (`last_digest_at` gate); (f) one read surface
+   fails → record untouched, quiet skip (rule 4); (g) window older than
+   the 10-page bound → catch-up baseline over the newest page, honest
+   "N older rows not summarized" label, cursor advanced over what was
+   delivered. Each case's outcome must be derivable from the skill text
+   alone — any case the text cannot decide is a text defect.
+6. **Releases.** After merge, five `*-v*` tags per the
    `cti-tag-release-lifecycle` SOP: version triple agreement
    (integration.yaml / CHANGELOG / README), 2-asset release, notes =
    CHANGELOG head, sha256 verified.
@@ -260,8 +310,13 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 
 - **Rule 7 (integrations never write to the brain, and only use CT's
   commands).** The digest reads through CT's own read-only surface; D1's
-  cursor record is a working-memory file, not a brain write. No mutation
-  surface is named or improvised.
+  record is a working-memory file, not a brain write, and no mutation
+  surface is named or improvised. The record is read by direct path
+  because it is the agent's own bookmark, not brain state — rule 7's
+  "never reads vault files that CT hasn't ingested yet" guards trusting
+  un-ingested content as brain truth, which the bookmark never is; the
+  skill states this and the missing-record → first-ever baseline
+  fallback explicitly (rung-2 fold).
 - **Rule 13 (the human is the last rung).** Signing and reversal stay
   app-only; the skill says so explicitly.
 - **Rule 14 (the owner decides how much reaches them).** Sizing points at
@@ -320,10 +375,22 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    owner-approved parts of D1 (working-memory carrier, ID-set diffing,
    skip rule) are unchanged. Disclosure to the owner rides the next
    status update.
-7. **Signature-set rewrite-on-every-attempt folded (T1.5 rung 1
-   MINOR).** The recorded set is rewritten from the live queue on every
-   digest attempt, fired or skipped, so an item that disappears and
-   reappears re-triggers the digest.
+7. **Signature-set rewrite scoped by the record-write rule (T1.5 rung-2
+   MINOR, amending rung-1's rewrite-on-every-attempt).** Both reads must
+   succeed before any write; a same-day skip writes nothing; a genuine
+   nothing-new skip rewrites only the signature ID set (the
+   disappeared-item bookkeeping); only a fired digest writes all three
+   fields. A partial read failure can no longer corrupt the record (the
+   set is never rewritten from a half-read queue).
+8. **Rung-2 record-contract folds (2026-12-06, sonnet effort-high
+   depth-xhigh).** `last_digest_at` added as the once-a-day mechanism
+   (owner ruling 2026-11-13 now has an enforcing field); the record's
+   stable filename and by-path read pinned, with the rule-7 reading
+   addressed in the alignment section; the "bounded by one day" claim
+   corrected with the 10-page catch-up exception (the window runs from
+   the stored cursor to now, not from yesterday); empty-window cursor
+   left unchanged; test-plan numbering fixed and the walkthrough grown
+   to seven cases.
 
 ## Open questions
 
