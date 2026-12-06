@@ -436,22 +436,22 @@ fi
 The shared gateway IS the test subject; the disable→enable cycle
 reloads plugins for all sessions (owner approved in spec review).
 
-- [ ] Step 1 (negative control): copy this branch's tree over the
+- [x] Step 1 (negative control): copy this branch's tree over the
       installed plugin the way install.sh does
       (`rsync -a --delete --exclude __pycache__ --exclude .git
       integrations/hermes/ ~/.hermes/plugins/curated-thoughts/`), then
       `python3 ~/.hermes/plugins/curated-thoughts/scripts/ct_doctor.py
       check --json` → `registry-liveness` must be WARN (rule 4: no
       evidence yet, gateway predates files). Record the JSON.
-- [ ] Step 2 (reload): run the ruled cycle — disable then enable,
+- [x] Step 2 (reload): run the ruled cycle — disable then enable,
       back-to-back. The enable's output must say the gateway reloaded.
-- [ ] Step 3 (positive): re-run the doctor → `registry-liveness` PASS
+- [x] Step 3 (positive): re-run the doctor → `registry-liveness` PASS
       via rule 2 (evidence record with the gateway's pid covers the
       copied files), tally `0 FAIL`, exit 0. Record the JSON + the
       evidence file's last line (pid must equal the gateway's).
-- [ ] Step 4: `hermes plugins list` still shows curated-thoughts
+- [x] Step 4: `hermes plugins list` still shows curated-thoughts
       enabled 0.14.0; skill count unchanged (5).
-- [ ] Step 5: record all receipts to the PR and flip READY per the
+- [x] Step 5: record all receipts to the PR and flip READY per the
       review ladder (T1.5 → T3 → T4, ceiling ~$15); open questions to
       reviewers: decision-table rule parity with the spec, the
       fail-safe contract, and the installer text.
