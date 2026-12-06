@@ -426,7 +426,7 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    to seven cases.
 9. **Rung-3 folds (2026-12-06, haiku depth-max).** (a) The record is
    pinned to a confirmed chunks-only folder and declared opaque bookmark
-   state (IDs, dates, a count — never knowledge claims, never stored
+   state (IDs and dates only — never knowledge claims, never stored
    queue titles), so it can never enter the brain through ingestion;
    `folder_ages` ages chunks out of search, never into Librarian
    extraction ([CT]). (b) Write-safety contract: re-read before every
