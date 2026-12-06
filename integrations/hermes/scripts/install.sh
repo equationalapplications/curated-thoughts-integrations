@@ -277,18 +277,61 @@ check_plugin_enablement() {
   fi
 }
 
+# Print the frontmatter name: of a SKILL.md, or nothing. Frontmatter counts
+# only when line 1 is exactly "---", and ends at the next "---".
+skill_frontmatter_name() {
+  awk -v q="'" '
+    NR == 1 { if ($0 != "---") exit; next }
+    $0 == "---" { exit }
+    /^name:/ {
+      sub(/^name:/, "")
+      gsub("^[[:space:]\"" q "]+|[[:space:]\"" q "]+$", "")
+      print
+      exit
+    }
+  ' "$1" 2>/dev/null || true
+}
+
 check_skill_collisions() {
   say ""
   say "== Skill collision check =="
-  local found=0 path
+  local found=0 path file name
+  local shipped="$PLUGIN_NAME" reported=$'\n'
+  # Pass 1: top-level paths named after the plugin.
   for path in "${HERMES_HOME}/skills/${PLUGIN_NAME}" "${HERMES_HOME}/skills/${PLUGIN_NAME}"-*; do
     if [ -e "$path" ]; then
       found=1
+      reported+="${path}"$'\n'
       say "COLLISION (pre-existing, untouched): ${path}"
     fi
   done
+  # Pass 2: skills at any depth whose name matches a shipped one.
+  for file in "${SCRIPT_SRC}"/skills/*/SKILL.md; do
+    name="$(skill_frontmatter_name "$file")"
+    if [ -n "$name" ]; then
+      shipped+=$'\n'"$name"
+    fi
+  done
+  if [ -d "${HERMES_HOME}/skills" ]; then
+    while IFS= read -r -d '' file; do
+      path="${file%/SKILL.md}"
+      case "$path" in
+        "$DEST_DIR" | "$DEST_DIR"/*) continue ;;
+      esac
+      case "$reported" in
+        *$'\n'"$path"$'\n'*) continue ;;
+      esac
+      name="$(skill_frontmatter_name "$file")"
+      name="${name:-${path##*/}}"
+      if grep -qxF -- "$name" <<<"$shipped"; then
+        found=1
+        reported+="${path}"$'\n'
+        say "COLLISION (pre-existing, untouched): ${path}"
+      fi
+    done < <(find -L "${HERMES_HOME}/skills" -name SKILL.md -type f -print0 2>/dev/null)
+  fi
   if [ "$found" -eq 0 ]; then
-    say "no pre-existing ~/.hermes/skills/${PLUGIN_NAME}* paths — nothing to warn about."
+    say "no pre-existing skills under ${HERMES_HOME}/skills collide — nothing to warn about."
   else
     warn "the plugin ships its own copies of these skills."
     warn "Remove the loose copies manually (or keep them — this installer will"
