@@ -1,0 +1,47 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkConfigCredentials, PASS, WARN } from '../scripts/ct_doctor.js';
+
+const SECRET = 'TESTFAKESECRET9f8e7d6c5b4a';
+const SAMPLE_UUID = '123e4567-e89b-12d3-a456-426614174000';
+let dir: string;
+let config: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ct-cred-'));
+  config = join(dir, 'openclaw.json');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function run(env: Record<string, string>) {
+  writeFileSync(config, '// JSON5\n' + JSON.stringify({ mcp: { servers: { alpha: { env } } } }));
+  return checkConfigCredentials({ OPENCLAW_CONFIG_PATH: config });
+}
+
+describe('config-credentials', () => {
+  it('warns on a literal without leaking the value', () => {
+    const r = run({ SERVICE_TOKEN: SECRET });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain('TESTFAKE');
+    expect(out).toContain(config);
+    expect(out).toContain('SERVICE_TOKEN (MCP server alpha)');
+  });
+
+  it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {
+    const r = run({
+      A_KEY: '${A_KEY}',
+      B_KEY: '${env:B_KEY}',
+      C_KEY: 'ollama',
+      D_KEY: SAMPLE_UUID,
+    });
+    expect(r.status).toBe(PASS);
+  });
+
+  it('passes when there is no config', () => {
+    expect(checkConfigCredentials({ OPENCLAW_CONFIG_PATH: config }).status).toBe(PASS);
+  });
+});

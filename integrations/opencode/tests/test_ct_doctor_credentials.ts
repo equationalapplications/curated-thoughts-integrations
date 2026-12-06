@@ -1,0 +1,52 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkConfigCredentials, PASS, WARN } from '../scripts/ct_doctor.js';
+
+const SECRET = 'TESTFAKESECRET9f8e7d6c5b4a';
+const SAMPLE_UUID = '123e4567-e89b-12d3-a456-426614174000';
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ct-cred-'));
+  mkdirSync(join(dir, 'opencode'));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const env = () => ({ HOME: dir, XDG_CONFIG_HOME: dir });
+
+function run(file: string, environment: Record<string, string>) {
+  writeFileSync(
+    join(dir, 'opencode', file),
+    '// jsonc\n' + JSON.stringify({ mcp: { alpha: { environment } } }),
+  );
+  return checkConfigCredentials(env());
+}
+
+describe('config-credentials', () => {
+  it.each(['opencode.json', 'opencode.jsonc'])('warns on a literal in %s without leaking it', (file) => {
+    const r = run(file, { SERVICE_TOKEN: SECRET });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain(SECRET);
+    expect(out).not.toContain('TESTFAKE');
+    expect(out).toContain(join(dir, 'opencode', file));
+    expect(out).toContain('SERVICE_TOKEN (MCP server alpha)');
+  });
+
+  it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {
+    const r = run('opencode.json', {
+      A_KEY: '${A_KEY}',
+      B_KEY: '${env:B_KEY}',
+      C_KEY: '{env:C_KEY}',
+      D_KEY: 'ollama',
+      E_KEY: SAMPLE_UUID,
+    });
+    expect(r.status).toBe(PASS);
+  });
+
+  it('passes when there is no config', () => {
+    expect(checkConfigCredentials(env()).status).toBe(PASS);
+  });
+});

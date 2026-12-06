@@ -1113,6 +1113,88 @@ export function checkOpencodeRegistration(
 // import pre-flight
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// config credentials (rule set mirrors the Python ports)
+// --------------------------------------------------------------------------
+
+const CREDENTIAL_SHAPES = [
+  'sk-or-', 'sk-', 'sk-ant-', 'ghp_', 'gho_', 'github_pat_', 'glpat-',
+  'xoxb-', 'xoxp-', 'xoxa-', 'AKIA', 'AIza', 'hf_',
+];
+const CREDENTIAL_WORDS = [
+  'KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH',
+  'BEARER', 'PAT',
+];
+const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
+const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$/;
+const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
+const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** True when `raw`, configured under `name`, looks like a literal key. */
+function _isLiteralCredential(name: string, raw: string): boolean {
+  const value = raw.trim();
+  if (
+    !value
+    || CLEAN_ENV_REF.test(value)
+    || BENIGN_VALUES.includes(value.toLowerCase())
+    || value.includes('://')
+    || value.startsWith('/')
+    || value.startsWith('~')
+  ) {
+    return false;
+  }
+  if (CREDENTIAL_SHAPES.some((shape) => value.startsWith(shape))) return true;
+  const upper = name.toUpperCase();
+  return CREDENTIAL_WORDS.some((word) => upper.includes(word))
+    && TOKEN_VALUE.test(value)
+    && /[A-Za-z]/.test(value)
+    && /[0-9]/.test(value)
+    && !UUID_VALUE.test(value);
+}
+
+/** No literal credential sits in the global opencode.json[c] MCP env blocks.
+ * WARN-only, read-only. Output names only the config path, server key and
+ * entry name: never any part of a value, nor its length. */
+export function checkConfigCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): CheckResult {
+  const name = 'config-credentials';
+  const where = opencodeConfigPath(env);
+  let root: Record<string, unknown> | null = null;
+  try {
+    if (lstatSync(where).isFile()) {
+      root = _parseGlobalConfigText(readFileSync(where, 'utf8')).root;
+    }
+  } catch {
+    root = null;
+  }
+  if (root === null) return _pass(name, `skipped: no readable config at ${where}`);
+  const found: string[] = [];
+  const servers = _isPlainObject(root.mcp) ? root.mcp : {};
+  for (const [server, row] of Object.entries(servers)) {
+    // OpenCode's key for a local server's env block is `environment`.
+    const vars = _isPlainObject(row) ? row.environment : undefined;
+    if (!_isPlainObject(vars)) continue;
+    for (const [entry, value] of Object.entries(vars)) {
+      if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
+        found.push(`${entry} (MCP server ${server})`);
+      }
+    }
+  }
+  if (found.length === 0) return _pass(name, `no literal credentials in ${where}`);
+  return _warn(
+    name,
+    `literal credential in ${where}: ${found.join(', ')}`,
+    'Move each value to the environment OpenCode starts from, reference it in the '
+      + 'config with the "{env:VAR}" placeholder form, and rotate the key, because '
+      + 'it sat in plaintext.',
+  );
+}
+
+// --------------------------------------------------------------------------
+// import pre-flight
+// --------------------------------------------------------------------------
+
 export interface ImportPreflightOpts {
   sidecarPath?: string | null;
   brainPaths?: BrainPaths;
@@ -1401,6 +1483,7 @@ export function runChecks(
     checkVault(brainPaths, env),
     checkEmbedding(brainPaths, env),
     checkOpencodeRegistration(env),
+    checkConfigCredentials(env),
     checkImportPreflight({ sidecarPath, brainPaths, env }),
     checkVersionCompat(sidecarPath, { toolCount: probe.toolCount, env }),
   ];

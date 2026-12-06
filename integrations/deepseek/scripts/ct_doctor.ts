@@ -804,6 +804,171 @@ export function checkDshRegistration(
 // import pre-flight
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// config credentials (rule set mirrors the Python ports)
+// --------------------------------------------------------------------------
+
+const CREDENTIAL_SHAPES = [
+  'sk-or-', 'sk-', 'sk-ant-', 'ghp_', 'gho_', 'github_pat_', 'glpat-',
+  'xoxb-', 'xoxp-', 'xoxa-', 'AKIA', 'AIza', 'hf_',
+];
+const CREDENTIAL_WORDS = [
+  'KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH',
+  'BEARER', 'PAT',
+];
+const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
+const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$/;
+const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
+const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+function _isCredentialName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return CREDENTIAL_WORDS.some((word) => upper.includes(word));
+}
+
+/** True when `raw`, configured under `name`, looks like a literal key. */
+function _isLiteralCredential(name: string, raw: string): boolean {
+  const value = raw.trim();
+  if (
+    !value
+    || CLEAN_ENV_REF.test(value)
+    || BENIGN_VALUES.includes(value.toLowerCase())
+    || value.includes('://')
+    || value.startsWith('/')
+    || value.startsWith('~')
+  ) {
+    return false;
+  }
+  if (CREDENTIAL_SHAPES.some((shape) => value.startsWith(shape))) return true;
+  return _isCredentialName(name)
+    && TOKEN_VALUE.test(value)
+    && /[A-Za-z]/.test(value)
+    && /[0-9]/.test(value)
+    && !UUID_VALUE.test(value);
+}
+
+/** [server key | null, entry name, value] */
+type CredentialEntry = [string | null, string, string];
+
+const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("[^"]*"|'[^']*'|[^,}#]*)`;
+
+function _yamlScalar(raw: string): string {
+  const text = raw.trim();
+  const quoted = text.length >= 2 && (text[0] === '"' || text[0] === "'")
+    && text[text.length - 1] === text[0];
+  return quoted ? text.slice(1, -1) : text;
+}
+
+function _flowPairs(text: string): [string, string][] {
+  return [...text.matchAll(new RegExp(`[{,]\\s*${YAML_PAIR}`, 'g'))]
+    .map((m) => [m[1], m[2]]);
+}
+
+/** One server's `env:` mapping, block or flow style. */
+function _yamlEnv(body: string[]): Map<string, string> {
+  const found = new Map<string, string>();
+  let envIndent: number | null = null;
+  for (const line of body) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith('#')) continue;
+    const indent = line.length - line.replace(/^ +/, '').length;
+    if (envIndent === null) {
+      const m = /^env:\s*(.*)$/.exec(stripped);
+      if (m) {
+        envIndent = indent;
+        const flow = m[1].trim();
+        if (flow.startsWith('{')) {
+          for (const [n, v] of _flowPairs(flow)) found.set(n, _yamlScalar(v));
+          return found;
+        }
+      }
+      continue;
+    }
+    if (indent <= envIndent) break;
+    const m = new RegExp(`^${YAML_PAIR}`).exec(stripped);
+    if (m) found.set(m[1], _yamlScalar(m[2]));
+  }
+  return found;
+}
+
+/** Every mcp_servers.*.env entry, plus every other scalar whose key name
+ * carries a credential word. String scan, same as the Hermes port. */
+function _yamlCredentialEntries(text: string): CredentialEntry[] {
+  const servers = new Map<string, string[]>();
+  const others: CredentialEntry[] = [];
+  let inSection = false;
+  let serverIndent: number | null = null;
+  let server: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith('#')) continue;
+    const indent = line.length - line.replace(/^ +/, '').length;
+    if (indent === 0) {
+      inSection = /^mcp_servers:\s*(#.*)?$/.test(stripped);
+      serverIndent = null;
+      server = null;
+    } else if (inSection) {
+      serverIndent ??= indent;
+      if (indent <= serverIndent) {
+        const m = /^['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s*(.*)$/.exec(stripped);
+        server = m ? m[1] : null;
+        if (m) {
+          const flowEnv = /\benv:\s*\{.*/.exec(m[2]);
+          servers.set(m[1], flowEnv ? [flowEnv[0]] : []);
+        }
+      } else if (server) {
+        servers.get(server)?.push(line);
+      }
+    }
+    const pairs = _flowPairs(stripped);
+    const m = /^(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s+("[^"]*"|'[^']*'|.*?)(?:\s+#.*)?$/
+      .exec(stripped);
+    if (m) pairs.push([m[1], m[2]]);
+    for (const [name, value] of pairs) {
+      if (_isCredentialName(name)) others.push([server, name, _yamlScalar(value)]);
+    }
+  }
+  const entries: CredentialEntry[] = [];
+  for (const [key, body] of servers) {
+    for (const [name, value] of _yamlEnv(body)) entries.push([key, name, value]);
+  }
+  return entries.concat(others);
+}
+
+/** No literal credential sits in the Hermes config. WARN-only, read-only.
+ * Output names only the config path, server key and entry name: never any
+ * part of a value, nor its length. */
+export function checkConfigCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): CheckResult {
+  const name = 'config-credentials';
+  const where = env.HERMES_CONFIG || expandHome('~/.hermes/config.yaml', env);
+  let text: string;
+  try {
+    if (!statSync(where).isFile()) throw new Error('not a file');
+    text = readFileSync(where, 'utf8');
+  } catch {
+    return _pass(name, `skipped: no readable config at ${where}`);
+  }
+  const found = new Set<string>();
+  for (const [server, entry, value] of _yamlCredentialEntries(text)) {
+    if (_isLiteralCredential(entry, value)) {
+      found.add(server ? `${entry} (MCP server ${server})` : entry);
+    }
+  }
+  if (found.size === 0) return _pass(name, `no literal credentials in ${where}`);
+  return _warn(
+    name,
+    `literal credential in ${where}: ${[...found].join(', ')}`,
+    "Move each value to Hermes's env file, reference it in the config with the "
+      + '"${VAR}" placeholder form, and rotate the key, because it sat in plaintext.',
+  );
+}
+
+// --------------------------------------------------------------------------
+// import pre-flight
+// --------------------------------------------------------------------------
+
 export interface ImportPreflightOpts {
   sidecarPath?: string | null;
   brainPaths?: BrainPaths;
@@ -1089,6 +1254,7 @@ export function runChecks(
     checkVault(brainPaths, env),
     checkEmbedding(brainPaths, env),
     checkDshRegistration(env),
+    checkConfigCredentials(env),
     checkImportPreflight({ sidecarPath, brainPaths, env }),
     checkVersionCompat(sidecarPath, { toolCount: probe.toolCount, env }),
   ];
