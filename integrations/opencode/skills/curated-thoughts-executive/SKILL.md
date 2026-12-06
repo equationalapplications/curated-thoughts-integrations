@@ -21,8 +21,9 @@ Curated Thoughts skills teach reads, writes, deposits, and areas.
   together) and `curated_signature_list` (read-only pending-signature
   queue; no timestamps, no paging — just the current items with
   `fact_id` or `proposal_id`, title, body, attributed_speaker).
-  These items are unvouched — proposals waiting on the librarian's
-  review — never treat them as settled facts.
+  These items are unvouched — they wait for the person's signature in
+  the CT app, not for any automated step — never treat them as settled
+  facts.
 - CLI fallback when the sidecar is unavailable: `ct wisdom
   contradictions --json [--since-ms N] [--limit N] [--before-ms N]
   [--before-id ID]` and `ct wisdom signatures --json`.
@@ -140,10 +141,15 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      that fresh copy, then writes atomically (temp file + rename in the
      same folder). If the fresh copy differs from the record you read
      at the start of the attempt, someone else wrote while you worked:
-     discard your conclusions and restart the attempt from step 1 — a
+     discard your conclusions and restart the attempt from step 0 — a
      skip decided from a stale queue observation must never be written,
      because restoring older `ids` makes a reappearing item look
      already-reported (a missed announcement, not an accepted race).
+     This guard covers fired writes too: if your digest was already
+     delivered and the write loses the race, the restart stops at the
+     same-day gate and your delivered rows may be reported again
+     tomorrow — accepted, the rule caps the rhythm and never states a
+     wrong fact.
      Other sessions and ports share this bookmark; a same-instant race
      can at worst double-fire one digest — accepted, the rule caps the
      rhythm, it does not promise exactly-once.

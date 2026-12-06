@@ -98,10 +98,14 @@ outcome per case:
   read as an unreadable record, discard the carried `ids`, and re-fire
   the same items daily (T3 cycle-1 fold M1).
 - (j) a skip where the record changed since the attempt started →
-  discard the conclusions and restart from step 0; the stale queue
-  observation is never written, so a reappearing item can not be made
-  to look already-reported (write-safety bullet + spec write-safety
-  paragraph, CR r1 fold).
+  discard the conclusions and restart from step 0 (the tier gate —
+  the skill's "step 0" and the spec's "first step" are the same
+  step); the stale queue observation is never written, so a
+  reappearing item can not be made to look already-reported. The
+  guard covers fired writes too: a delivered digest whose write loses
+  the race may re-report its rows the next day — accepted residual
+  (write-safety bullet + spec write-safety paragraph, CR r1 + T3
+  cycle-3 folds).
 - (k) first-ever attempt, nothing new anywhere → the record carries
   `cursor` (taken just before the empty read) and empty `ids` but NO
   `last_digest_at` line, so the same-day gate stays open and a later

@@ -207,8 +207,13 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     earlier in the attempt must never be written over a record that
     changed meanwhile: if the freshly re-read copy differs from the
     record the attempt started from, the attempt restarts from its
-    first step — restoring older recorded IDs would make a reappearing
-    item look already-reported, a missed announcement (CR r1 fold).
+    first step (step 0, the tier gate) — restoring older recorded IDs
+    would make a reappearing item look already-reported, a missed
+    announcement (CR r1 fold). The guard covers fired writes too: a
+    digest delivered before a lost write race may be reported again the
+    next day when the restart stops at the same-day gate — accepted
+    residual, the once-a-day rule caps the rhythm and the re-report is
+    never a wrong fact (T3 cycle-3 fold).
     Sessions and ports share the bookmark, and two
     attempts racing inside the same instant remain possible; the
     accepted residual is one duplicate digest on a day two sessions
