@@ -36,6 +36,8 @@ CONFIG_FILE="${HERMES_CONFIG:-${HERMES_HOME}/config.yaml}"
 
 SCRIPT_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST_DIR="${HERMES_HOME}/plugins/${PLUGIN_NAME}"
+# Set to 1 when the destination already exists (an upgrade-shaped install).
+UPGRADE=0
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -144,6 +146,7 @@ install_plugin_files() {
     return 1
   fi
   if [ -d "$DEST_DIR" ]; then
+    UPGRADE=1
     say "destination exists: ${DEST_DIR}"
     say "refreshing plugin files (existing extra files are left in place)"
   else
@@ -305,6 +308,16 @@ main() {
   say "== Done =="
   say "Next step — verify the install:"
   say "  python3 ~/.hermes/plugins/${PLUGIN_NAME}/scripts/ct_doctor.py check"
+  if [ "$UPGRADE" -eq 1 ]; then
+    say ""
+    say "UPGRADE: copied files do not go live until the running Hermes"
+    say "reloads them. Finish the upgrade:"
+    say "  hermes plugins disable ${PLUGIN_NAME} && hermes plugins enable ${PLUGIN_NAME}"
+    say "(the enable step reloads the running gateway), or restart the gateway:"
+    say "  hermes gateway restart"
+    say "Then verify - the registry-liveness check must PASS:"
+    say "  python3 ~/.hermes/plugins/${PLUGIN_NAME}/scripts/ct_doctor.py check"
+  fi
   say ""
   say "Importing a brain from another machine? Point CURATED_BRAIN_DIR at it"
   say "and re-run the doctor — the import pre-flight check reports whether the"
