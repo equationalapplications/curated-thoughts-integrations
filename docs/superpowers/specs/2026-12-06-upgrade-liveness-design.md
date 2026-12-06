@@ -79,10 +79,14 @@ the installed trees; the spec's first job was resolving them.
   The deterministic alternative is `hermes gateway restart`.
 - `${HERMES_HOME}/gateway.pid` is a JSON record:
   `{"pid", "kind", "argv", "start_time", "hermes_home", "pidns"}`.
-  `start_time` is process-start in seconds-since-boot (this machine:
-  gateway pid 2627, start_time 2381, boot ≈ 40 min earlier `[V]`). The
-  doctor can read this record stdlib-only and confirm liveness with
-  `os.kill(pid, 0)` plus a `/proc/<pid>/stat` field-22 match on Linux.
+  `start_time` is the process start in RAW CLOCK TICKS
+  (`/proc/<pid>/stat` field 22), NOT seconds — verified on this
+  machine: pid 2627's `start_time` is 2381, and field 22 ÷
+  `SC_CLK_TCK` (100) is 23.81 s since boot `[V]`. Boot itself
+  (`btime` 1796483728) was Dec 5 10:15:28 EST and the gateway started
+  ~24 s later, so pid 2627 has served ~26 h. The doctor confirms
+  liveness with `os.kill(pid, 0)` plus an exact `start_time` ==
+  field-22 match (both sides raw jiffies, same kernel).
 - **Force rediscovery re-executes the plugin code from disk.**
   `hermes_cli/plugins_loader.py::_load_directory_module` evicts the
   plugin module and every submodule from `sys.modules` on every load
@@ -117,8 +121,9 @@ On every successful `register(ctx)`, the plugin appends one JSON line to
 
 - `ts` — `time.time()` at registration.
 - `pid` — `os.getpid()` of the loading process.
-- `pid_start` — process start in seconds-since-boot from
-  `/proc/self/stat` field 22 (Linux; `None` elsewhere).
+- `pid_start` — raw clock ticks since boot (`/proc/self/stat` field
+  22, stored verbatim; same unit as `gateway.pid`'s `start_time`;
+  `None` where `/proc` is absent).
 - `home` — the resolved Hermes home directory.
 - `plugin_path` — the plugin directory's resolved path.
 - `version` — the manifest version.
@@ -170,14 +175,17 @@ Observation inputs:
   `plugin_path`, `pid`, and `pid_start` all match the live gateway.
   Repeated reloads append multiple records for the same gateway pid, so
   the check inspects the LATEST matching record only. Unit conversions
-  are pinned: `start_time` (gateway.pid) and `pid_start` (evidence) are
-  seconds-since-boot; file mtimes and evidence `ts` are Unix epoch
-  seconds. The doctor never compares the two units directly — it
-  converts the gateway's start to epoch as
-  `btime + (uptime − start_time)`, reading `btime` from `/proc/stat`
-  and uptime from `/proc/uptime` on the same pass (verified on this
-  machine: btime 1796483728 + the live uptime + start_time 2381
-  reproduces the gateway's known Dec 5 10:15 EST start `[V]`).
+  are pinned: `start_time` (gateway.pid) and the evidence record's
+  `pid_start` are RAW CLOCK TICKS (`/proc/<pid>/stat` field 22; the
+  writer stores field 22 verbatim so the doctor compares them exactly);
+  file mtimes and evidence `ts` are Unix epoch seconds. The doctor
+  never compares the two units directly — it converts the gateway's
+  start to epoch as
+  `btime + (uptime − start_time / SC_CLK_TCK)`, reading `btime` from
+  `/proc/stat`, uptime from `/proc/uptime`, and `SC_CLK_TCK` via
+  `os.sysconf`, on the same pass (verified on this machine: btime
+  1796483728, start_time 2381 ticks ÷ 100, live uptime reproduces the
+  gateway's Dec 5 10:15:52 EST start `[V]`).
   Non-Linux (`/proc` absent): derive the gateway's start epoch by
   parsing `ps -p <pid> -o lstart=`; evidence identity matching then
   uses pid alone (no `/proc` start signature), and any verdict that
@@ -255,8 +263,9 @@ the post-merge release pass, not in this PR.
   tests: multiple evidence records for the same gateway pid → the
   LATEST decides (fresh last record over a stale earlier one → PASS);
   log trim keeps the last 100 lines and never crashes under a forced
-  concurrent append; the `btime + (uptime − start_time)` conversion
-  reproduces a known wall-clock start from fixture values; a non-Linux
+  concurrent append; the `btime + (uptime − start_time / SC_CLK_TCK)` conversion
+  reproduces a known wall-clock start from fixture values (raw ticks
+  in, epoch out); a non-Linux
   fixture (no `/proc`, ps-derived start) produces the pid-only WARN cap
   instead of a unit-mismatch comparison.
 - New unit tests for the evidence writer: happy-path line shape
