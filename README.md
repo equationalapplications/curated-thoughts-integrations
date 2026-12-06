@@ -24,6 +24,11 @@ Installers for macOS, Linux, and Windows are on the
 These integrations connect that brain to your harness — if you don't have
 Curated Thoughts installed yet, start there.
 
+New to the pattern? The free
+[Company in a Box tutorial](https://equationalapplications.github.io/company-in-a-box-tutorial/)
+walks through it step by step — how one person runs a whole software
+company with AI agents, using this ecosystem as the worked example.
+
 ## Integrations
 
 | Harness | Directory | Status | Version |

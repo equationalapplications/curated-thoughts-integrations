@@ -249,7 +249,9 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   onward with `(before_ms, before_id)` until a short page — the
   canonical path above. The two bounded exceptions label themselves as
   baselines, never as totals: the first-ever baseline page, and the
-  10-page catch-up stop after a gap ("N older rows not summarized").
+  10-page catch-up stop after a gap ("older rows were not summarized"
+  — never a count; the impl rung-3 fold retired exact counts as
+  incomputable).
   Reporting a filled page as an exact total ("200") or a vague total
   ("200+") is pinned out. (Paging contract verified live [CT]:
   `before_ms` is a strict `< created_at` with a `rowid` tie-break
@@ -452,7 +454,10 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    rule caps the rhythm; it is not an exactly-once promise). (c) The
    +1 cursor arithmetic is pinned to `created_at` being insertion time
    (`contradiction::append`, the log's only writer, stamps `ms_now()`
-   [CT]) — the rung's late-insert scenario cannot occur. (d) A
+   [CT]) — an insert after the digest's read cannot carry an older
+   `created_at`; the same-millisecond collision that can still skip a
+   row is the accepted residual recorded in item 9 and in the cursor
+   section above. (d) A
    first-ever attempt that finds nothing new still writes the record
    (date = today, empty set, cursor = the empty read's epoch-ms time).
    (e) "Local date" pinned to the machine's local calendar date, the
@@ -475,6 +480,15 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 
 ## Open questions
 
-None. The behavior was ruled on #98 (2026-11-13 + 2026-12-04); the read
+One, for the owner at the merge ask: the skill's bookmark handling
+reads outside INTENT rule 7's enumerated read surface — its own
+just-written record by path (before CT ingests it), the brain's
+`config.json` (the usage skill reads it too), and the `ct wisdom
+contradictions/signatures` CLI. The shipped reading is that rule 7
+governs integration code's reads of vault content, not agent-behavior
+skill text; this interpretation entered at spec T1.5 rung 2, after D1
+was approved, and needs an explicit owner ruling (AGENTS.md rule 2).
+
+Everything else was ruled on #98 (2026-11-13 + 2026-12-04); the read
 surface exists and is pinned above; D1 (approved), D2, and D3 compose
 existing, shipped mechanisms only.

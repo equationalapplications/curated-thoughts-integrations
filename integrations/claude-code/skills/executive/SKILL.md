@@ -44,9 +44,12 @@ configured working-memory folder (config-first, per the usage skill's
 tiered `chunks-only` in the brain's `config.json` (the usage skill's
 untiered-fallback check) — CT extracts nothing from a chunks-only tier,
 so this bookmark never becomes brain content. If the tier is missing,
-skip the digest quietly and point the person to the usage skill's setup
-remedy (`ct librarian set --tier <prefix>=chunks-only`) — the digest
-itself configures nothing; it stays read-only.
+the digest is unavailable for now: say so plainly, point the person to
+the usage skill's setup remedy (`ct librarian set --tier
+<prefix>=chunks-only`), and write nothing. Nothing is recorded while
+the tier is missing, so this pointer repeats until the tier is
+configured — that is the point. The digest itself configures nothing;
+it stays read-only.
 
 The record carries three fields and nothing else — it is opaque
 bookmark state (IDs and dates only, never knowledge claims, never
@@ -54,8 +57,8 @@ titles) — written in this exact three-line `key: value` shape so every
 port parses the same bookmark:
 
     last_digest_at: 2026-12-06
-    cursor: 1733467200001
-    ids: clog_abc123, prop_def456
+    cursor: 1796576400000
+    ids: fact_abc123, prop_def456
 
 (`cursor` is the epoch-ms `since_ms` for the next read; `ids` is a
 comma-separated list, empty when nothing has been reported yet.)
@@ -64,8 +67,9 @@ comma-separated list, empty when nothing has been reported yet.)
   local time) of the last day a digest actually fired.
 - **`cursor`** — the contradiction cursor (`since_ms` value for the
   next read).
-- **`ids`** — the signature-queue IDs (`fact_id` / `proposal_id`) the
-  last fired digest reported.
+- **`ids`** — the signature-queue IDs (`fact_id` / `proposal_id`) as
+  of the last attempt that wrote the record — a fired digest or a
+  genuine nothing-new skip, either of which rewrites the field.
 
 Read the record by direct path. Never find it through CT recall or
 search — the working-memory tier ages out of search, and the bookmark
@@ -76,6 +80,9 @@ is missing or unreadable, treat the attempt as a first-ever baseline
 
 ## The attempt, in order
 
+0. **Tier gate.** Confirm the working-memory folder is tiered
+   `chunks-only` (the check above). Missing tier → say the setup
+   remedy and stop: no reads, no writes.
 1. **Same-day gate.** If the record's `last_digest_at` is today's
    local date, stop. No reads, no writes, no digest. New contradictions
    that arrived this morning are reported tomorrow.
@@ -96,9 +103,12 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    exceed 10 pages, stop, report the newest page as a catch-up baseline
    (say plainly "older unreported rows were not summarized" — never an
    exact total, never an invented count), and advance the cursor over
-   what you delivered. A first-ever
-   baseline reads the newest page only — it is the headline, not a
-   backfill. An empty window leaves the cursor unchanged.
+   what you delivered. A first-ever baseline pages the same way: the
+   newest page is the headline, and the same 10-page bound applies —
+   if older unreported rows sit behind the bound, say plainly that
+   older rows were not summarized, and advance the cursor over what
+   you delivered; never leave a backlog silently dropped. An empty
+   window leaves the cursor unchanged.
 4. **The signature half.** The queue has no timestamps, so "new" is
    identity diffing: an item is new when its ID is not in the record's
    `ids`. An unsigned item carried over from yesterday is not new.
@@ -108,8 +118,11 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    - **Fired** (either side has something new): deliver the digest, then
      write the record — `last_digest_at` = today, `cursor` =
      `max_seen_created_at + 1` over the window you fully read (over
-     what you delivered on the catch-up path; from the first page on a
-     first-ever baseline; unchanged when the window was empty),
+     what you delivered on the catch-up path and on a first-ever
+     baseline; unchanged when the window was empty — but a first-ever
+     attempt firing on signatures alone has no earlier cursor, so it
+     writes `cursor` = the epoch-ms time of the read: no write ever
+     leaves `cursor` blank or undefined),
      `ids` = the current queue's IDs. The digest may still mention the
      carry-over unsigned count.
    - **Genuine nothing-new skip**: rewrite ONLY the `ids` field from the
@@ -121,9 +134,11 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      same folder). Other sessions and ports share this bookmark; a
      same-instant race can at worst double-fire one digest — accepted,
      the rule caps the rhythm, it does not promise exactly-once.
-   - A first-ever attempt that finds nothing new still writes the
-     record: `last_digest_at` = today, empty `ids`, `cursor` = the
-     epoch-ms time the empty read ran.
+   - A first-ever attempt always leaves a complete record: nothing
+     new → `last_digest_at` = today, empty `ids`, `cursor` = the
+     epoch-ms time the empty read ran; fired on signatures alone (the
+     contradiction window was empty) → `last_digest_at` = today, the
+     fired `ids`, `cursor` = the epoch-ms time of the read.
 
 ## What the digest says
 

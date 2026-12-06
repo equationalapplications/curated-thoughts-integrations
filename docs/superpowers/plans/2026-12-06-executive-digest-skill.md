@@ -63,9 +63,10 @@ for hermes, deepseek, openclaw, opencode — byte-identical bodies
 7. What it never does: no signing, no reversal, no mutation (app-only),
    sizing points at the INTENT rule-14 dial.
 
-**Gate — WALKED, outcomes recorded (impl rung-3 fold).** The seven-case
-walkthrough (spec test plan item 5, amended to eight cases by the impl
-ladder) was walked against the frozen text; the deciding text and outcome
+**Gate — WALKED, outcomes recorded (impl rung-3 fold; case (i) added by
+the T3 cycle-1 fold).** The case walkthrough (spec test plan item 5,
+amended to eight cases by the impl ladder and nine by the T3 cycle-1
+fold) was walked against the frozen text; the deciding text and outcome
 per case:
 
 - (a) empty window + unchanged set → skip; cursor/date unchanged; `ids`
@@ -86,9 +87,15 @@ per case:
   page, label "older unreported rows were not summarized" (no count —
   impl rung-3 amendment), cursor advanced over what was delivered
   (step 3 bound).
-- (h) working-memory folder not `chunks-only` → skip quietly, point the
-  person at the usage skill's setup remedy; the digest configures
-  nothing (bookmark-record section, impl rung-3 fold).
+- (h) working-memory folder not `chunks-only` → say so plainly, point
+  the person at the usage skill's setup remedy, write nothing; the
+  pointer repeats until the tier is configured (bookmark-record
+  section + attempt step 0, T3 cycle-1 fold m1).
+- (i) first-ever attempt, signatures new, contradiction window empty →
+  fires; `cursor` = the epoch-ms time of the read, so the record never
+  carries a blank cursor — a blank would read as an unreadable record,
+  discard the carried `ids`, and re-fire the same items daily (T3
+  cycle-1 fold M1).
 
 Every case is decidable from the shipped text alone.
 
@@ -146,5 +153,9 @@ the port's existing `usage/SKILL.md` head). No other body edits.
 
 ## Deviations
 
-(None yet — append as they occur; every deviation from the spec is a
-STOP-and-fold, not a local fix.)
+(None during implementation — every deviation from the spec is a
+STOP-and-fold, not a local fix. Recorded in-PR spec amendments: the
+impl-ladder rungs folded cursor/catch-up/tier-missing wording into the
+spec (rung receipts in the LEDGER); the T3 cycle-1 review fold amended
+the first-ever cursor rule and added an owner question under the
+spec's Open questions (T3 receipts in the LEDGER).)
