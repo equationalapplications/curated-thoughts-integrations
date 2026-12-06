@@ -924,6 +924,13 @@ def _gateway_record(home=None):
         pid = rec["pid"]
         if not isinstance(rec, dict) or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             return None
+        if os.name == "nt":
+            # os.kill(pid, 0) on Windows calls TerminateProcess and would
+            # KILL the target. Windows is out of observable scope.
+            return None
+        hh = rec.get("hermes_home")
+        if hh is not None and str(Path(hh).resolve()) != str(base.resolve()):
+            return None
         os.kill(pid, 0)
     except PermissionError:
         pass  # process exists, owned by someone else
@@ -968,7 +975,12 @@ def _ps_start_epoch(pid):
         out = subprocess.run(
             ["ps", "-p", str(int(pid)), "-o", "lstart="],
             capture_output=True, text=True, timeout=5,
-            env={"LC_ALL": "C", "PATH": os.environ.get("PATH", "")},
+            env={
+                "LC_ALL": "C", "PATH": os.environ.get("PATH", ""),
+                # keep TZ so ps and time.mktime agree on the zone; omit when
+                # unset (TZ="" would mean UTC to ps but system-local to mktime)
+                **({"TZ": os.environ["TZ"]} if "TZ" in os.environ else {}),
+            },
         )
         if out.returncode != 0:
             return None

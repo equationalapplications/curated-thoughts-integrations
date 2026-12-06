@@ -65,6 +65,16 @@ class GatewayRecordTests(_Base):
         rec = ct_doctor._gateway_record(self.home)
         self.assertEqual(rec["pid"], os.getpid())
 
+    def test_hermes_home_mismatch_rejected(self):
+        _write_gateway(self.home, hermes_home=str(self.home / "elsewhere"))
+        self.assertIsNone(ct_doctor._gateway_record(self.home))
+
+    def test_hermes_home_missing_key_tolerated(self):
+        rec = _write_gateway(self.home)
+        del rec["hermes_home"]
+        (self.home / "gateway.pid").write_text(json.dumps(rec))
+        self.assertIsNotNone(ct_doctor._gateway_record(self.home))
+
     def test_env_default_home(self):
         _write_gateway(self.home)
         old = os.environ.get("HERMES_HOME")
