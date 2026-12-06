@@ -18,7 +18,9 @@ from ct_registry_evidence import evidence_path, record  # noqa: E402
 
 
 def _alive_supported():
-    return os.path.exists("/proc/self/stat")
+    # Mirror the writer's _pid_alive: os.kill probing works on posix (macOS
+    # included), not on Windows.
+    return os.name != "nt"
 
 
 class TestEvidence(unittest.TestCase):
@@ -122,7 +124,8 @@ class TestEvidence(unittest.TestCase):
         _maybe_trim(path)
         lines = path.read_text().splitlines()
         self.assertEqual(len(lines), 101 if _alive_supported() else 100)
-        self.assertEqual(json.loads(lines[0])["skills"], ["mine"])
+        if _alive_supported():
+            self.assertEqual(json.loads(lines[0])["skills"], ["mine"])
 
     def test_concurrent_process_appends_keep_all_lines(self):
         import subprocess
