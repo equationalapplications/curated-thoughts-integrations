@@ -177,6 +177,7 @@ def _transform_tool_result(**kwargs):
 
 def register(ctx):
     """Hermes plugin entry point. Called exactly once at startup."""
+    registered = []
     for skill in SKILLS:
         skill_md = PLUGIN_ROOT / "skills" / skill / "SKILL.md"
         if not skill_md.is_file():
@@ -186,6 +187,7 @@ def register(ctx):
             # register_skill requires a Path (it calls path.exists()); the
             # skills/ SKILL.md paths are built as Paths above — pass as-is.
             ctx.register_skill(skill, skill_md)
+            registered.append(f"{ctx.manifest.name}:{skill}")
         except Exception:  # pragma: no cover - host API variance
             logger.warning("curated-thoughts: could not register skill %s", skill, exc_info=True)
 
@@ -222,3 +224,16 @@ def register(ctx):
             logger.warning(
                 "curated-thoughts: could not register wisdom section", exc_info=True
             )
+
+    # Registration evidence (spec: upgrade-liveness). Fail-safe by contract.
+    try:
+        import ct_registry_evidence
+
+        ct_registry_evidence.record(
+            plugin_path=PLUGIN_ROOT,
+            plugin_name=ctx.manifest.name,
+            version=ctx.manifest.version,  # loader-parsed manifest, never a module constant
+            skills=registered,
+        )
+    except Exception:  # pragma: no cover - fail-safe by contract
+        logger.warning("curated-thoughts: registration evidence failed", exc_info=True)

@@ -1,0 +1,83 @@
+"""Registration evidence writer (spec: upgrade-liveness, Design 1).
+
+Fail-safe contract: record() NEVER raises. Any failure is logged at WARNING
+and swallowed, so evidence can never break plugin registration.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+
+logger = logging.getLogger("curated-thoughts.evidence")
+_DIR = "ct-plugin-evidence"
+_FILE = "registrations.jsonl"
+_TRIM_KEEP, _TRIM_OVER = 100, 150
+_LOCK = threading.Lock()
+
+
+def _hermes_home() -> Path:
+    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+
+
+def evidence_path(home=None) -> Path:
+    base = Path(home) if home else _hermes_home()
+    return base / "cache" / _DIR / _FILE
+
+
+def _proc_start_ticks():
+    """Raw /proc/self/stat field 22 (clock ticks); None where /proc is absent."""
+    try:
+        with open("/proc/self/stat", "rb") as f:
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except Exception:
+        return None
+
+
+def _maybe_trim(path: Path) -> None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return
+    if len(lines) <= _TRIM_OVER:
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(lines[-_TRIM_KEEP:])
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def record(plugin_path, plugin_name, version, skills, *, home=None) -> None:
+    """Append one registration-evidence line. Best-effort: never raises."""
+    try:
+        base = Path(home) if home else _hermes_home()
+        path = evidence_path(base)
+        d = path.parent
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(d, 0o700)
+        entry = {
+            "ts": time.time(),
+            "pid": os.getpid(),
+            "pid_start": _proc_start_ticks(),
+            "home": str(base.resolve()),
+            "plugin_path": str(Path(plugin_path).resolve()),
+            "version": str(version),
+            "skills": sorted(str(s) for s in skills),
+        }
+        with _LOCK:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+            _maybe_trim(path)
+    except Exception:
+        logger.warning("registration-evidence write failed", exc_info=True)
