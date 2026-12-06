@@ -267,6 +267,73 @@ class RegistryLivenessTests(_Base):
         self.assertEqual(r.status, ct_doctor.PASS)
         self.assertIn("rule 6", r.detail)
 
+    def test_rule4_uses_config_of_resolved_home(self):
+        prof = self.home / "profile"
+        _write_gateway(prof)
+        # ambient config (patched HERMES_CONFIG) does NOT enable the plugin
+        self._cfg.write_text("plugins:\n  enabled:\n    - other\n")
+        (prof / "config.yaml").write_text("plugins:\n  enabled:\n    - curated-thoughts\n")
+        self.epoch = self.MT - 100
+        old = os.environ.pop("HERMES_CONFIG", None)
+        if old is not None:
+            self.addCleanup(os.environ.__setitem__, "HERMES_CONFIG", old)
+        r = ct_doctor.check_registry_liveness(
+            env={"HERMES_HOME": str(prof)}, plugin_dir=self.plugin)
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("rule 4", r.detail)
+
+    def test_explicit_hermes_config_override_kept(self):
+        prof = self.home / "profile"
+        _write_gateway(prof)
+        (prof / "config.yaml").write_text("plugins:\n  enabled:\n    - curated-thoughts\n")
+        other = self.home / "other.yaml"
+        other.write_text("plugins:\n  enabled:\n    - nope\n")
+        self.epoch = self.MT - 100
+        r = ct_doctor.check_registry_liveness(
+            env={"HERMES_HOME": str(prof), "HERMES_CONFIG": str(other)},
+            plugin_dir=self.plugin)
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 6", r.detail)
+
+    def test_rule7_unreadable_epoch_enabled_warns(self):
+        old = ct_doctor._ps_start_epoch
+        ct_doctor._ps_start_epoch = lambda pid: None
+        self.addCleanup(setattr, ct_doctor, "_ps_start_epoch", old)
+        self.epoch = None
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertEqual(r.hint, ct_doctor.REGISTRY_HINT)
+
+    def test_rule7_unreadable_epoch_not_enabled_passes(self):
+        old = ct_doctor._ps_start_epoch
+        ct_doctor._ps_start_epoch = lambda pid: None
+        self.addCleanup(setattr, ct_doctor, "_ps_start_epoch", old)
+        self.epoch = None
+        self._cfg.write_text("plugins:\n  enabled:\n    - other\n")
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 6", r.detail)
+
+    def test_none_record_version_is_mismatch(self):
+        _write_evidence(self.home, [self._r(version=None)])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.FAIL)
+        self.assertIn("rule 3", r.detail)
+
+    def test_none_both_versions_is_mismatch(self):
+        (self.plugin / "plugin.yaml").write_text("name: demo\n")
+        os.utime(self.plugin / "plugin.yaml", (self.MT, self.MT))
+        _write_evidence(self.home, [self._r(version=None)])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.FAIL)
+        self.assertIn("version", r.detail)
+
+    def test_evidence_reuses_passed_record(self):
+        _write_evidence(self.home, [self._r()])
+        (self.home / "gateway.pid").unlink()
+        got = ct_doctor._latest_evidence(self.home, self.plugin, record=self.rec)
+        self.assertIsNotNone(got)
+
     def test_latest_record_decides(self):
         _write_evidence(self.home, [self._r(ts=self.MT - 5), self._r()])
         self.assertEqual(self._run().status, ct_doctor.PASS)

@@ -989,10 +989,13 @@ def _ps_start_epoch(pid):
         return None
 
 
-def _latest_evidence(home=None, plugin_path=None):
-    """Latest registration-evidence record from the live gateway process."""
+def _latest_evidence(home=None, plugin_path=None, record=None):
+    """Latest registration-evidence record from the live gateway process.
+
+    `record` is an already-loaded gateway record (avoids a second read).
+    """
     base = _resolved_home(home)
-    rec = _gateway_record(base)
+    rec = record if record is not None else _gateway_record(base)
     if rec is None:
         return None
     plugin = str(
@@ -1078,14 +1081,15 @@ def check_registry_liveness(env=None, plugin_dir=None):
     `plugin_dir` defaults to the installed plugin; it is the test seam.
     """
     nm = "registry-liveness"
-    home = _resolved_home((env or {}).get("HERMES_HOME") if env else None)
+    home = _resolved_home((env or {}).get("HERMES_HOME"))
     pdir = Path(plugin_dir) if plugin_dir else Path(__file__).resolve().parents[1]
-    if _gateway_record(home) is None:
+    gw = _gateway_record(home)
+    if gw is None:
         return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
                            "nothing to go stale; a new gateway loads current files")
     linux = os.path.exists("/proc/self/stat")
     mtime = _load_bearing_mtime(pdir)
-    ev = _latest_evidence(home, pdir)
+    ev = _latest_evidence(home, pdir, record=gw)
     if ev is not None:
         version, skills = _on_disk_registry(pdir)
         bad = []
@@ -1095,7 +1099,7 @@ def check_registry_liveness(env=None, plugin_dir=None):
             ts_ok = False
         if not ts_ok:
             bad.append("ts older than newest plugin file")
-        if ev.get("version") != version:
+        if version is None or ev.get("version") is None or ev.get("version") != version:
             bad.append(f"version {ev.get('version')!r} != on-disk {version!r}")
         ev_skills = ev.get("skills")
         if not isinstance(ev_skills, list) or set(ev_skills) != skills:
@@ -1112,18 +1116,25 @@ def check_registry_liveness(env=None, plugin_dir=None):
             nm, WARN if pid_only else FAIL,
             "rule 3: live registry predates current files — " + "; ".join(bad) + cap,
             REGISTRY_HINT)
-    gw = _gateway_record(home)
     epoch = (_gateway_start_epoch(gw, home) if linux else None)
     if epoch is None:
         epoch = _ps_start_epoch(gw["pid"])
+    cfg_env = _merged_env(env)
+    cfg_override = cfg_env.get("HERMES_CONFIG")
+    cfg_path = Path(cfg_override) if cfg_override else home / "config.yaml"
+    text = _read_text_file(cfg_path)
+    enabled = text is not None and _plugin_listed_under_enabled(text)
     if epoch is None:
+        if not enabled:
+            return CheckResult(nm, PASS, "rule 6: gateway start time unreadable but "
+                               "plugin is not enabled; the hermes-registration "
+                               "check owns enablement")
         return CheckResult(nm, WARN, "no registration evidence and gateway start "
                            "time unreadable: registry unverifiable", REGISTRY_HINT)
     if epoch >= mtime:
         return CheckResult(nm, PASS, "rule 5: no evidence, but gateway started after "
                            "the newest plugin file (boot-time load covered it)")
-    text = _read_text_file(HERMES_CONFIG)
-    if text is not None and _plugin_listed_under_enabled(text):
+    if enabled:
         return CheckResult(
             nm, WARN,
             "rule 4: gateway predates plugin files and no registration evidence "
