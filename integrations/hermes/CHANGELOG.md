@@ -1,5 +1,9 @@
 # Changelog — Hermes Agent integration
 
+All notable changes to `integrations/hermes/` are recorded here. This file is
+the source of the GitHub Release body for every `hermes-v*` tag, so the heading
+format below is load-bearing: `## <version> — <date>`.
+
 ## 0.14.0 — 2026-12-06
 
 ### Added
@@ -15,10 +19,6 @@
 - Installer: on an upgrade-shaped install the Done output teaches the
   verified reload (disable && enable) and the doctor verify.
 
-
-All notable changes to `integrations/hermes/` are recorded here. This file is
-the source of the GitHub Release body for every `hermes-v*` tag, so the heading
-format below is load-bearing: `## <version> — <date>`.
 
 ## 0.13.0 — 2026-12-06
 
