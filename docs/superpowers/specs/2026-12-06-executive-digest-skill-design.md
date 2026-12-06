@@ -210,23 +210,32 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     record the attempt started from, the attempt restarts from its
     first step (step 0, the tier gate) — restoring older recorded IDs
     would make a reappearing item look already-reported, a missed
-    announcement (CR r1 fold). A first-ever baseline write is
-    skip-class: on a lost race it discards and restarts — nothing was
-    delivered. A FIRED write never restarts: it reapplies onto the
-    fresh copy (date = today, ids = the UNION of the fresh copy's ids
-    and the queue IDs the delivered digest covered, cursor = the LATER
-    of the fresh cursor and its own) — a fired write that restarted
-    could deliver the same digest twice in a row when the other writer
-    was a skip or a first-ever baseline (no digest day stops it), and
-    would leave the delivered rows unrecorded. The ids union errs only
-    one way: an item that left the queue while two sessions raced and
-    later returns may be treated as already-reported — narrow,
-    accepted, the same family as the same-instant double-fire (T4
-    cycle-2 M2). The atomic temp file carries a unique stem with the
-    `.tmp` suffix (e.g. `executive-digest-state.<epoch-ms>.md.tmp`) so
-    racing writers cannot clobber each other's temp; CT's vault walker
-    excludes `.tmp`-suffixed names [CT, walk_vault.rs] — the transient
-    is never ingested.
+    announcement (CR r1 fold). A first-ever attempt that found nothing
+    new (no digest delivered) is skip-class on a lost race: discard
+    and restart; a first-ever attempt that FIRED is a fired write and
+    reapplies (T4 cycle-3 M1 — an unscoped "baseline is skip-class"
+    rule would have restarted a delivered digest). A FIRED write never
+    restarts: it reapplies onto the fresh copy (date = today, ids =
+    the UNION of the fresh copy's ids and the queue IDs the delivered
+    digest covered, cursor = the LATER of the fresh cursor and its
+    own) — a fired write that restarted could deliver the same digest
+    twice in a row when the other writer was a skip or a nothing-new
+    baseline (no digest day stops it), and would leave the delivered
+    rows unrecorded. The ids union errs only one way: an item that
+    left the queue while two sessions raced and later returns may be
+    treated as already-reported. That omission is accepted here and
+    only here — a fired write cannot restart, the stale IDs are purged
+    at the next writing attempt, and a carried-over item still shows
+    in the unsigned count the digest mentions (T4 cycle-2 M2, scoped
+    by T4 cycle-3 m3: this is an omission residual, not the
+    duplicate-delivery family). The atomic temp file carries a unique
+    stem with the `.tmp` suffix — epoch-seconds plus a per-process
+    discriminator (e.g.
+    `executive-digest-state.<epoch-seconds>-<pid>.md.tmp`), since the
+    portable clock has second resolution — so racing writers cannot
+    clobber each other's temp; CT's vault walker excludes
+    `.tmp`-suffixed names [CT, walk_vault.rs] — the transient is never
+    ingested.
     Sessions and ports share the bookmark, and two
     attempts racing inside the same instant remain possible; the
     accepted residual is one duplicate digest on a day two sessions
@@ -268,8 +277,8 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   known size — at most 2,000 rows over 10 pages — and if exhaustion
   paging would exceed 10 pages, the attempt stops, reports everything
   it read — the newest page in full, the older delivered pages
-  compactly (counts and titles, no full bodies) — as a catch-up
-  baseline (labeled as such —
+  compactly (counts of the rows read and their titles, no further
+  detail) — as a catch-up baseline (labeled as such —
   "older unreported rows were not summarized", never an exact total or
   an invented count), and advances the cursor over what was delivered.
   The backlog after a gap is stale history, not
@@ -569,7 +578,7 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    on the updated ops skill (the installer's previous-content
    recognition remains an open design decision, flagged for the owner).
 12. **T4 cycle-1 folds (2026-12-06, Fable whole-branch, $2.48, cap
-   $3.00).** M1: the CR-r1 stale-write guard had been extended to fired
+   $3.00; its clock and temp-file pins superseded by item 13).** M1: the CR-r1 stale-write guard had been extended to fired
    writes as a restart — wrong: a fired write that restarts can deliver
    the same digest twice in a row (the other writer may have been a
    skip or a first-ever baseline, so no digest day stops the restart)

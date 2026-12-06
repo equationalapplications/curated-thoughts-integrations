@@ -70,7 +70,9 @@ both time values from the system clock — never estimate or guess them:
 a guessed future cursor silently suppresses contradictions until that
 time. For epoch-ms, run `date +%s` and append three zeros
 (`$(date +%s)000` — GNU's `%N` is not portable to macOS) and check the
-result is 13 digits; if it is not, do not write it. For the date, use
+result is 13 digits; if it is not, re-run the command once and, if it
+still is not, skip the write quietly — a malformed cursor is never
+recorded. For the date, use
 `date +%F`.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
@@ -87,8 +89,7 @@ result is 13 digits; if it is not, do not write it. For the date, use
 Read the record by direct path. Never find it through CT recall or
 search — the working-memory tier ages out of search, and the bookmark
 must not depend on search. Your own bookmark is your own scratch
-state, not brain truth; the spec's Alignment section records how this
-sits with rule 7. If the record
+state, not brain truth. If the record
 is missing or unreadable, treat the attempt as a first-ever baseline
 (the cost is one repeated digest, never a wrong fact).
 
@@ -120,10 +121,11 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    `limit` (200) so the bound is a known size — at most 2,000 rows over
    10 pages. Bound: if paging would
    exceed 10 pages, stop, report everything you read — the newest page
-   in full, the older delivered pages compactly (counts and titles, no
-   full bodies) — as a catch-up baseline (say plainly "older unreported rows
-   were not summarized" — never an
-   exact total, never an invented count), and advance the cursor over
+   in full, the older delivered pages compactly (counts of the rows
+   you read and their titles, no further detail) — as a catch-up
+   baseline (say plainly "older unreported rows
+   were not summarized" — never an exact total of what you did not
+   read, never an invented count), and advance the cursor over
    what you delivered. A first-ever baseline pages the same way: the
    newest page is the headline and the older delivered pages follow it,
    and the same 10-page bound applies —
@@ -155,7 +157,7 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    - Every write re-reads the record from disk first and applies onto
      that fresh copy, then writes atomically (temp file + rename in the
      same folder — name the temp file with a unique stem and the
-     `.tmp` suffix, e.g. `executive-digest-state.<epoch-ms>.md.tmp`,
+     `.tmp` suffix, e.g. `executive-digest-state.<epoch-seconds>-<pid>.md.tmp`,
      unique per write so two racing writers cannot clobber each
      other's temp; CT's vault walker excludes `.tmp`-suffixed names,
      so the transient is never ingested). If the fresh copy
@@ -165,19 +167,22 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      discard your conclusions and restart the attempt from step 0 —
      restoring older `ids` makes a reappearing item look
      already-reported (a missed announcement, not an accepted race).
-     A first-ever baseline write is skip-class: on a lost race,
-     discard and restart — nothing was delivered. A FIRED write never
-     restarts: reapply it onto the fresh copy — `last_digest_at` =
-     today, `ids` = the UNION of the fresh copy's `ids` and the queue
+     A first-ever attempt that found nothing new (no digest delivered)
+     is skip-class on a lost race: discard and restart. A first-ever
+     attempt that FIRED is a FIRED write and reapplies. A FIRED write
+     never restarts: reapply it onto the fresh copy — `last_digest_at`
+     = today, `ids` = the UNION of the fresh copy's `ids` and the queue
      IDs your delivered digest covered, `cursor` = whichever is LATER
      of the fresh copy's cursor and your own computed cursor — and
      write. The union errs only one way: an item that left the queue
      while two sessions raced and later returns may be treated as
-     already-reported — narrow, accepted, the same family as the
-     same-instant double-fire. Restarting instead could deliver the
-     same digest twice in a row (if the other writer was a skip or a
-     first-ever baseline, the same-day gate would not stop the
-     restart), and it would leave your delivered rows unrecorded.
+     already-reported. That omission is accepted here and only here —
+     a fired write cannot restart, the stale IDs are purged at the
+     next writing attempt, and a carried-over item still shows in the
+     unsigned count the digest mentions. Restarting instead could
+     deliver the same digest twice in a row (if the other writer was a
+     skip or a nothing-new baseline, the same-day gate would not stop
+     the restart), and it would leave your delivered rows unrecorded.
      Other sessions and ports share this bookmark; a same-instant race
      can at worst double-fire one digest — accepted, the rule caps the
      rhythm, it does not promise exactly-once.

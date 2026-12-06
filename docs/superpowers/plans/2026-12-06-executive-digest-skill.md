@@ -100,16 +100,19 @@ outcome per case:
 - (j) the record changed since the attempt started → depends on the
   write: a SKIP write discards its conclusions and restarts from
   step 0 (the tier gate — the skill's "step 0" and the spec's "first
-  step" are the same step); a first-ever baseline write is
-  skip-class (nothing delivered → discard and restart); a FIRED
-  write never restarts — it reapplies onto the fresh copy
-  (`last_digest_at` = today, `ids` = the UNION of the fresh copy's
-  `ids` and the queue IDs the delivered digest covered, `cursor` =
-  the later of the two cursors) and writes, so there is no immediate
-  re-delivery and the delivered rows stay recorded; the union's one
-  error (a raced leave-and-return item may look already-reported) is
-  an accepted residual (write-safety bullet + spec write-safety
-  paragraph, CR r1 + T4 cycle-1/2 folds).
+  step" are the same step); a first-ever attempt that found nothing
+  new is skip-class (no digest delivered → discard and restart),
+  while a first-ever attempt that FIRED is a fired write and
+  reapplies; a FIRED write never restarts — it reapplies onto the
+  fresh copy (`last_digest_at` = today, `ids` = the UNION of the
+  fresh copy's `ids` and the queue IDs the delivered digest covered,
+  `cursor` = the later of the two cursors) and writes, so there is no
+  immediate re-delivery and the delivered rows stay recorded; the
+  union's one error (a raced leave-and-return item may look
+  already-reported) is an accepted omission residual — scoped to this
+  arm, since a fired write cannot restart and the item still shows in
+  the carry-over count (write-safety bullet + spec write-safety
+  paragraph, CR r1 + T4 cycle-1/2/3 folds).
 - (k) first-ever attempt, nothing new anywhere → the record carries
   `cursor` (taken just before the empty read) and empty `ids` but NO
   `last_digest_at` line, so the same-day gate stays open and a later
