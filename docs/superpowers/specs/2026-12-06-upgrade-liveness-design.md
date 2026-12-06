@@ -88,7 +88,8 @@ the installed trees; the spec's first job was resolving them.
   liveness with `os.kill(pid, 0)` plus an exact `start_time` ==
   field-22 match (both sides raw jiffies, same kernel).
 - **Force rediscovery re-executes the plugin `__init__.py` from disk —
-  and the plugin must self-evict its sibling script modules.**
+  but sibling script modules survive it, so script changes are
+  detected by CONTENT HASH, not by reload.**
   `hermes_cli/plugins_loader.py::_load_directory_module` evicts the
   plugin module and every `module_name.*` submodule from `sys.modules`
   on every load (the comment names "an earlier force reload" as a
@@ -98,14 +99,18 @@ the installed trees; the spec's first job was resolving them.
   ct_status`, `ct_wisdom`, `ct_wisdom_live`, `ct_registry_evidence`,
   …) — those names are NOT `module_name.*`, so they SURVIVE the
   eviction and a disable→enable reload keeps serving the OLD sibling
-  code (T4 stage-close M1, 2026-12-06). Consequence, binding: at
-  `__init__.py` exec time the plugin pops every `sys.modules` entry
-  whose `__file__` resolves under its own `scripts/` directory, so the
-  lazy imports that follow load fresh from disk and the taught
-  disable→enable reload is sufficient for script-changing upgrades
-  too. Consequence for `register()`: version from the manifest the
-  loader passes (re-parsed from `plugin.yaml` fresh every load) — never
-  a module-level constant.
+  code (T4 stage-close M1, 2026-12-06). A self-eviction at exec time
+  was tried and REVERTED the same day: it resets module state
+  mid-process (10 test regressions) and splits the live gateway between
+  held references and fresh instances. BINDING design instead: the
+  evidence record carries `script_hashes` (a `{relative path: sha256}`
+  map over `scripts/*.py` + `__init__.py`), and the doctor treats a
+  hash mismatch as script-code staleness — rule 3 FAIL with a
+  RESTART-only hint, because the taught cycle genuinely cannot refresh
+  those modules; skills-only upgrades (hashes unchanged) keep the
+  cycle hint. Consequence for `register()`: version from the manifest
+  the loader passes (re-parsed from `plugin.yaml` fresh every load) —
+  never a module-level constant.
 - This machine right now is the exact false-positive case for a naive
   check: the gateway started 2026-12-05 10:15, the plugin files were
   written 2026-12-06 10:58, and the live registry IS fresh (an 11:29
