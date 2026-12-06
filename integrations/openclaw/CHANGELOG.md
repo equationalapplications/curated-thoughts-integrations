@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 — 2026-12-06
+
+### Added
+
+- Doctor check `config-credentials`: warns when the `curated-thoughts`
+  config entry holds a literal credential. Reporting is redacted: it never
+  shows any part of a value (issue #132).
+
 ## 0.9.0 — 2026-12-06
 
 - Added: the `curated-thoughts-executive` skill beside the existing four

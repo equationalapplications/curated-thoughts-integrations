@@ -4,6 +4,21 @@ All notable changes to `integrations/hermes/` are recorded here. This file is
 the source of the GitHub Release body for every `hermes-v*` tag, so the heading
 format below is load-bearing: `## <version> — <date>`.
 
+## 0.15.0 — 2026-12-06
+
+### Added
+
+- Doctor check `config-credentials`: warns when the host config holds a
+  literal credential. Reporting is redacted: it names the config path,
+  server key and entry name, never any part of a value (issue #132).
+
+### Changed
+
+- The installer's skill-collision check now runs in two passes: the
+  top-level plugin-named paths, then a recursive search of the skills
+  directory that matches skills by their frontmatter `name:` and skips
+  the install destination (`DEST_DIR`). It still only warns (issue #133).
+
 ## 0.14.0 — 2026-12-06
 
 ### Added

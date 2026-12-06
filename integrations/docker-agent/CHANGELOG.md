@@ -3,6 +3,14 @@
 All notable changes to this integration. Versions follow SemVer; tags are
 `docker-agent-v<version>`.
 
+## 0.5.0 — 2026-12-06
+
+### Added
+
+- Doctor check `config-credentials`: warns when the host config holds a
+  literal credential. Reporting is redacted: it never shows any part of a
+  value (issue #132).
+
 ## 0.4.2 — 2026-12-06
 
 - Carrier-only bump: the shared `ct_doctor.py` gained the Hermes

@@ -4,6 +4,14 @@ All notable changes to `integrations/claude-code/` are recorded here. This file
 is the source of the GitHub Release body for every `claude-code-v*` tag, so the
 heading format below is load-bearing: `## <version> — <date>`.
 
+## 0.11.0 — 2026-12-06
+
+### Added
+
+- Doctor check `config-credentials`: warns when the host config holds a
+  literal credential. Reporting is redacted: it never shows any part of a
+  value (issue #132).
+
 ## 0.10.1 — 2026-12-06
 
 - Carrier-only bump: the shared `ct_doctor.py` gained the Hermes

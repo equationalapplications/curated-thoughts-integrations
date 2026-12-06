@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.0 — 2026-12-06
+
+### Added
+
+- Doctor check `config-credentials`: warns when the host config holds a
+  literal credential. Reporting is redacted: it never shows any part of a
+  value (issue #132).
+
 ## 0.12.0 — 2026-12-06
 
 - Added: the `curated-thoughts-executive` skill beside the existing four
