@@ -135,8 +135,9 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     window leaves the
     cursor unchanged — there is no `max_seen` to advance from. A
     first-ever digest (no record on disk) runs with no `since_ms` and
-    pages the same way as any other read — newest page as the headline,
-    then backward under the same 10-page bound, reporting plainly that
+    pages the same way as any other read — newest page as the headline
+    with its older delivered pages following in the digest, then
+    backward under the same 10-page bound, reporting plainly that
     older rows were not summarized if the bound stops the paging (the
     backlog is capped, never silently dropped; T3 cycle-1 fold) — and
     stores `max_seen_created_at + 1` over what it delivered; if that
@@ -209,11 +210,17 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     record the attempt started from, the attempt restarts from its
     first step (step 0, the tier gate) — restoring older recorded IDs
     would make a reappearing item look already-reported, a missed
-    announcement (CR r1 fold). The guard covers fired writes too: a
-    digest delivered before a lost write race may be reported again the
-    next day when the restart stops at the same-day gate — accepted
-    residual, the once-a-day rule caps the rhythm and the re-report is
-    never a wrong fact (T3 cycle-3 fold).
+    announcement (CR r1 fold). A FIRED write never restarts: it
+    reapplies onto the fresh copy (date = today, ids = the live queue,
+    cursor = the LATER of the fresh cursor and its own) — a fired write
+    that restarted could deliver the same digest twice in a row when
+    the other writer was a skip or a first-ever baseline (no digest day
+    stops it), and would leave the delivered rows unrecorded; the
+    reapply keeps them recorded (T4 cycle-1 M1, superseding the T3
+    cycle-3 restart-for-all-writes wording). The atomic temp file is
+    named `executive-digest-state.md.tmp` — CT's vault walker excludes
+    `.tmp`-suffixed names [CT, walk_vault.rs] — so the transient is
+    never ingested.
     Sessions and ports share the bookmark, and two
     attempts racing inside the same instant remain possible; the
     accepted residual is one duplicate digest on a day two sessions
@@ -251,10 +258,13 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   contradiction volume, so exhaustion paging is a small local read —
   but the window runs from the stored cursor to now, so after a long
   gap (machine off, record lost, vacation) it is not. **Backlog bound:**
-  if exhaustion paging would exceed 10 pages, the attempt stops, reports
-  the newest page as a catch-up baseline (labeled as such — "older
-  unreported rows were not summarized", never an exact total or an
-  invented count), and advances the cursor over what was delivered. The backlog after a gap is stale history, not
+  the skill pins the tool's default `limit` (200), so the bound is a
+  known size — at most 2,000 rows over 10 pages — and if exhaustion
+  paging would exceed 10 pages, the attempt stops, reports EVERYTHING
+  it read, newest page first, as a catch-up baseline (labeled as such —
+  "older unreported rows were not summarized", never an exact total or
+  an invented count), and advances the cursor over what was delivered.
+  The backlog after a gap is stale history, not
   owed news; the honest label keeps D3 intact.
 - **What it says:** a short digest — the new contradiction rows' verdicts
   with target and incoming titles, and the pending-signature queue's
@@ -325,7 +335,10 @@ Files:
   the new skill.
 - `README.md` — the skills bullet and any per-port skill enumerations
   gain the fifth skill; **the per-port version rows** move to the new
-  minors; the plan re-checks the exact rows the #97 lane touched.
+  minors; the plan re-checks the exact rows the #97 lane touched. The
+  README also gains a Company in a Box tutorial link (owner-requested
+  in-thread 2026-12-06; outside the original file list, added by owner
+  direction).
 
 docker-agent is untouched: it ships no skills (PR #121 / #123 precedent).
 In-branch bumps are intentional (plan D8 ship-PR pattern, #117 precedent):
@@ -375,7 +388,16 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    folder not `chunks-only` → say so plainly, point the person at the
    usage skill's setup remedy, and write nothing — the pointer repeats
    until the tier is configured (impl rung-3 fold, reworded by the T3
-   cycle-1 fold). Each case's outcome
+   cycle-1 fold); (i) first-ever attempt, signatures new, contradiction
+   window empty → fires, `cursor` = the read-start time, the record
+   never carries a blank cursor (T3 cycle-1 fold); (j) the record
+   changed since the attempt started → a SKIP write discards its
+   conclusions and restarts from step 0, a FIRED write reapplies onto
+   the fresh copy (`cursor` = the later of the two cursors) — never a
+   stale skip, never an immediate re-delivery (CR r1 + T4 cycle-1
+   folds); (k) first-ever, nothing new → baseline record with no
+   `last_digest_at` line, the same-day gate stays open (CR r1 fold).
+   Each case's outcome
    must be derivable from the skill text alone — any case the text
    cannot decide is a text defect.
 6. **Releases.** After merge, five `*-v*` tags per the
@@ -386,14 +408,19 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 ## Alignment with INTENT.md
 
 - **Rule 7 (integrations never write to the brain, and only use CT's
-  commands).** The digest reads through CT's own read-only surface; D1's
-  record is a working-memory file, not a brain write, and no mutation
-  surface is named or improvised. The record is read by direct path
-  because it is the agent's own bookmark, not brain state — rule 7's
-  "never reads vault files that CT hasn't ingested yet" guards trusting
-  un-ingested content as brain truth, which the bookmark never is; the
-  skill states this and the missing-record → first-ever baseline
-  fallback explicitly (rung-2 fold).
+  commands) — STATED INTERPRETATION, owner ruling pending (Open
+  questions).** The digest reads through CT's own read-only surface;
+  D1's record is a working-memory file, not a brain write, and no
+  mutation surface is named or improvised. The record's by-path read,
+  the brain's `config.json` read, and the `ct wisdom` CLI fallback sit
+  OUTSIDE rule 7's enumerated read surface as written; this lane reads
+  rule 7 as guarding integration CODE's trust of un-ingested vault
+  content (the bookmark is the agent's own state, not brain truth) —
+  an interpretation that entered at spec rung 2, after D1 was approved,
+  and goes to the owner at the merge ask per AGENTS.md rule 2. On
+  approval this bullet records the ruling; on rejection the skill's
+  read paths change before merge. Shipped precedent: the usage skill
+  already reads `config.json` and writes records by path.
 - **Rule 13 (the human is the last rung).** Signing and reversal stay
   app-only; the skill says so explicitly.
 - **Rule 14 (the owner decides how much reaches them).** Sizing points at
@@ -467,7 +494,8 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    corrected with the 10-page catch-up exception (the window runs from
    the stored cursor to now, not from yesterday); empty-window cursor
    left unchanged; test-plan numbering fixed and the walkthrough grown
-   to seven cases.
+   to seven cases (historical at rung-2; later folds grew it to eleven —
+   items 10-12).
 9. **Rung-3 folds (2026-12-06, haiku depth-max).** (a) The record is
    pinned to a confirmed chunks-only folder and declared opaque bookmark
    state (IDs and dates only — never knowledge claims, never stored
@@ -528,6 +556,31 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    changelog documents the manual resolution for the installer conflict
    on the updated ops skill (the installer's previous-content
    recognition remains an open design decision, flagged for the owner).
+12. **T4 cycle-1 folds (2026-12-06, Fable whole-branch, $2.48, cap
+   $3.00).** M1: the CR-r1 stale-write guard had been extended to fired
+   writes as a restart — wrong: a fired write that restarts can deliver
+   the same digest twice in a row (the other writer may have been a
+   skip or a first-ever baseline, so no digest day stops the restart)
+   and leaves the delivered rows unrecorded. Folded: skip writes
+   restart from step 0; a fired write never restarts — it reapplies
+   onto the fresh copy (`cursor` = the LATER of the fresh cursor and
+   its own). M2: the Alignment section now states the rule-7 reading as
+   a declared interpretation with the owner ruling pending (AGENTS.md
+   rule 2), resolved at the merge ask. Minors folded: clock-source pin
+   (`date +%s%3N`, never estimate), "§A-1" replaced with the usage
+   skill's "Where things go", temp file pinned to
+   `executive-digest-state.md.tmp` (CT walker excludes `.tmp` names,
+   verified live), fired-arm cursor wording aligned, `limit` pinned to
+   the 200 default with the report-everything rule, "both surfaces"
+   reworded, spec walkthrough case list synced to eleven + item 8
+   marked historical, hermes registration-test docstring "four"→"five",
+   README tutorial link added to §3's file list. Declined with
+   receipts: `item_ids` storage (queue.rs:683 — "a routed proposal
+   carries exactly one item (W4)", so the outer key IS the identity),
+   ops-skill one-word revert (would re-introduce the impl rung-2 stale
+   "four" sweep). Noted for the owner: nothing schedules an attempt
+   (frontmatter-trigger only) and the tier pointer repeats — both
+   deliberate per spec, now disclosed.
 
 ## Open questions
 

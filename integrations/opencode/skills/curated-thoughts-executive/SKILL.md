@@ -43,8 +43,8 @@ Curated Thoughts skills teach reads, writes, deposits, and areas.
 
 Keep ONE record at `executive-digest-state.md` inside the vault's
 configured working-memory folder (config-first, per the usage skill's
-§A-1: the folder configured as working memory, default
-`documents/records/`). Before writing there, confirm the folder is
+"Where things go" section: the folder configured as working memory,
+default `documents/records/`). Before writing there, confirm the folder is
 tiered `chunks-only` in the brain's `config.json` (the usage skill's
 untiered-fallback check) — CT extracts nothing from a chunks-only tier,
 so this bookmark never becomes brain content. If the tier is missing,
@@ -65,7 +65,11 @@ port parses the same bookmark:
     ids: fact_abc123, prop_def456
 
 (`cursor` is the epoch-ms `since_ms` for the next read; `ids` is a
-comma-separated list, empty when nothing has been reported yet.)
+comma-separated list, empty when nothing has been reported yet. Take
+both time values from the system clock — `date +%s%3N` gives epoch-ms,
+`date +%F` the local calendar date; never estimate or guess them, a
+guessed future cursor would silently suppress contradictions until
+that time.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
   local time) of the last day a digest actually fired. A record from an
@@ -94,9 +98,10 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    local date, stop. No reads, no writes, no digest. New contradictions
    that arrived this morning are reported tomorrow. A missing
    `last_digest_at` line means nothing has fired today — continue.
-2. **Both reads.** Read the contradiction window and the signature
-   queue (both surfaces). If either read fails or times out, skip
-   quietly and leave the record untouched.
+2. **Both reads.** Read both: the contradiction window and the
+   signature queue, each through whichever surface is live (MCP tool
+   or CLI fallback — never both for the same read). If either read
+   fails or times out, skip quietly and leave the record untouched.
 3. **The contradiction window.** `since_ms` = the record's `cursor`
    (absent on a first-ever baseline). CT applies `since_ms` inclusively
    (`created_at >= since_ms`), and the record stores
@@ -107,12 +112,16 @@ is missing or unreadable, treat the attempt as a first-ever baseline
    row's `created_at` and `id` until a page comes back short — and
    EVERY page carries the same `since_ms` (the stored cursor) alongside
    them, or rows older than the cursor leak back in as "new". Advance
-   the cursor only over a fully read window. Bound: if paging would
-   exceed 10 pages, stop, report the newest page as a catch-up baseline
-   (say plainly "older unreported rows were not summarized" — never an
+   the cursor only over a fully read window. Use the tool's default
+   `limit` (200) so the bound is a known size — at most 2,000 rows over
+   10 pages. Bound: if paging would
+   exceed 10 pages, stop, report EVERYTHING you read, newest page
+   first, as a catch-up baseline (say plainly "older unreported rows
+   were not summarized" — never an
    exact total, never an invented count), and advance the cursor over
    what you delivered. A first-ever baseline pages the same way: the
-   newest page is the headline, and the same 10-page bound applies —
+   newest page is the headline and the older delivered pages follow it,
+   and the same 10-page bound applies —
    if older unreported rows sit behind the bound, say plainly that
    older rows were not summarized, and advance the cursor over what
    you delivered; never leave a backlog silently dropped. An empty
@@ -129,7 +138,8 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      what you delivered on the catch-up path and on a first-ever
      baseline; unchanged when the window was empty — but a first-ever
      attempt firing on signatures alone has no earlier cursor, so it
-     writes `cursor` = the epoch-ms time of the read: no write ever
+     writes `cursor` = the epoch-ms time taken just before the read
+     starts: no write ever
      leaves `cursor` blank or undefined),
      `ids` = the current queue's IDs. The digest may still mention the
      carry-over unsigned count.
@@ -139,17 +149,22 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      `last_digest_at` untouched.
    - Every write re-reads the record from disk first and applies onto
      that fresh copy, then writes atomically (temp file + rename in the
-     same folder). If the fresh copy differs from the record you read
-     at the start of the attempt, someone else wrote while you worked:
-     discard your conclusions and restart the attempt from step 0 — a
-     skip decided from a stale queue observation must never be written,
-     because restoring older `ids` makes a reappearing item look
+     same folder — name the temp file `executive-digest-state.md.tmp`:
+     CT's vault walker excludes `.tmp`-suffixed names, verified live
+     [CT], so the transient is never ingested). If the fresh copy
+     differs from the record you read at the start of the attempt,
+     someone else wrote while you worked, and what you do next depends
+     on the write. A SKIP write never carries a stale observation:
+     discard your conclusions and restart the attempt from step 0 —
+     restoring older `ids` makes a reappearing item look
      already-reported (a missed announcement, not an accepted race).
-     This guard covers fired writes too: if your digest was already
-     delivered and the write loses the race, the restart stops at the
-     same-day gate and your delivered rows may be reported again
-     tomorrow — accepted, the rule caps the rhythm and never states a
-     wrong fact.
+     A FIRED write never restarts: reapply it onto the fresh copy —
+     `last_digest_at` = today, `ids` = the live queue, `cursor` =
+     whichever is LATER of the fresh copy's cursor and your own
+     computed cursor — and write. Restarting after delivering could
+     deliver the same digest twice in a row (if the other writer was a
+     skip or a first-ever baseline, the same-day gate would not stop
+     the restart), and it would leave your delivered rows unrecorded.
      Other sessions and ports share this bookmark; a same-instant race
      can at worst double-fire one digest — accepted, the rule caps the
      rhythm, it does not promise exactly-once.

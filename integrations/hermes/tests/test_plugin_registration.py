@@ -2,7 +2,7 @@
 """Registration tests for the hermes plugin entry point (__init__.py.register).
 
 The shipped-skills install test proves the SKILL.md files LAND on disk; this
-module proves register() actually hands all four to the host (the T1.5-r1
+module proves register() actually hands all five to the host (the T1.5-r1
 review BLOCKER: a SKILLS-tuple omission would silently ship a skill no
 session can invoke).
 
