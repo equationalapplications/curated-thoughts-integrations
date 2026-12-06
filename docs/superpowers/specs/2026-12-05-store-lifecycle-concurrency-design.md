@@ -438,7 +438,11 @@ For each of the two hook files it parses the AST and asserts:
    one such line.
 2. No expression of the form `load_store(...) or new_store(...)` exists.
    No `if <x> is None: <x> = new_store(...)` follows a `load_store`
-   assignment.
+   assignment **unless the same function also handles the `INVALID`
+   sentinel** (amended per the implemented D7 test + owner-accepted
+   reading: an ABSENT store may become `new_store` — that is the D1
+   table's own A3/A6/A8/C4 design — provided the function distinguishes
+   `INVALID` from absent, per D2).
 3. Both files define `StoreUnreadable`, and their `load_store` refer to
    `_READ_TRIES` and `_READ_RETRY_WAIT`.
 
