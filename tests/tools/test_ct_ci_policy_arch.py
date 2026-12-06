@@ -47,6 +47,9 @@ class TestThirdPartyImports(unittest.TestCase):
         self.assertEqual(scan("import _compat_generated\n"), [])
 
 
+    def test_registry_evidence_sibling_import_passes(self):
+        self.assertEqual(scan("import ct_registry_evidence\n"), [])
+
 class TestDirectBrainAccess(unittest.TestCase):
     def test_sqlite3_import_fails_without_declared_exemption(self):
         problems = scan("import sqlite3\n")

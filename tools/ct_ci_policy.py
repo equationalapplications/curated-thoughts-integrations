@@ -209,6 +209,7 @@ STDLIB_ALLOWLIST = frozenset(sys.stdlib_module_names) | {
     "ct_ledger",
     "ct_wisdom_live",
     "ct_tool_dedup",
+    "ct_registry_evidence",  # hermes registration-evidence writer/reader (upgrade-liveness)
     "ct_wisdom_activity",  # shared autonomous-work activity builder
     "ct_wisdom_activity_delivery",  # hermes-only delivery over the shared builder
     "ct_wisdom_verbose",  # opt-in verbose recorder (shared Hermes/Claude Code)

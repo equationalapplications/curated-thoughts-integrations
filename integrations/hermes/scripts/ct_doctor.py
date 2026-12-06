@@ -34,7 +34,9 @@ import os
 import re
 import subprocess
 import sys
+# >>> harness-specific: registry-liveness-import
 import time
+# <<< harness-specific: registry-liveness-import
 import unittest
 from pathlib import Path
 
@@ -1707,7 +1709,9 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     # against, and probing dpkg-query here would emit a third WARN on top
     # of sidecar-binary + sidecar-mcp for the same defect.
     results.append(check_version_compat(None if gated else path, tool_count=tool_count, gated=gated))
+# >>> harness-specific: registry-liveness-run
     results.append(check_registry_liveness(env=merged))
+# <<< harness-specific: registry-liveness-run
     return results
 
 
