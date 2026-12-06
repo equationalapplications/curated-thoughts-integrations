@@ -7,7 +7,7 @@ three #440 consumer-handoff folds (msgs 1579084777783566428 +
 after the T1.5 ladder. Review ladders converged (T3 ×3 + T4 ×3 + final
 Opus delta APPROVE WITH NITS); owner issued a **conditional GO to
 merge** 2026-12-06 (msg 1579131595611443203) with all five merge-ask
-disclosures ruled (addendum item 14) — merge gated on the full CI
+disclosures ruled (addendum item 15) — merge gated on the full CI
 matrix finishing green and CodeRabbit's re-review adjudicating clean.
 **Branch:** spec/124-executive-digest
 **Issue:** #124 (Part of #98 — items 4-5, the digest half)
@@ -618,20 +618,18 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    `[CT]` provenance tags removed from agent-facing skill text
    (receipts live in the spec). Residual `§A-1` references swept; the
    skill's page-size wording aligned to the pinned 200-row limit.
+14. **T4 cycle-3 + final-delta folds (2026-12-06).** T4 cycle 3
+   ($1.197): skip-class scoped to nothing-new baselines (a fired
+   first-ever reapplies); temp stem epoch-seconds + pid; the union
+   residual relabeled an omission with its scoping justification;
+   clock-failure outcome stated; catch-up counts scoped to rows read;
+   item 12 pointer added. Final Opus delta APPROVE WITH NITS ($0.33):
+   a malformed clock never unrecords a delivered digest (fired writes
+   still save date + ids union); missing fresh-copy values count as
+   empty; temp create + rename in one command. Full receipts in the
+   LEDGER's T4 + final-delta rows.
 
-## Open questions
-
-None. The rule-7 interpretation question was **ruled by the owner
-2026-12-06** (Discord msg 1579131595611443203): confirmed compliant —
-rule 7 governs integration code and prohibits brain writes or direct
-`brain.db` access; the skill's bookmark read, `config.json` lookup,
-and CLI fallback are compliant (recorded in the Alignment section and
-addendum item 14).
-
-Everything else was ruled on #98 (2026-11-13 + 2026-12-04); the read
-surface exists and is pinned above; D1 (approved), D2, and D3 compose
-existing, shipped mechanisms only.
-14. **Owner rulings at the merge ask (2026-12-06, Discord msg
+15. **Owner rulings at the merge ask (2026-12-06, Discord msg
    1579131595611443203) — conditional GO to merge.** (1) D3
    supersession APPROVED — exact-count paging to exhaustion is
    strictly safer than truncating at "200+". (2) The +1-cursor
@@ -650,3 +648,16 @@ existing, shipped mechanisms only.
    pointer, README tutorial link) are fine as shipped. Merge method:
    merge commit (squash forbidden); five tags post-merge; #124 closes
    with the merge keyword.
+
+## Open questions
+
+None. The rule-7 interpretation question was **ruled by the owner
+2026-12-06** (Discord msg 1579131595611443203): confirmed compliant —
+rule 7 governs integration code and prohibits brain writes or direct
+`brain.db` access; the skill's bookmark read, `config.json` lookup,
+and CLI fallback are compliant (recorded in the Alignment section and
+addendum item 15).
+
+Everything else was ruled on #98 (2026-11-13 + 2026-12-04); the read
+surface exists and is pinned above; D1 (approved), D2, and D3 compose
+existing, shipped mechanisms only.

@@ -72,9 +72,10 @@ time. For epoch-ms, run `date +%s` and append three zeros
 result is 13 digits; if it is not, re-run the command once. If it
 still is not: on a SKIP-class write, skip the write quietly; on a
 FIRED write, still save `last_digest_at` and the `ids` union and keep
-the fresh copy's `cursor` (a malformed cursor is never recorded, but a
-delivered digest is never left unrecorded either — its re-delivery
-path stays closed). For the date, use
+the fresh copy's `cursor` if it has one, otherwise the cursor the
+attempt started from (a malformed clock value is never recorded as
+such, and a delivered digest is never left unrecorded either — its
+re-delivery path stays closed). For the date, use
 `date +%F`.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
@@ -161,8 +162,9 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      same folder — name the temp file with a unique stem and the
      `.tmp` suffix, e.g. `executive-digest-state.<epoch-seconds>-<pid>.md.tmp`,
      unique per write so two racing writers cannot clobber each
-     other's temp — create it and rename it in one command, so the
-     name is the same in both steps; CT's vault walker excludes
+     other's temp — compute the name once and reuse the same literal
+     string in both the write step and the rename step; CT's vault
+     walker excludes
      `.tmp`-suffixed names,
      so the transient is never ingested). If the fresh copy
      differs from the record you read at the start of the attempt,
