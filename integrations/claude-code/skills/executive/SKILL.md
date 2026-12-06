@@ -43,11 +43,24 @@ configured working-memory folder (config-first, per the usage skill's
 `documents/records/`). Before writing there, confirm the folder is
 tiered `chunks-only` in the brain's `config.json` (the usage skill's
 untiered-fallback check) — CT extracts nothing from a chunks-only tier,
-so this bookmark never becomes brain content.
+so this bookmark never becomes brain content. If the tier is missing,
+follow the usage skill's remedy — set it through CT's own command
+(`ct librarian set --tier <prefix>=chunks-only`; the age has no CLI
+setter, so ask the person to set `ingest.folder_ages`). If the tier
+cannot be confirmed or set, skip the digest quietly: a digest whose
+bookmark cannot persist would fire every session.
 
 The record carries three fields and nothing else — it is opaque
 bookmark state (IDs and dates only, never knowledge claims, never
-titles):
+titles) — written in this exact three-line `key: value` shape so every
+port parses the same bookmark:
+
+    last_digest_at: 2026-12-06
+    cursor: 1733467200001
+    ids: clog_abc123, prop_def456
+
+(`cursor` is the epoch-ms `since_ms` for the next read; `ids` is a
+comma-separated list, empty when nothing has been reported yet.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
   local time) of the last day a digest actually fired.

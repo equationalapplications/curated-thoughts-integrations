@@ -61,7 +61,7 @@ function skillSource(name: string): string {
 }
 
 describe('packaged skills', () => {
-  it('ships exactly the four skill directories', () => {
+  it('ships exactly the five skill directories', () => {
     expect(readdirSync(SKILLS_DIR).sort()).toEqual([...SKILL_NAMES].sort());
   });
 

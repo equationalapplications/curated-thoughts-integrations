@@ -78,7 +78,7 @@ apply_rc=$?
 check "apply exits 0 (rc=$apply_rc)" test "$apply_rc" -eq 0
 check 'payload entry installed' test -f "$PAYLOAD/lib/src/index.js"
 check 'loader file written' test -f "$LOADER"
-for s in curated-thoughts-usage curated-thoughts-ops curated-thoughts-sidecar curated-thoughts-areas; do
+for s in curated-thoughts-usage curated-thoughts-ops curated-thoughts-sidecar curated-thoughts-areas curated-thoughts-executive; do
   check "skill $s installed" test -f "$SKILLS_DIR/$s/SKILL.md"
 done
 check 'mcp entry in opencode.json' \

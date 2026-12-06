@@ -1,4 +1,4 @@
-"""Parity and content tests for the four shipped SKILL.md files.
+"""Parity and content tests for the five shipped SKILL.md files.
 
 Ported from `integrations/deepseek/tests/test_skills_content.ts`. The contract
 is not "the right words appear somewhere" -- it is that each skill **body is

@@ -524,7 +524,7 @@ export function apply(ctx: Context, config: Config): void {
     return decision;
   });
 
-  // (4) Skills. dsh skills are kebab-case Markdown; the four SKILL.md files
+  // (4) Skills. dsh skills are kebab-case Markdown; the five SKILL.md files
   // are ported verbatim from Hermes — the content is agent-generic and dsh
   // reads the same Markdown. Each is registered via the runtime skills
   // provider so dsh surfaces them in <available_skills>.

@@ -16,7 +16,7 @@ describe('openclaw.plugin.json (native manifest, pin 2026.10.3 field set)', () =
     expect(typeof manifest.configSchema).toBe('object');
   });
 
-  it('declares skill directories that contain all four skills', () => {
+  it('declares skill directories that contain all five skills', () => {
     expect(Array.isArray(manifest.skills)).toBe(true);
     for (const dir of manifest.skills as string[]) {
       for (const name of SKILLS) {

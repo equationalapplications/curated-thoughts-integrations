@@ -27,7 +27,8 @@ discipline.
   the file, command or search of a model step can bring one relevant fact
   before the next step. See [Autonomous-work delivery](#autonomous-work-delivery).
 - **Five skills** — `curated-thoughts-usage`, `curated-thoughts-ops`,
-  `curated-thoughts-sidecar`, `curated-thoughts-areas` (verbatim from
+  `curated-thoughts-sidecar`, `curated-thoughts-areas`,
+  `curated-thoughts-executive` (verbatim from
   Hermes).
 - **Doctor** — `node lib/scripts/ct_doctor.js check` runs the nine deep checks
   (sidecar binary / identity / MCP reachable / brain / vault / embedding

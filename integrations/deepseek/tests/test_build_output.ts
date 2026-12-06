@@ -65,6 +65,7 @@ describe.skipIf(!built)('build output layout', () => {
       'curated-thoughts-ops',
       'curated-thoughts-sidecar',
       'curated-thoughts-areas',
+      'curated-thoughts-executive',
     ]) {
       expect(
         existsSync(join(root, name, 'SKILL.md')),

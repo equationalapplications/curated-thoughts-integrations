@@ -129,6 +129,7 @@ class FreshInstallTests(InstallShTestCase):
         # Shipped skills make it over too.
         self.assertTrue((self.dest / "skills" / "curated-thoughts-usage" / "SKILL.md").is_file())
         self.assertTrue((self.dest / "skills" / "curated-thoughts-areas" / "SKILL.md").is_file())
+        self.assertTrue((self.dest / "skills" / "curated-thoughts-executive" / "SKILL.md").is_file())
         self.assertIn("copied plugin contents", proc.stdout)
         self.assertIn("creating:", proc.stdout)
 

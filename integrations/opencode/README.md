@@ -20,7 +20,8 @@ same doctor, same three-rule discipline.
   (0.4.0) while the agent works on its own, one fact keyed to the file,
   command or search it is working on. See [Intuitive Wisdom](#intuitive-wisdom) below.
 - **Five skills** — `curated-thoughts-usage`, `curated-thoughts-ops`,
-  `curated-thoughts-sidecar`, `curated-thoughts-areas` (ported from
+  `curated-thoughts-sidecar`, `curated-thoughts-areas`,
+  `curated-thoughts-executive` (ported from
   Hermes).
 - **Doctor** — `node lib/scripts/ct_doctor.js check` reads configuration and
   diagnoses the sidecar, brain, vault, and OpenCode registration. The doctor
