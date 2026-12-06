@@ -233,9 +233,15 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     discriminator (e.g.
     `executive-digest-state.<epoch-seconds>-<pid>.md.tmp`), since the
     portable clock has second resolution — so racing writers cannot
-    clobber each other's temp; CT's vault walker excludes
-    `.tmp`-suffixed names [CT, walk_vault.rs] — the transient is never
-    ingested.
+    clobber each other's temp — created and renamed in one command so
+    the name is stable across the two steps; CT's vault walker
+    excludes `.tmp`-suffixed names [CT, walk_vault.rs] — the transient
+    is never ingested. A missing value in the fresh copy counts as
+    empty (the later-of-the-two cursor is then the writer's own), and
+    a malformed clock value never kills a fired write's bookkeeping:
+    the date and ids union still save, the fresh cursor is kept — only
+    skip-class writes drop the write entirely (final Opus delta
+    APPROVE WITH NITS, minor 1).
     Sessions and ports share the bookmark, and two
     attempts racing inside the same instant remain possible; the
     accepted residual is one duplicate digest on a day two sessions

@@ -69,9 +69,12 @@ both time values from the system clock — never estimate or guess them:
 a guessed future cursor silently suppresses contradictions until that
 time. For epoch-ms, run `date +%s` and append three zeros
 (`$(date +%s)000` — GNU's `%N` is not portable to macOS) and check the
-result is 13 digits; if it is not, re-run the command once and, if it
-still is not, skip the write quietly — a malformed cursor is never
-recorded. For the date, use
+result is 13 digits; if it is not, re-run the command once. If it
+still is not: on a SKIP-class write, skip the write quietly; on a
+FIRED write, still save `last_digest_at` and the `ids` union and keep
+the fresh copy's `cursor` (a malformed cursor is never recorded, but a
+delivered digest is never left unrecorded either — its re-delivery
+path stays closed). For the date, use
 `date +%F`.)
 
 - **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
@@ -158,7 +161,9 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      same folder — name the temp file with a unique stem and the
      `.tmp` suffix, e.g. `executive-digest-state.<epoch-seconds>-<pid>.md.tmp`,
      unique per write so two racing writers cannot clobber each
-     other's temp; CT's vault walker excludes `.tmp`-suffixed names,
+     other's temp — create it and rename it in one command, so the
+     name is the same in both steps; CT's vault walker excludes
+     `.tmp`-suffixed names,
      so the transient is never ingested). If the fresh copy
      differs from the record you read at the start of the attempt,
      someone else wrote while you worked, and what you do next depends
@@ -182,6 +187,8 @@ is missing or unreadable, treat the attempt as a first-ever baseline
      deliver the same digest twice in a row (if the other writer was a
      skip or a nothing-new baseline, the same-day gate would not stop
      the restart), and it would leave your delivered rows unrecorded.
+     A missing value in the fresh copy counts as empty — the
+     later-of-the-two cursor is then simply your own.
      Other sessions and ports share this bookmark; a same-instant race
      can at worst double-fire one digest — accepted, the rule caps the
      rhythm, it does not promise exactly-once.
