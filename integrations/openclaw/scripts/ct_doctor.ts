@@ -1132,12 +1132,17 @@ export function checkConfigCredentials(
   }
   const root = (cfg ?? {}) as { mcp?: { servers?: Record<string, unknown> } | null };
   const found: string[] = [];
-  for (const [server, row] of Object.entries(root.mcp?.servers ?? {})) {
-    const vars = (row as { env?: Record<string, unknown> } | null)?.env ?? {};
-    for (const [entry, value] of Object.entries(vars)) {
-      if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
-        found.push(`${entry} (MCP server ${server})`);
-      }
+  // Spec pins this port's surface to the curated-thoughts server only
+  // (openclaw.json hosts third-party MCP servers whose literal keys are
+  // not ours to flag).
+  const row = (root.mcp?.servers ?? {})['curated-thoughts'] as
+    | { env?: Record<string, unknown> }
+    | null
+    | undefined;
+  const vars = row?.env ?? {};
+  for (const [entry, value] of Object.entries(vars)) {
+    if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
+      found.push(`${entry} (MCP server curated-thoughts)`);
     }
   }
   if (found.length === 0) return _pass(name, `no literal credentials in ${where}`);

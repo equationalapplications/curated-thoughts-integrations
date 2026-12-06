@@ -1170,14 +1170,14 @@ export function checkConfigCredentials(
   }
   if (root === null) return _pass(name, `skipped: no readable config at ${where}`);
   const found: string[] = [];
-  const servers = _isPlainObject(root.mcp) ? root.mcp : {};
-  for (const [server, row] of Object.entries(servers)) {
-    // OpenCode's key for a local server's env block is `environment`.
-    const vars = _isPlainObject(row) ? row.environment : undefined;
-    if (!_isPlainObject(vars)) continue;
+  // Spec pins this port's surface to the curated-thoughts MCP entry only.
+  const row = (_isPlainObject(root.mcp) ? root.mcp : {})[MCP_NAME];
+  // OpenCode's key for a local server's env block is `environment`.
+  const vars = _isPlainObject(row) ? row.environment : undefined;
+  if (_isPlainObject(vars)) {
     for (const [entry, value] of Object.entries(vars)) {
       if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
-        found.push(`${entry} (MCP server ${server})`);
+        found.push(`${entry} (MCP server ${MCP_NAME})`);
       }
     }
   }

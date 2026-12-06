@@ -16,7 +16,20 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function run(env: Record<string, string>) {
-  writeFileSync(config, '// JSON5\n' + JSON.stringify({ mcp: { servers: { alpha: { env } } } }));
+  writeFileSync(
+    config,
+    '// JSON5\n'
+      + JSON.stringify({
+        mcp: {
+          servers: {
+            'curated-thoughts': { env },
+            // Third-party servers are outside this port's pinned surface:
+            // a literal here must NOT warn.
+            alpha: { env: { OTHER_TOKEN: SECRET } },
+          },
+        },
+      }),
+  );
   return checkConfigCredentials({ OPENCLAW_CONFIG_PATH: config });
 }
 
@@ -28,7 +41,20 @@ describe('config-credentials', () => {
     expect(out).not.toContain(SECRET);
     expect(out).not.toContain('TESTFAKE');
     expect(out).toContain(config);
-    expect(out).toContain('SERVICE_TOKEN (MCP server alpha)');
+    expect(out).toContain('SERVICE_TOKEN (MCP server curated-thoughts)');
+  });
+
+  it('ignores literals under third-party servers', () => {
+    writeFileSync(
+      config,
+      '// JSON5\n'
+        + JSON.stringify({
+          mcp: { servers: { alpha: { env: { SERVICE_TOKEN: SECRET } } } },
+        }),
+    );
+    expect(
+      checkConfigCredentials({ OPENCLAW_CONFIG_PATH: config }).status,
+    ).toBe(PASS);
   });
 
   it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {

@@ -19,7 +19,15 @@ const env = () => ({ HOME: dir, XDG_CONFIG_HOME: dir });
 function run(file: string, environment: Record<string, string>) {
   writeFileSync(
     join(dir, 'opencode', file),
-    '// jsonc\n' + JSON.stringify({ mcp: { alpha: { environment } } }),
+    '// jsonc\n'
+      + JSON.stringify({
+        mcp: {
+          'curated-thoughts': { environment },
+          // Third-party servers are outside this port's pinned surface:
+          // a literal here must NOT warn.
+          alpha: { environment: { OTHER_TOKEN: SECRET } },
+        },
+      }),
   );
   return checkConfigCredentials(env());
 }
@@ -32,7 +40,18 @@ describe('config-credentials', () => {
     expect(out).not.toContain(SECRET);
     expect(out).not.toContain('TESTFAKE');
     expect(out).toContain(join(dir, 'opencode', file));
-    expect(out).toContain('SERVICE_TOKEN (MCP server alpha)');
+    expect(out).toContain('SERVICE_TOKEN (MCP server curated-thoughts)');
+  });
+
+  it('ignores literals under third-party servers', () => {
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.json'),
+      '// jsonc\n'
+        + JSON.stringify({
+          mcp: { alpha: { environment: { SERVICE_TOKEN: SECRET } } },
+        }),
+    );
+    expect(checkConfigCredentials(env()).status).toBe(PASS);
   });
 
   it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {
