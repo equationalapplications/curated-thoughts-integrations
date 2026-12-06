@@ -27,6 +27,17 @@ conversions, and owner folds live there and are normative).
 
 ## Global Constraints
 
+> **SUPERSEDED SKETCHES (T3 stage-close, 2026-12-06):** the
+> `_epoch_from`/conversion sketches below say
+> `btime + (uptime − start_time / SC_CLK_TCK)` — WRONG, superseded by
+> the spec's corrected `btime + start_time / SC_CLK_TCK` (uptime is
+> not involved; commit 3a2ec77 is the shipped truth). The Task 1
+> `evidence_path` sketch also drops the home path when `home` is
+> given — the shipped function returns `base / cache / ct-plugin-evidence /
+> registrations.jsonl` in both cases. Task 5's CHANGELOG entry ships
+> with the em-dash heading and sits below the intro (T3 MINOR 2).
+
+
 - Doctor and evidence writer: Python 3 stdlib only, no new deps.
 - The plugin never writes under `~/.hermes/plugins/`; evidence goes to
   `${HERMES_HOME}/cache/ct-plugin-evidence/registrations.jsonl` only.
