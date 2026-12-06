@@ -423,13 +423,13 @@ fi
 **Files:** `integrations/hermes/plugin.yaml` (0.13.0 → 0.14.0),
 `integrations/hermes/CHANGELOG.md`.
 
-- [ ] Step 1: bump `version:`; add a CHANGELOG entry describing the
+- [x] Step 1: bump `version:`; add a CHANGELOG entry describing the
       doctor check, the evidence records (where they land), and the
       installer hint — one sentence each, dated 2026-12-06.
-- [ ] Step 2: `grep -rn "0\.13\.0" integrations/hermes/ README*` — fix
+- [x] Step 2: `grep -rn "0\.13\.0" integrations/hermes/ README*` — fix
       only self-references of the plugin's own version that must track
       the release (leave tutorial/historical references).
-- [ ] Step 3: commit — `chore(hermes): 0.14.0 — upgrade-liveness`.
+- [x] Step 3: commit — `chore(hermes): 0.14.0 — upgrade-liveness`.
 
 ### Task 6: Live upgrade-path verification on this machine (owner-sanctioned)
 
