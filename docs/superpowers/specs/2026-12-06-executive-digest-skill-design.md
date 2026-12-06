@@ -4,7 +4,11 @@
 **Status:** Reviewed — owner approved D1's working-memory carrier and ordered
 three #440 consumer-handoff folds (msgs 1579084777783566428 +
 1579084785811333201, 2026-12-06; see the addendum). Implementation authorized
-after the T1.5 ladder.
+after the T1.5 ladder. Review ladders converged (T3 ×3 + T4 ×3 + final
+Opus delta APPROVE WITH NITS); owner issued a **conditional GO to
+merge** 2026-12-06 (msg 1579131595611443203) with all five merge-ask
+disclosures ruled (addendum item 14) — merge gated on the full CI
+matrix finishing green and CodeRabbit's re-review adjudicating clean.
 **Branch:** spec/124-executive-digest
 **Issue:** #124 (Part of #98 — items 4-5, the digest half)
 
@@ -431,23 +435,14 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 ## Alignment with INTENT.md
 
 - **Rule 7 (integrations never write to the brain, and only use CT's
-  commands) — STATED INTERPRETATION, owner ruling pending (Open
-  questions).** The digest reads through CT's own read-only surface;
+  commands) — OWNER RULED 2026-12-06 (Discord msg 1579131595611443203):
+  CONFIRMED.** Rule 7 governs integration code and prohibits brain
+  writes or direct `brain.db` access; agent-behavior skill text reading
+  its own working-memory bookmark, `config.json` (config-first path
+  lookup, per the usage skill precedent), and CT's own `ct wisdom` CLI
+  is compliant. The digest reads through CT's own read-only surface;
   D1's record is a working-memory file, not a brain write, and no
-  mutation surface is named or improvised. The record's by-path read,
-  the brain's `config.json` read, and the `ct wisdom` CLI fallback sit
-  OUTSIDE rule 7's enumerated read surface as written; this lane reads
-  rule 7 as guarding integration code's trust of un-ingested vault
-  content as brain truth, rather than enumerating every read an
-  agent-behavior skill may make of its own bookmark state (the bookmark
-  is the agent's own state, not brain truth) — an interpretation that
-  entered at spec rung 2, after D1 was approved, and goes to the owner
-  at the merge ask per AGENTS.md rule 2; that the ruling lands at
-  merge rather than before implementation is itself a stated
-  departure, disclosed here and in the merge ask. On
-  approval this bullet records the ruling; on rejection the skill's
-  read paths change before merge. Shipped precedent: the usage skill
-  already reads `config.json` and writes records by path.
+  mutation surface is named or improvised.
 - **Rule 13 (the human is the last rung).** Signing and reversal stay
   app-only; the skill says so explicitly.
 - **Rule 14 (the owner decides how much reaches them).** Sizing points at
@@ -626,15 +621,32 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 
 ## Open questions
 
-One, for the owner at the merge ask: the skill's bookmark handling
-reads outside INTENT rule 7's enumerated read surface — its own
-just-written record by path (before CT ingests it), the brain's
-`config.json` (the usage skill reads it too), and the `ct wisdom
-contradictions/signatures` CLI. The shipped reading is that rule 7
-guards integration code's trust of un-ingested vault content as brain truth, rather than enumerating every read agent-behavior
-skill text; this interpretation entered at spec T1.5 rung 2, after D1
-was approved, and needs an explicit owner ruling (AGENTS.md rule 2).
+None. The rule-7 interpretation question was **ruled by the owner
+2026-12-06** (Discord msg 1579131595611443203): confirmed compliant —
+rule 7 governs integration code and prohibits brain writes or direct
+`brain.db` access; the skill's bookmark read, `config.json` lookup,
+and CLI fallback are compliant (recorded in the Alignment section and
+addendum item 14).
 
 Everything else was ruled on #98 (2026-11-13 + 2026-12-04); the read
 surface exists and is pinned above; D1 (approved), D2, and D3 compose
 existing, shipped mechanisms only.
+14. **Owner rulings at the merge ask (2026-12-06, Discord msg
+   1579131595611443203) — conditional GO to merge.** (1) D3
+   supersession APPROVED — exact-count paging to exhaustion is
+   strictly safer than truncating at "200+". (2) The +1-cursor
+   same-millisecond residual ACCEPTED as documented (item 9). (3) The
+   ci.yml Hermes stub-host gate (4 → 5 skills) APPROVED. (4) The INTENT
+   rule-7 interpretation CONFIRMED: rule 7 governs integration code and
+   prohibits brain writes or direct `brain.db` access; agent-behavior
+   skill text reading its own working-memory bookmark, `config.json`
+   (config-first path lookup, per the usage skill precedent), and CT's
+   own `ct wisdom` CLI is compliant — recorded in the Alignment
+   section; Open questions is now empty. (5) The opencode installer
+   recognition gap and the optional reapply-union leave-and-return
+   residual ACCEPTED as documented for this PR — manual upgrade notes
+   suffice; #131 is not blocked on either. The other disclosed
+   behaviors (frontmatter-trigger-only attempts, repeating tier
+   pointer, README tutorial link) are fine as shipped. Merge method:
+   merge commit (squash forbidden); five tags post-merge; #124 closes
+   with the merge keyword.
