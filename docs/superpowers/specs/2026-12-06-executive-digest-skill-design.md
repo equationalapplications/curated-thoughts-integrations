@@ -111,18 +111,30 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     ruling 2026-11-13): an attempt whose `last_digest_at` is today skips
     entirely — no reads, no record write — even if new contradictions
     arrived since the morning's digest; tomorrow's attempt reports them.
+    The day is the machine's local calendar date (the person's working
+    day is local — the digest reports "where the owner works"), stored
+    as `YYYY-MM-DD`; a timezone or machine change shifts the rhythm by
+    at most one day, an accepted residual.
   - **The contradiction cursor.** `since_ms` set to the digest record's
     stored cursor value. The boundary is **inclusive**: CT's read applies
     `?1 IS NULL OR c.created_at >= ?1`
     (`src-tauri/src/db/contradiction.rs`, `contradiction::report` SQL
     WHERE clause [CT], verified live 2026-12-06), so the record stores
     **`max_seen_created_at + 1`** after the window has been fully read
-    (the advance rule is pinned below). An empty window leaves the
+    (the advance rule is pinned below). The +1 arithmetic is safe
+    because `created_at` is insertion time: `contradiction::append` is
+    "The only writer of the log. Append-only" and stamps `ms_now()` at
+    insert (`src-tauri/src/db/contradiction.rs` [CT], verified live
+    2026-12-06), so no row can land below the cursor after the cursor
+    passed it. An empty window leaves the
     cursor unchanged — there is no `max_seen` to advance from. A
     first-ever digest (no record on disk) runs with no `since_ms`, reads
     the newest page only — it is the headline baseline, not a backfill,
     so nothing below that first page is owed — and stores
-    `max_seen_created_at + 1` from it.
+    `max_seen_created_at + 1` from it; if that first-ever read finds
+    nothing new at all, the attempt still writes the record
+    (`last_digest_at` = today, empty set, cursor = the epoch-ms time the
+    empty read ran), so everything landing afterwards is genuinely new.
   - **The last-reported signature ID set.** The signature queue has no
     timestamps and no `since_ms` parameter (`curated_signature_list` /
     `ct wisdom signatures` return `fact_id` / `proposal_id`-keyed items
@@ -140,6 +152,16 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     explicitly. When the record is missing or unreadable, the attempt
     quietly becomes a first-ever baseline (the cost of a lost bookmark
     is one repeated digest, never a wrong fact).
+  - **The record never becomes brain content (rung-3 fold).** The record
+    is written only into a folder the usage skill's §A-1 untiered-
+    fallback check has confirmed as `chunks-only` — CT extracts nothing
+    from a chunks-only tier, and `folder_ages` only ages its chunks out
+    of search, never into Librarian extraction ([CT]; the same trap the
+    usage skill's untiered-fallback check exists for). Its content is
+    deliberately opaque bookmark state — IDs and dates only — never
+    knowledge claims, so even a mis-tiered folder would leak no
+    unvouched material worth extracting; the signature queue's titles
+    are listed in the delivered digest, not stored in the record.
   - **The record-write rule (rung-2 fold — no partial or mistimed
     writes).** Both reads must succeed before anything is written: if
     `curated_contradictions` or the signature listing fails or times
@@ -159,6 +181,17 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
     3. **Same-day skip** — no write at all (covered by the
        `last_digest_at` gate above; a same-day rewrite would silently
        absorb a reappeared item the person was never told about).
+    **Write safety (rung-3 fold):** every write re-reads the record from
+    disk first and applies onto the freshly read copy — a fired write
+    sets all three fields of that copy, a genuine-skip rewrite touches
+    only its set field — and lands as an atomic temp-file-plus-rename in
+    the same folder, so a concurrent attempt never observes a half-
+    written record. Sessions and ports share the bookmark, and two
+    attempts racing inside the same instant remain possible; the
+    accepted residual is one duplicate digest on a day two sessions
+    raced (the atomic write keeps the record consistent either way),
+    which the once-a-day rule tolerates — it caps the rhythm, it does
+    not promise exactly-once delivery.
   - **The skip rule combines both:** skip when the new-contradictions
     read is empty **and** the current signature ID set contains no IDs
     outside the recorded set — and never on the same day a digest
@@ -391,6 +424,22 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
    the stored cursor to now, not from yesterday); empty-window cursor
    left unchanged; test-plan numbering fixed and the walkthrough grown
    to seven cases.
+9. **Rung-3 folds (2026-12-06, haiku depth-max).** (a) The record is
+   pinned to a confirmed chunks-only folder and declared opaque bookmark
+   state (IDs, dates, a count — never knowledge claims, never stored
+   queue titles), so it can never enter the brain through ingestion;
+   `folder_ages` ages chunks out of search, never into Librarian
+   extraction ([CT]). (b) Write-safety contract: re-read before every
+   write, atomic temp+rename, and the accepted residual of one duplicate
+   digest when two sessions race in the same instant (the once-a-day
+   rule caps the rhythm; it is not an exactly-once promise). (c) The
+   +1 cursor arithmetic is pinned to `created_at` being insertion time
+   (`contradiction::append`, the log's only writer, stamps `ms_now()`
+   [CT]) — the rung's late-insert scenario cannot occur. (d) A
+   first-ever attempt that finds nothing new still writes the record
+   (date = today, empty set, cursor = the empty read's epoch-ms time).
+   (e) "Local date" pinned to the machine's local calendar date, the
+   timezone-change residual accepted (one shifted digest at most).
 
 ## Open questions
 
