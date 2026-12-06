@@ -108,15 +108,34 @@ the installed trees; the spec's first job was resolving them.
   hash mismatch as script-code staleness — rule 3 FAIL with a
   RESTART-only hint, because the taught cycle genuinely cannot refresh
   those modules; skills-only upgrades (hashes unchanged) keep the
-  cycle hint. `__init__.py` is EXCLUDED from the hash map (T3 delta-3
-  MINOR 1, 2026-12-06): a force reload re-executes it, so its staleness
-  is cycle-fixable and is already covered by the record-`ts` vs
-  load-bearing-mtime comparison. The writer itself being stale until a
-  restart (record-format evolution caveat, T3 delta-3 B1 note): records
+  cycle hint. SCOPE (T3 delta-4 M2, 2026-12-06): the hash map covers
+  only the modules the GATEWAY actually loads — the explicit list
+  derived from `__init__.py`'s imports (`ct_status`, `ct_wisdom`,
+  `ct_wisdom_live`, `ct_wisdom_activity_delivery`, `ct_tool_dedup`,
+  `ct_registry_evidence`) — NOT every `scripts/*.py`: hashing
+  CLI-side tools (`ct_doctor.py`, `ct_env.py`, `ct_ledger.py`,
+  `ct_preflight.py`, `ct_wisdom_log.py`, `ct_wisdom_verbose.py`) would
+  force a restart on nearly every release and undercut the ruled
+  cycle-as-primary fix. `__init__.py` is EXCLUDED from the hash map
+  (T3 delta-3 MINOR 1, 2026-12-06): a force reload re-executes it, so
+  its staleness is cycle-fixable and is already covered by the
+  record-`ts` vs load-bearing-mtime comparison.
+  FIRST-IMPORT SENTINEL (T3 delta-4 M1, 2026-12-06): at the evidence
+  module's import, if any gateway-loaded sibling was ALREADY in
+  `sys.modules` (a 0.13-era gateway's first post-upgrade cycle: the
+  fresh evidence import snapshots the NEW disk while those siblings
+  still run OLD code), the record's `script_hashes` is the sentinel
+  string `"unknown-preloaded"`, and the doctor returns WARN with the
+  restart hint — never a false PASS on exactly the upgrade path this
+  PR ships for. A gateway boot that loads the current evidence code
+  fresh records real hashes and can PASS. The writer itself being
+  stale until a restart (record-format evolution caveat): records
   written by an older cached writer carry no `script_hashes`, and the
-  doctor treats that as hash-unknown, never a false PASS. Consequence for `register()`: version from the manifest
-  the loader passes (re-parsed from `plugin.yaml` fresh every load) —
-  never a module-level constant.
+  doctor treats that as hash-unknown, never a false PASS.
+  Consequence for `register()`: version from the manifest the loader
+  passes (re-parsed from `plugin.yaml` fresh every load) — never
+  a module-level constant; when the context lacks a manifest, fall
+  back to reading `plugin.yaml` fresh (the plan's Task 1 fallback).
 - This machine right now is the exact false-positive case for a naive
   check: the gateway started 2026-12-05 10:15, the plugin files were
   written 2026-12-06 10:58, and the live registry IS fresh (an 11:29
