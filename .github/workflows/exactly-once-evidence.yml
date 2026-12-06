@@ -34,12 +34,12 @@ concurrency:
 jobs:
   evidence:
     # M2: least privilege and the D6 hard cap (GitHub's default job limit
-    # is 360 min). 45 min is the PER-DISPATCH cap: the D6 worst case of
+    # 75 min is the PER-DISPATCH cap: the D6 worst case of
     # 585 runner-minutes (<=405 Windows, plan Task 0 Step 3) covers a
     # dispatch PLUS a scheduled replay, not one run.
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -139,6 +139,12 @@ jobs:
         if: ${{ !cancelled() && steps.knobs.outcome == 'success' && (inputs.session_seeds == '' || inputs.sched_seeds == '') }}
         run: |
           python -m unittest discover -s tests -p "test_exactly_once_da.py" \
+            -k test_free_running_batches_exactly_once -v
+      - name: "Step 2b: Claude Code free-running lane (spec D5)"
+        if: ${{ !cancelled() && steps.knobs.outcome == 'success' && (inputs.session_seeds == '' || inputs.sched_seeds == '') }}
+        working-directory: integrations/claude-code
+        run: |
+          python -m unittest discover -s tests -p "test_exactly_once_cc.py" \
             -k test_free_running_batches_exactly_once -v
       - name: "Step 3: scheduled replay only (D5)"
         if: inputs.session_seeds != '' && inputs.sched_seeds != '' && matrix.mode == 'plain'

@@ -34,10 +34,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
 import re
+import threading
 import time
 
 import ct_wisdom_live
@@ -73,15 +75,48 @@ def session_key(session_id):
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
+_TEMP_COUNTER = itertools.count()
+
+
 def atomic_write(path, data):
-    """Write `data` as JSON to `path` via a temp file and os.replace."""
+    """Write `data` as JSON to `path` via a temp file and os.replace.
+
+    D3: the temp name is unique per attempt (pid + thread id + counter),
+    the temp handle is closed before the replace attempt (fold 4 — an
+    open local handle would fail MoveFileExW with a sharing violation on
+    Windows), and a Windows sharing/DELETE_PENDING ``PermissionError`` on
+    the replace is retried up to 5 tries with exponential backoff
+    (20/40/80/160 ms; third-party openers such as Defender and the
+    indexer cannot be serialized by the caller, and holds routinely
+    exceed the flat 100 ms the original schedule allowed). The temp is
+    best-effort removed on EVERY failed attempt (the retry writes a new
+    one) and on any non-retry failure the original error re-raises.
+    """
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False)
-    os.replace(tmp, path)
+    for attempt in range(5):
+        tmp = "%s.%d.%d.%d.tmp" % (
+            path, os.getpid(), threading.get_ident(), next(_TEMP_COUNTER))
+        try:
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False)
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt < 4:
+                time.sleep(0.02 * (2 ** attempt))
+                continue
+            raise
+        finally:
+            # D3.3: best-effort temp cleanup on EVERY failed attempt —
+            # a retry writes a brand-new temp, and after a successful
+            # replace this name no longer exists, so the removal is
+            # either real cleanup or a harmless ENOENT.
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _try_lock(fd):

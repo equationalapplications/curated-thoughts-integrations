@@ -27,14 +27,22 @@ Run: python3 -m unittest tests.test_exactly_once_cc -v
 
 from __future__ import annotations
 
+import builtins
+import contextlib
 import json
+import logging
 import os
 import random
+import re
 import sys
 import tempfile
+import threading
+import time
+import traceback
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "hooks"))
@@ -367,6 +375,439 @@ class TestExactlyOnceWithActivity(TestExactlyOnceClaudeCode):
         for event in ("compact", "clear_new_id", "clear_same_id", "resume", "turn",
                       "recall_main", "recall_sub", "act_main", "act_sub"):
             self.assertGreater(seen[event], 10, event)
+
+
+_FAILURE_RE = re.compile(
+    r"^wisdom-cc: (store io|live hook|activity hook|activity ct call|executed record"
+    r"|key release|store update) failed")
+
+
+@contextlib.contextmanager
+def captured_hook_failures():
+    """Claude Code copy of the widened detector (spec D4.4)."""
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            if _FAILURE_RE.match(record.getMessage()):
+                records.append(record)
+
+    handler = _Capture(level=logging.DEBUG)
+    old_level = cc.logger.level
+    cc.logger.addHandler(handler)
+    cc.logger.setLevel(logging.DEBUG)
+    try:
+        yield records
+    finally:
+        cc.logger.removeHandler(handler)
+        cc.logger.setLevel(old_level)
+
+
+def assert_no_failures(records):
+    if records:
+        raise AssertionError("lane failed: %d swallowed hook failure(s):\n%s" % (
+            len(records), "\n---\n".join(
+                r.getMessage() + "\n" + ("".join(traceback.format_exception(*r.exc_info))
+                                         if r.exc_info else "")
+                for r in records)))
+
+
+def _parse_free_sessions(raw):
+    n = int(raw)
+    if n < FreeRunningCC.SESSIONS:
+        raise ValueError("CT_EO_FREE_SESSIONS=%r is below the floor SESSIONS=%d"
+                         % (raw, FreeRunningCC.SESSIONS))
+    return n
+
+
+def _parse_free_contend(raw):
+    if raw not in ("0", "1"):
+        raise ValueError("CT_EO_FREE_CONTEND=%r is not '0' or '1'" % (raw,))
+    return raw == "1"
+
+
+def recall_blocks(ids):
+    return [{"type": "text", "text": json.dumps({
+        "wiki_entries": [{"id": f, "title": "T" + f, "text": "body " + f} for f in ids],
+        "code_chunks": [], "query": "q"})}]
+
+
+class CCEnv(unittest.TestCase):
+    """A temp data dir with CT faked by thread-safe, query-keyed answers."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.env = {"CLAUDE_PLUGIN_DATA": tmp.name, "HOME": tmp.name, "USER": "tester"}
+        os.makedirs(os.path.join(tmp.name, ".git"))
+        self.seed = 0
+        for mod, name, value in [
+            (ct_wisdom, "discover_ct", lambda env=None: ("/fake/ct", None)),
+            (ct_wisdom_live, "has_match_capability", lambda p: True),
+            (ct_wisdom_live, "match_wisdom", self.fake_match),
+            (ct_wisdom, "has_brief_capability", lambda p: True),
+            (ct_wisdom, "run_brief", lambda p, cwd: (ct_wisdom.Brief(
+                "repo", [("Tfact_00", "body", "fact_00", None, None)], "Covered: x"), None)),
+            (ct_wisdom, "recall_wiki", lambda p, q: ([], None)),
+        ]:
+            orig = getattr(mod, name)
+            setattr(mod, name, value)
+            self.addCleanup(setattr, mod, name, orig)
+        ct_wisdom_activity.reset_caches()
+        self.ddir = cc.data_dir(self.env)
+
+    def fake_match(self, path, text, max_n, exclude, kind=None, cwd=None):
+        rng = random.Random("%d:%s" % (self.seed, text))
+        entries = [item(f) for f in rng.sample(UNIVERSE, max_n)]
+        return {"entries": entries, "corrections": []}, None, kind is not None
+
+    def start(self, sid, source="startup"):
+        return cc.session_start({"session_id": sid, "hook_event_name": "SessionStart",
+                                 "source": source, "cwd": self.tmp}, env=self.env)
+
+    def prompt(self, sid):
+        return cc.handle({"session_id": sid, "prompt_id": sid + "-p",
+                          "hook_event_name": "UserPromptSubmit",
+                          "prompt": "question"}, env=self.env)
+
+    def recall(self, sid, ids):
+        return cc.handle({"session_id": sid, "hook_event_name": "PostToolUse",
+                          "tool_name": TOOL, "tool_response": recall_blocks(ids)}, env=self.env)
+
+    def read_call(self, sid, use_id="toolu_1"):
+        return {"session_id": sid, "hook_event_name": "PostToolUse", "cwd": self.tmp,
+                "tool_name": "Bash", "tool_input": {"command": "git status"},
+                "tool_use_id": use_id, "tool_response": {}}
+
+    def batch(self, sid, calls):
+        return cc.handle({"session_id": sid, "hook_event_name": "PostToolBatch",
+                          "cwd": self.tmp, "tool_calls": calls}, env=self.env)
+
+    def path(self, sid):
+        return cc.session_path(self.ddir, sid)
+
+    def disk(self, sid):
+        with open(self.path(sid), "rb") as handle:
+            return handle.read()
+
+    def store(self, sid):
+        return cc.load_store(self.ddir, sid)
+
+
+class FreeRunningCC(CCEnv):
+    """Spec D5: each batch's PostToolUse calls (and a concurrent
+    UserPromptSubmit) run on threads, then PostToolBatch."""
+
+    SESSIONS = 40
+    free_sessions = SESSIONS
+    contend = False
+
+    @classmethod
+    def setUpClass(cls):
+        raw = os.environ.get("CT_EO_FREE_SESSIONS")
+        cls.free_sessions = cls.SESSIONS if raw is None else _parse_free_sessions(raw)
+        raw = os.environ.get("CT_EO_FREE_CONTEND")
+        cls.contend = False if raw is None else _parse_free_contend(raw)
+
+    def run_threads(self, payloads, where):
+        results, errors, order = [None] * len(payloads), [], []
+
+        def run(i):
+            try:
+                results[i] = cc.handle(payloads[i], env=self.env)
+            except BaseException as exc:
+                errors.append((i, exc))
+            finally:
+                order.append(i)
+
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(len(payloads))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if errors:
+            raise AssertionError("%s: index %d raised %r; completion order %r"
+                                 % (where, errors[0][0], errors[0][1], order))
+        return results, order
+
+    def run_session(self, seed, seen):
+        self.seed = seed
+        rng = random.Random(seed)
+        sid, context, orders, uid = "free-%d" % seed, [], [], 0
+        block = self.start(sid)
+        if block:
+            context.append(("boot", block))
+        for step in range(rng.randint(2, 6)):
+            where = "seed %d step %d" % (seed, step)
+            calls = []
+            for _ in range(rng.randint(1, 4)):
+                uid += 1
+                call = self.read_call(sid, "toolu_%d" % uid)
+                if rng.random() < 0.5:
+                    call.update(tool_name=TOOL, tool_input={}, tool_response=recall_blocks(
+                        rng.sample(UNIVERSE, rng.randint(1, 4))))
+                else:
+                    call["tool_input"] = {"command": "make t%d" % uid}
+                calls.append(call)
+            payloads = list(calls)
+            if rng.random() < 0.6:
+                payloads.append({"session_id": sid, "prompt_id": "%s-%d" % (sid, step),
+                                 "hook_event_name": "UserPromptSubmit",
+                                 "prompt": "question %d" % step})
+            results, order = self.run_threads(payloads, where)
+            orders.append(order)
+            shown_calls = []
+            for payload, out in zip(payloads, results):
+                if payload["hook_event_name"] == "UserPromptSubmit":
+                    if out:
+                        seen["live"] += 1
+                        context.append(("live", out["hookSpecificOutput"]["additionalContext"]))
+                    continue
+                if payload["tool_name"] == TOOL:
+                    if out:
+                        seen["stub"] += 1
+                        payload = dict(payload, tool_response=out["hookSpecificOutput"]
+                                       ["updatedToolOutput"])
+                    context.append(("tool", payload["tool_response"]))
+                shown_calls.append(payload)
+            out = self.batch(sid, shown_calls)
+            if out:
+                seen["act"] += 1
+                context.append(("act", out["hookSpecificOutput"]["additionalContext"]))
+            dupes = {f: n for f, n in visible_counts(context).items() if n > 1}
+            self.assertEqual(dupes, {}, "%s completion orders %r" % (where, orders))
+
+    def test_free_running_batches_exactly_once(self):
+        t0 = time.monotonic()
+        old = sys.getswitchinterval()
+        mode = "contend" if self.contend else "plain"
+        seen = Counter()
+        try:
+            if self.contend:
+                sys.setswitchinterval(1e-5)
+            with captured_hook_failures() as failures:
+                for seed in range(self.free_sessions):
+                    try:
+                        self.run_session(seed, seen)
+                        assert_no_failures(failures)
+                    except Exception as exc:
+                        raise AssertionError("free-running lane failed: mode=%s seed=%d N=%d"
+                                             % (mode, seed, self.free_sessions)) from exc
+                    if (seed + 1) % 40 == 0:
+                        print("[progress] cc free-running mode=%s N=%d done=%d"
+                              % (mode, self.free_sessions, seed + 1))
+        finally:
+            sys.setswitchinterval(old)
+        for event in ("live", "stub", "act"):
+            self.assertGreater(seen[event], 0, event)
+        print("[coverage] cc test_free_running_batches_exactly_once: mode=%s sessions=%d "
+              "wall=%.2fs %s" % (mode, self.free_sessions, time.monotonic() - t0, dict(seen)))
+
+
+class KnobParseTestsCC(unittest.TestCase):
+    def test_free_sessions(self):
+        self.assertEqual(_parse_free_sessions("40"), 40)
+        self.assertEqual(_parse_free_sessions("400"), 400)
+        for bad in ("39", "x", ""):
+            with self.assertRaises(ValueError):
+                _parse_free_sessions(bad)
+
+    def test_free_contend(self):
+        self.assertFalse(_parse_free_contend("0"))
+        self.assertTrue(_parse_free_contend("1"))
+        for bad in ("", "yes", "2"):
+            with self.assertRaises(ValueError):
+                _parse_free_contend(bad)
+
+
+class StoreLifecycleTestsCC(CCEnv):
+    def put(self, sid, text):
+        with open(self.path(sid), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_every_read_is_locked_and_fallback_replays_block(self):
+        depth = threading.local()
+        real_locked, real_load, unlocked = cc.locked, cc.load_store, []
+
+        @contextlib.contextmanager
+        def counting(*a, **k):
+            with real_locked(*a, **k):
+                depth.n = getattr(depth, "n", 0) + 1
+                try:
+                    yield
+                finally:
+                    depth.n -= 1
+
+        def load(*a):
+            if not getattr(depth, "n", 0):
+                unlocked.append(traceback.extract_stack()[-2].lineno)
+            return real_load(*a)
+
+        with mock.patch.object(cc, "locked", counting), mock.patch.object(cc, "load_store", load):
+            block = self.start("s")
+            for source in ("compact", "clear", "resume", "fork"):
+                self.start("s2")
+                self.start("s2", source)
+            self.prompt("s")
+            self.recall("s", ["fact_01"])
+            cc.handle(self.read_call("s"), env=self.env)
+            self.batch("s", [self.read_call("s")])
+        self.assertEqual(unlocked, [])
+        self.assertTrue(block)
+        before = self.disk("s")
+        with mock.patch.object(cc, "locked", side_effect=cc.LockTimeout("busy")):
+            self.assertEqual(self.start("s", "compact"), block)
+        self.assertEqual(self.disk("s"), before)
+
+    def test_invalid_resume_latches_off(self):
+        self.start("s")
+        data = json.loads(self.disk("s"))
+        data["v"] = cc.STORE_VERSION + 1
+        for bad in ("{not json", json.dumps(data), "[]"):
+            self.put("s", bad)
+            self.assertIs(self.store("s"), cc.INVALID)
+            # F7/rule 1: on resume the original block is already in the
+            # replayed transcript — the hook must latch OFF *and* emit
+            # nothing, not the fresh re-render of the same facts.
+            self.assertEqual(self.start("s", "resume"), "")
+            self.assertEqual((self.store("s")["state"], self.store("s")["off_reason"]),
+                             ("off", "invalid_store"))
+            self.assertIsNone(self.prompt("s"))
+
+    def test_invalid_resume_reread_emits_nothing(self):
+        # Opus-review M1, second path: valid at the pre-read, INVALID at
+        # the locked re-read — the fresh render must not reach the
+        # transcript on resume either.
+        self.start("s")
+        self.put("s", "{not json")
+        with mock.patch.object(cc, "_read_store", return_value=None):
+            self.assertEqual(self.start("s", "resume"), "")
+        self.assertEqual(self.store("s")["off_reason"], "invalid_store")
+
+    def test_invalid_at_resume_reread_latches_off(self):
+        self.start("s")
+        valid = self.store("s")
+        self.put("s", "{not json")
+        with mock.patch.object(cc, "_read_store", return_value=valid):
+            self.start("s", "resume")
+        self.assertEqual(self.store("s")["off_reason"], "invalid_store")
+        # opus-review m1: the OFF latch preserves the first delivery's
+        # block and ids for a later compact replay (rule 2).
+        self.assertEqual(self.store("s")["bootstrap_block"],
+                         valid["bootstrap_block"])
+        self.assertEqual(self.store("s")["bootstrap_ids"],
+                         valid["bootstrap_ids"])
+
+    def test_invalid_startup_and_clear_new_initialize_on(self):
+        for source in ("startup", "clear"):
+            os.makedirs(os.path.dirname(str(self.path(source))), exist_ok=True)
+            self.put(source, "{not json")
+            self.start(source, source)
+            self.assertEqual(self.store(source)["state"], "on")
+
+    def test_invalid_other_sites_skip_without_write(self):
+        self.start("s")
+        self.put("s", "{not json")
+        with captured_hook_failures() as failures:
+            self.start("s", "compact")
+            self.assertIsNone(self.prompt("s"))
+            self.assertIsNone(self.recall("s", ["fact_01"]))
+            self.assertIsNone(cc.handle(self.read_call("s"), env=self.env))
+            self.assertIsNone(self.batch("s", [self.read_call("s")]))
+            cc._release_key(self.ddir, "s", "", "k")
+        self.assertEqual(failures, [])
+        self.assertEqual(self.disk("s"), b"{not json")
+
+    @contextlib.contextmanager
+    def unreadable(self, sid, times):
+        real, left, target = builtins.open, [times], str(self.path(sid))
+
+        def fake(file, mode="r", *a, **k):
+            if str(file) == target and mode == "r" and left[0]:
+                left[0] -= 1
+                raise PermissionError(13, "denied", target)
+            return real(file, mode, *a, **k)
+
+        with mock.patch.object(builtins, "open", fake):
+            yield
+
+    def test_read_retry(self):
+        self.start("s")
+        with self.unreadable("s", 4):
+            self.assertEqual(self.store("s")["state"], "on")
+        with self.unreadable("s", 5), self.assertRaises(cc.StoreUnreadable):
+            self.store("s")
+        self.assertFalse(issubclass(cc.StoreUnreadable, OSError))
+
+    def test_unreadable_never_overwrites(self):
+        self.start("s")
+        before = self.disk("s")
+        for call in (lambda: self.prompt("s"), lambda: self.recall("s", ["fact_01"]),
+                     lambda: cc.handle(self.read_call("s"), env=self.env),
+                     lambda: self.batch("s", [self.read_call("s")])):
+            with captured_hook_failures() as failures, self.unreadable("s", -1):
+                self.assertIsNone(call())
+            self.assertEqual([r.getMessage() for r in failures],
+                             ["wisdom-cc: store io failed (store_busy)"])
+        self.assertEqual(self.disk("s"), before)
+
+    def test_unreadable_at_resume_reread_keeps_store_off(self):
+        self.start("s")
+        valid = self.store("s")
+        with mock.patch.object(cc, "_read_store", return_value=valid), self.unreadable("s", 5):
+            self.start("s", "resume")
+        self.assertEqual(self.store("s")["off_reason"], "resume")
+
+    def test_unreadable_clear_never_rearms(self):
+        self.start("s")
+        with self.unreadable("s", -1):
+            self.start("s", "clear")
+        self.assertIsNone(self.store("s"))
+
+    def assert_write_failed(self, call):
+        with captured_hook_failures() as failures, \
+                mock.patch.object(os, "replace", side_effect=PermissionError(13, "denied")):
+            out = call()
+        self.assertEqual([r.getMessage() for r in failures],
+                         ["wisdom-cc: store io failed (store_failed)"])
+        with self.assertRaisesRegex(AssertionError, "PermissionError"):
+            assert_no_failures(failures)
+        return out
+
+    def test_write_failures_are_classified(self):
+        self.start("s")
+        call = self.read_call("s")
+        self.assertIsNone(self.assert_write_failed(lambda: self.prompt("s")))       # C6
+        out = self.assert_write_failed(lambda: self.recall("s", ["fact_00", "fact_15"]))  # C7
+        self.assertIn("updatedToolOutput", out["hookSpecificOutput"])
+        self.assertIsNone(self.assert_write_failed(                                 # C8
+            lambda: cc.handle(call, env=self.env)))
+        cc.handle(call, env=self.env)
+        self.assertIsNone(self.assert_write_failed(lambda: self.batch("s", [call])))  # C11
+        store = self.store("s")
+        cc.agent_entry(store, "")["keys"].append("k")
+        cc.save_store(self.ddir, "s", store)
+        self.assert_write_failed(lambda: cc._release_key(self.ddir, "s", "", "k"))  # C9
+
+    def test_phase_c_write_failure_emits_nothing(self):                             # C12
+        self.start("s")
+        call = self.read_call("s")
+        cc.handle(call, env=self.env)
+        real, count = cc.save_store, [0]
+
+        def second_fails(*a):
+            count[0] += 1
+            if count[0] == 2:
+                raise PermissionError(13, "denied")
+            return real(*a)
+
+        with captured_hook_failures() as failures, \
+                mock.patch.object(cc, "save_store", second_fails):
+            self.assertIsNone(self.batch("s", [call]))
+        self.assertEqual(count[0], 2)
+        self.assertEqual([r.getMessage() for r in failures],
+                         ["wisdom-cc: store io failed (store_failed)"])
 
 
 if __name__ == "__main__":

@@ -244,13 +244,38 @@ def _valid_store(data, session_id):
     )
 
 
+_READ_TRIES = 5
+_READ_RETRY_WAIT = 0.02  # seconds between tries
+
+
+class StoreUnreadable(Exception):
+    """The store file exists but could not be read. Deliberately not an
+    OSError, so no `except OSError` swallows it by accident."""
+
+
+# load_store's answer for a file that is there but cannot be interpreted.
+INVALID = object()
+
+
 def load_store(ddir, session_id):
-    """The session's store, or None when missing, unreadable or invalid."""
-    try:
-        with open(session_path(ddir, session_id), encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return None
+    """The session's store; None when there is no file; INVALID when the file
+    is bad JSON or fails _valid_store. Raises StoreUnreadable when the file is
+    there but cannot be read, after a brief retry (on Windows a concurrent
+    os.replace or a file scanner makes open() fail for a moment)."""
+    path = session_path(ddir, session_id)
+    for attempt in range(_READ_TRIES):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            break
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return INVALID
+        except OSError as exc:
+            if attempt == _READ_TRIES - 1:
+                raise StoreUnreadable(path) from exc
+            time.sleep(_READ_RETRY_WAIT)
     if isinstance(data, dict):
         legacy = "agents" not in data
         for field, kind in _NEW_FIELDS.items():
@@ -265,7 +290,7 @@ def load_store(ddir, session_id):
                 if ct_ledger.valid_id(fid) and fid not in seeded:
                     seeded.append(fid)
             data["agents"][""] = {"keys": [], "ids": seeded}
-    return data if _valid_store(data, session_id) else None
+    return data if _valid_store(data, session_id) else INVALID
 
 
 _atomic_write = ct_hook_store.atomic_write
@@ -285,6 +310,34 @@ def _forget(ddir, session_id):
 
 
 locked = ct_hook_store.locked
+
+
+def _read_store(ddir, sid):
+    """A short locked read, for callers that treat INVALID like no store."""
+    with locked(session_path(ddir, sid)):
+        store = load_store(ddir, sid)
+    return None if store is INVALID else store
+
+
+def _latch_invalid(ddir, sid, block="", boot_ids=()):
+    """Mid-session INVALID store: its delivered ids are unknowable, so latch
+    the session OFF. The caller holds the session lock."""
+    store = new_store(sid, "off", block, list(boot_ids), off_reason="invalid_store")
+    save_store(ddir, sid, store)
+    return store
+
+
+def _io_failed(env, sid, failure_class, channel="UserPromptSubmit", **detail):
+    """An expected store I/O failure, called from its except block: one log
+    line with the traceback, then the classified skip (spec D4)."""
+    logger.debug("wisdom-cc: store io failed (%s)", failure_class, exc_info=True)
+    return _skip(sid, failure_class, env, channel=channel, **detail)
+
+
+def _act_io_failed(view, sid, failure_class, **detail):
+    """_io_failed for the activity (PostToolBatch) skip path."""
+    logger.debug("wisdom-cc: store io failed (%s)", failure_class, exc_info=True)
+    return _act_skip(view, sid, failure_class, record=True, **detail)
 
 
 def prune(ddir, now=None, max_age=STORE_MAX_AGE):
@@ -330,9 +383,9 @@ def is_genuine_user_turn(payload):
     return _ENVELOPE_RE.match(prompt.lstrip()) is None
 
 
-def _skip(session_id, failure_class, env=None, **detail):
+def _skip(session_id, failure_class, env=None, channel="UserPromptSubmit", **detail):
     logger.debug("wisdom-cc: skip session=%s class=%s", session_id or "<empty>", failure_class)
-    ct_wisdom_verbose.record_non_delivery(dict(detail, host="claude-code", channel="UserPromptSubmit", session_id=session_id, reason=failure_class), env=ct_env.merged_env(env))
+    ct_wisdom_verbose.record_non_delivery(dict(detail, host="claude-code", channel=channel, session_id=session_id, reason=failure_class), env=ct_env.merged_env(env))
     return None
 
 
@@ -417,7 +470,18 @@ def _session_start(payload, env, render):
         # No store: the block still renders; live delivery stays off because
         # every later trigger finds no store.
         return block()
-    store = load_store(ddir, sid)
+    unreadable = False
+    try:
+        try:
+            store = _read_store(ddir, sid)
+        except LockTimeout:
+            store = load_store(ddir, sid)  # unlocked-read: rule-2 fallback
+            if store is INVALID:
+                store = None
+    except StoreUnreadable:
+        # Unknown, not absent: nothing below may treat it as a new session.
+        _io_failed(env, sid, "store_busy", channel='SessionStart')
+        store, unreadable = None, True
 
     if source == "compact":
         # The store survives compaction (D7): delivery continues and the
@@ -426,7 +490,7 @@ def _session_start(payload, env, render):
         return store["bootstrap_block"] if store is not None else block()
 
     try:
-        if source == "startup" or (source == "clear" and store is None):
+        if source == "startup" or (source == "clear" and store is None and not unreadable):
             text = block()
             new = new_store(sid, "on", text, ct_ledger.scan_ids(text))
             with locked(session_path(ddir, sid)):
@@ -437,7 +501,18 @@ def _session_start(payload, env, render):
             # The original block is in the replayed transcript (F7): do not
             # emit it again. OFF for life; there is no re-arm path.
             with locked(session_path(ddir, sid)):
-                current = load_store(ddir, sid) or store
+                try:
+                    current = load_store(ddir, sid) or store
+                except StoreUnreadable:
+                    _io_failed(env, sid, "store_busy", channel='SessionStart')
+                    current = store
+                if current is INVALID:
+                    # opus-review m1: the first read was valid — carry its
+                    # block and ids into the OFF latch so a later compact
+                    # can still replay the original delivery (rule 2).
+                    _latch_invalid(ddir, sid, store["bootstrap_block"],
+                                   store["bootstrap_ids"])
+                    return ""
                 if current["state"] != "off":
                     current["state"] = "off"
                     current["off_reason"] = "resume"
@@ -454,6 +529,12 @@ def _session_start(payload, env, render):
         text = block()
         with locked(session_path(ddir, sid)):
             current = load_store(ddir, sid)
+            if current is INVALID:
+                _latch_invalid(ddir, sid, text, ct_ledger.scan_ids(text))
+                # F7/rule 1: on resume the original block is already in
+                # the replayed transcript — emit nothing rather than the
+                # fresh re-render of the same facts (Opus-review M1).
+                return "" if source == "resume" else text
             if current is None:
                 current = new_store(sid, "off", text, ct_ledger.scan_ids(text), off_reason=reason)
             else:
@@ -494,7 +575,12 @@ def _user_prompt_submit(payload, env):
     ddir = data_dir(view)
     if ddir is None:
         return _skip(sid, "no_data_dir", env)
-    store = load_store(ddir, sid)
+    try:
+        store = _read_store(ddir, sid)
+    except LockTimeout:
+        return _skip(sid, "lock_timeout", env)
+    except StoreUnreadable:
+        return _io_failed(env, sid, "store_busy", channel='UserPromptSubmit')
     if store is None:
         return _skip(sid, "no_store", env)
     if store["state"] != "on":  # latching OFF switch, before anything else
@@ -527,16 +613,22 @@ def _user_prompt_submit(payload, env):
     # Re-read under the lock: a parallel PostToolUse may have noted ids while
     # `ct wisdom match` ran; the post-filter must see them. The store is
     # written BEFORE the block is emitted (D4: at-most-once).
-    with locked(session_path(ddir, sid)):
-        current = load_store(ddir, sid)
-        if current is None or current["state"] != "on":
-            return _skip(sid, "store_changed", env)
-        block, delivered = ct_wisdom_live.render_live_block(
-            result["entries"], result["corrections"], ledger_of(current)
-        )
-        if not block:
-            return _skip(sid, "zero_hits", env, query=query, result=result, ledger=ledger_of(current))
-        save_store(ddir, sid, note_ids(current, "live_ids", delivered))
+    try:
+        with locked(session_path(ddir, sid)):
+            current = load_store(ddir, sid)
+            if current is None or current is INVALID or current["state"] != "on":
+                return _skip(sid, "store_changed", env)
+            block, delivered = ct_wisdom_live.render_live_block(
+                result["entries"], result["corrections"], ledger_of(current)
+            )
+            if not block:
+                return _skip(sid, "zero_hits", env, query=query, result=result, ledger=ledger_of(current))
+            try:
+                save_store(ddir, sid, note_ids(current, "live_ids", delivered))
+            except OSError:
+                return _io_failed(env, sid, "store_failed", channel='UserPromptSubmit')
+    except StoreUnreadable:
+        return _io_failed(env, sid, "store_busy", channel='UserPromptSubmit')
     logger.debug("wisdom-cc: deliver session=%s ids=%s", sid, ",".join(delivered))
     ct_wisdom_verbose.record_delivery({"host": "claude-code", "channel": "UserPromptSubmit", "session_id": sid, "query": query, "result": result, "ledger": ledger_of(current) - set(delivered), "delivered": list(delivered), "block": block}, env=view)
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
@@ -644,18 +736,25 @@ def _post_tool_use(payload, env):
     if ddir is None:
         return None
     agent = payload.get("agent_id") if _in_subagent(payload) else ""
-    with locked(session_path(ddir, sid)):
-        store = load_store(ddir, sid)
-        if store is None or store["state"] != "on":
-            return None
-        # Stub only what is in THIS agent's own context; record every new id
-        # in the shared ledger and in the agent's context (spec 2026-10-17 D8).
-        updated, new_ids = rewrite_response(payload.get("tool_response"),
-                                            context_ids(store, agent))
-        if new_ids:
-            note_ids(store, "tool_ids", new_ids)
-            note_agent_ids(store, agent, new_ids)
-            save_store(ddir, sid, store)
+    try:
+        with locked(session_path(ddir, sid)):
+            store = load_store(ddir, sid)
+            if store is None or store is INVALID or store["state"] != "on":
+                return None
+            # Stub only what is in THIS agent's own context; record every new id
+            # in the shared ledger and in the agent's context (spec 2026-10-17 D8).
+            updated, new_ids = rewrite_response(payload.get("tool_response"),
+                                                context_ids(store, agent))
+            if new_ids:
+                note_ids(store, "tool_ids", new_ids)
+                note_agent_ids(store, agent, new_ids)
+                try:
+                    save_store(ddir, sid, store)
+                except OSError:
+                    # The stub only removes repeats, so still return it (R1).
+                    _io_failed(env, sid, "store_failed", channel='PostToolUse')
+    except StoreUnreadable:
+        return _io_failed(env, sid, "store_busy", channel='PostToolUse')
     if updated is None:
         return None
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
@@ -682,10 +781,17 @@ def record_executed(payload, env=None):
             return None
         with locked(session_path(ddir, sid)):
             store = load_store(ddir, sid)
-            if store is None or store["state"] != "on" or use_id in store["executed"]:
+            if (store is None or store is INVALID or store["state"] != "on"
+                    or use_id in store["executed"]):
                 return None
             store["executed"] = (store["executed"] + [use_id])[-EXECUTED_MAX:]
             save_store(ddir, sid, store)
+    except StoreUnreadable:
+        _io_failed(env, sid, "store_busy", channel='PostToolUse')
+    except LockTimeout:
+        logger.debug("wisdom-cc: executed record failed", exc_info=True)
+    except OSError:
+        _io_failed(env, sid, "store_failed", channel='PostToolUse')
     except Exception:
         logger.debug("wisdom-cc: executed record failed", exc_info=True)
     return None
@@ -1030,10 +1136,17 @@ def _release_key(ddir, sid, agent, key):
     try:
         with locked(session_path(ddir, sid)):
             cur = load_store(ddir, sid)
-            entry = cur["agents"].get(agent) if cur is not None else None
+            entry = (cur["agents"].get(agent)
+                     if cur is not None and cur is not INVALID else None)
             if entry is not None and key in entry["keys"]:
                 entry["keys"].remove(key)
                 save_store(ddir, sid, cur)
+    except StoreUnreadable:
+        _io_failed(None, sid, "store_busy", channel='PostToolUse')
+    except LockTimeout:
+        logger.debug("wisdom-cc: key release failed", exc_info=True)
+    except OSError:
+        _io_failed(None, sid, "store_failed", channel='PostToolUse')
     except Exception:
         logger.debug("wisdom-cc: key release failed", exc_info=True)
 
@@ -1064,7 +1177,12 @@ def _post_tool_batch(payload, env):
     ddir = data_dir(view)
     if ddir is None:
         return _act_skip(view, sid, "no_data_dir")
-    store = load_store(ddir, sid)
+    try:
+        store = _read_store(ddir, sid)
+    except LockTimeout:
+        return _act_skip(view, sid, "lock_timeout")
+    except StoreUnreadable:
+        return _act_io_failed(view, sid, "store_busy")
     if store is None:
         return _act_skip(view, sid, "no_store")
     if store["state"] != "on":  # the latch (resume, fork, clear_same_id), before anything
@@ -1098,7 +1216,7 @@ def _post_tool_batch(payload, env):
     try:
         with locked(session_path(ddir, sid)):
             cur = load_store(ddir, sid)
-            if cur is None or cur["state"] != "on":
+            if cur is None or cur is INVALID or cur["state"] != "on":
                 return _act_skip(view, sid, "store_changed")
             changed = bool(recall_ids)
             note_ids(cur, "tool_ids", recall_ids)
@@ -1136,6 +1254,10 @@ def _post_tool_batch(payload, env):
             exclude = exclude_of(cur)
     except LockTimeout:
         return _act_skip(view, sid, "lock_timeout")
+    except StoreUnreadable:
+        return _act_io_failed(view, sid, "store_busy")
+    except OSError:
+        return _act_io_failed(view, sid, "store_failed")
     if chosen is None:
         return None if why == "breaker_open" else _act_skip(view, sid, why)
     name, activity, key = chosen
@@ -1197,7 +1319,7 @@ def _post_tool_batch(payload, env):
     try:
         with locked(session_path(ddir, sid)):
             cur = load_store(ddir, sid)
-            if cur is None or cur["state"] != "on":
+            if cur is None or cur is INVALID or cur["state"] != "on":
                 return _act_skip(view, sid, "store_changed")
             ledger = ledger_of(cur)
             picked = None
@@ -1219,6 +1341,14 @@ def _post_tool_batch(payload, env):
         # Nothing was recorded or shown: free the key for a later step.
         _release_key(ddir, sid, agent, key)
         return _act_skip(view, sid, "lock_timeout", record=True, **base)
+    except StoreUnreadable:
+        return _act_io_failed(view, sid, "store_busy", **base)
+    except OSError:
+        # Unlike the LockTimeout branch, the key stays claimed here
+        # (opus-review m6, intentional): the store may hold a partial
+        # record this step can't verify, so a retry must NOT re-run the
+        # activity — fail-closed beats double-delivery (rule 1).
+        return _act_io_failed(view, sid, "store_failed", **base)
     logger.debug("wisdom-cc: activity deliver session=%s id=%s", sid, picked[0])
     _record("delivery", view, dict(base, session_id=sid, result=result, ledger=sorted(ledger),
                                    delivered=[picked[0]], block=picked[1]))
