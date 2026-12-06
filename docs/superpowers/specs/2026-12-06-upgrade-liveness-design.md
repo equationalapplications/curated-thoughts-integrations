@@ -217,6 +217,12 @@ Decision table:
    enabled → PASS for this check. Enablement state is already covered
    by the existing `hermes-registration` check; this check must not
    double-report.
+7. No evidence AND the gateway start epoch is unreadable (neither
+   `/proc` nor `ps` yields it) → WARN "registry unverifiable" with the
+   hint (extension pinned 2026-12-06 after Task 3 review: conservative
+   by design). When the plugin is also NOT enabled, this resolves to
+   the rule 6 PASS instead — an unenabled plugin has no live registry
+   to be stale.
 
 Fix hint (single wording, shared by doctor, installer, and tutorial).
 It is ONE line — the fenced block below shows it wrapped for reading;
