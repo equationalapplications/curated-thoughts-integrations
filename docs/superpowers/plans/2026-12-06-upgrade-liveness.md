@@ -63,7 +63,7 @@ conversions, and owner folds live there and are normative).
 - Consumed by: Task 2/3's doctor (reads the file, does not import this
   module), and the live test in Task 6.
 
-- [ ] **Step 1: Write failing tests** (unittest, tmpdir `HERMES_HOME`)
+- [x] **Step 1: Write failing tests** (unittest, tmpdir `HERMES_HOME`)
 
 ```python
 import json, os, tempfile, threading, unittest
@@ -131,11 +131,11 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(len(lines), 8)
 ```
 
-- [ ] **Step 2: Run to verify failure** —
+- [x] **Step 2: Run to verify failure** —
       `cd integrations/hermes && python3 -m unittest
       tests.test_ct_registry_evidence -v` → ImportError (module missing).
 
-- [ ] **Step 3: Implement `ct_registry_evidence.py`** (stdlib only;
+- [x] **Step 3: Implement `ct_registry_evidence.py`** (stdlib only;
       module docstring states the fail-safe contract and points at the
       spec):
 
@@ -211,7 +211,7 @@ def record(plugin_path, plugin_name, version, skills, *, home=None):
         logger.warning("registration-evidence write failed", exc_info=True)
 ```
 
-- [ ] **Step 4: Wire the hook in `register(ctx)`** — the skills loop
+- [x] **Step 4: Wire the hook in `register(ctx)`** — the skills loop
       collects successes, then one guarded block AFTER the loop:
 
 ```python
@@ -250,11 +250,11 @@ before relying on them; if the context lacks one, read
 `plugin.yaml` fresh from disk at call time instead (`yaml` scalar parse,
 stdlib — mirror `ct_doctor._yaml_scalar`).
 
-- [ ] **Step 5: Run tests → PASS; also confirm the existing
+- [x] **Step 5: Run tests → PASS; also confirm the existing
       hermes-port suite's skill-list pins are untouched:**
       `python3 -m unittest discover -s tests -v 2>&1 | tail -5`.
 
-- [ ] **Step 6: Commit** — `feat(evidence): fail-safe registration
+- [x] **Step 6: Commit** — `feat(evidence): fail-safe registration
       evidence records (spec: upgrade-liveness Task 1)`.
 
 ### Task 2: Doctor — gateway identity, units, evidence reader
