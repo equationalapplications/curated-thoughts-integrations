@@ -177,6 +177,20 @@ def _transform_tool_result(**kwargs):
         return None
 
 
+def _disk_plugin_version():
+    """`version:` scalar from plugin.yaml, read fresh (never a module constant)."""
+    try:
+        for line in (PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("version:"):
+                v = line.split(":", 1)[1].strip()  # mirrors ct_doctor._yaml_scalar
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                    v = v[1:-1]
+                return v or None
+    except OSError:
+        pass
+    return None
+
+
 def register(ctx):
     """Hermes plugin entry point. Called at load; a force reload re-runs it."""
     registered = []
@@ -232,10 +246,13 @@ def register(ctx):
     try:
         import ct_registry_evidence
 
+        version = getattr(getattr(ctx, "manifest", None), "version", None)
+        if version is None:  # no loader manifest: read plugin.yaml fresh from disk
+            version = _disk_plugin_version()
         ct_registry_evidence.record(
             plugin_path=PLUGIN_ROOT,
             plugin_name=plugin_name,
-            version=ctx.manifest.version,  # loader-parsed manifest, never a module constant
+            version=version,
             skills=registered,
         )
     except Exception:  # pragma: no cover - fail-safe by contract

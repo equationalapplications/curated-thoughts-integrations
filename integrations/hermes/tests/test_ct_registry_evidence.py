@@ -49,6 +49,46 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(e["home"], str(self.home.resolve()))
         self.assertEqual(e["pid"], os.getpid())
 
+    def _hold_lock(self, secs):
+        import subprocess
+        lock = evidence_path(self.home).with_name("registrations.jsonl.lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        code = ("import fcntl,os,sys,time;fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT);"
+                "fcntl.flock(fd,fcntl.LOCK_EX);print('x',flush=True);time.sleep(float(sys.argv[2]))")
+        p = subprocess.Popen([sys.executable, "-c", code, str(lock), str(secs)],
+                             stdout=subprocess.PIPE)
+        p.stdout.readline()
+        self.addCleanup(p.wait)
+        return p
+
+    @unittest.skipUnless(_alive_supported(), "needs fcntl/posix")
+    def test_lock_retry_succeeds_when_held_briefly(self):
+        self._hold_lock(0.3)
+        record(Path("/p"), "n", "1", ["x"], home=self.home)
+        self.assertEqual(len(evidence_path(self.home).read_text().splitlines()), 1)
+
+    @unittest.skipUnless(_alive_supported(), "needs fcntl/posix")
+    def test_lock_held_long_skips_without_raising(self):
+        self._hold_lock(2.5)
+        record(Path("/p"), "n", "1", ["x"], home=self.home)
+        self.assertFalse(evidence_path(self.home).exists())
+
+    def test_preloaded_sibling_gives_sentinel(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "ev_sentinel_under_test", str(INTEGRATION / "scripts" / "ct_registry_evidence.py"))
+        sys.modules.setdefault("ct_tool_dedup", __import__("types").ModuleType("ct_tool_dedup"))
+        injected = sys.modules["ct_tool_dedup"]
+        self.addCleanup(lambda: sys.modules.pop("ct_tool_dedup", None)
+                        if sys.modules.get("ct_tool_dedup") is injected
+                        and not hasattr(injected, "on_transform_tool_result") else None)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod._LOADED_SCRIPT_HASHES, "unknown-preloaded")
+        mod.record(Path("/p"), "n", "1", ["x"], home=self.home)
+        e = json.loads(evidence_path(self.home).read_text().splitlines()[-1])
+        self.assertEqual(e["script_hashes"], "unknown-preloaded")
+
     def test_record_never_raises(self):
         locked = self.home / "ro"
         locked.mkdir()

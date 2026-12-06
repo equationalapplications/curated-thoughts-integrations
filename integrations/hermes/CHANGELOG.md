@@ -14,11 +14,10 @@ format below is load-bearing: `## <version> — <date>`.
   (the false-10-PASS upgrade state from the 0.13.0 dogfood).
 - Registration evidence: `register()` appends a fail-safe JSONL record
   (pid, start ticks, home, version, registered skills) to
-  `~/.hermes/cache/ct-plugin-evidence/registrations.jsonl` so the doctor
+  `${HERMES_HOME}/cache/ct-plugin-evidence/registrations.jsonl` so the doctor
   can prove freshness instead of guessing.
 - Installer: on an upgrade-shaped install the Done output teaches the
   verified reload (disable && enable) and the doctor verify.
-
 
 ## 0.13.0 — 2026-12-06
 

@@ -994,12 +994,16 @@ def _ps_start_epoch(pid):
         )
         if out.returncode != 0:
             return None
-        return time.mktime(time.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y"))
+        st = time.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y")
+        # tm_isdst=-1 lets libc resolve DST for the local wall time. Residual:
+        # the repeated fall-back hour stays ambiguous (non-Linux path only).
+        st = time.struct_time(st[:8] + (-1,))
+        return time.mktime(st)
     except Exception:
         return None
 
 
-def _latest_evidence(home=None, plugin_path=None, record=None):
+def _latest_evidence(home=None, plugin_path=None, record=None, linux=None):
     """Latest registration-evidence record from the live gateway process.
 
     `record` is an already-loaded gateway record (avoids a second read).
@@ -1012,7 +1016,8 @@ def _latest_evidence(home=None, plugin_path=None, record=None):
         Path(plugin_path).resolve() if plugin_path
         else Path(__file__).resolve().parent.parent
     )
-    linux = os.path.exists("/proc/self/stat")
+    if linux is None:
+        linux = os.path.exists("/proc/self/stat")
     path = base / "cache" / "ct-plugin-evidence" / "registrations.jsonl"
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -1113,14 +1118,9 @@ def _on_disk_registry(plugin_dir):
 
 
 def _disk_script_hashes(root):
-    import hashlib  # local: keeps the module header identical across copies
-    out = {}
-    for f in sorted((root / "scripts").glob("*.py")):
-        try:
-            out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
-        except OSError:
-            pass
-    return out
+    """Gateway-loaded script hashes on disk (one builder, shared with the writer)."""
+    import ct_registry_evidence  # same-dir import (sys.path set at module top)
+    return ct_registry_evidence.script_hashes(root, loaded_only=True)
 
 
 RESTART_HINT = ("restart required: hermes gateway restart (script code changed; "
@@ -1131,11 +1131,13 @@ def _is_windows():
     return os.name == "nt"
 
 
-def check_registry_liveness(env=None, plugin_dir=None):
+def check_registry_liveness(env=None, plugin_dir=None, linux=None):
     """(11) the live gateway's skill registry covers the files on disk.
 
     Spec: upgrade-liveness, decision table rules 1-7 (+ non-Linux cap).
-    `plugin_dir` defaults to the installed plugin; it is the test seam.
+    `plugin_dir` defaults to the installed plugin; it is a test seam.
+    `linux=None` auto-detects (/proc/self/stat); False forces the non-Linux
+    branch (test seam).
     """
     nm = "registry-liveness"
     home = _resolved_home((env or {}).get("HERMES_HOME"))
@@ -1144,7 +1146,8 @@ def check_registry_liveness(env=None, plugin_dir=None):
     else:
         installed = home / "plugins" / PLUGIN_NAME
         pdir = installed if installed.is_dir() else Path(__file__).resolve().parents[1]
-    linux = os.path.exists("/proc/self/stat")
+    if linux is None:
+        linux = os.path.exists("/proc/self/stat")
     cfg_env = _merged_env(env)
     cfg_override = cfg_env.get("HERMES_CONFIG")
     cfg_path = Path(cfg_override) if cfg_override else home / "config.yaml"
@@ -1169,7 +1172,7 @@ def check_registry_liveness(env=None, plugin_dir=None):
                            "(gateway.pid lacks a usable start_time): registry "
                            "unverifiable", REGISTRY_HINT)
     mtime = _load_bearing_mtime(pdir)
-    ev = _latest_evidence(home, pdir, record=gw)
+    ev = _latest_evidence(home, pdir, record=gw, linux=linux)
     if ev is not None:
         version, skills, degraded = _on_disk_registry(pdir)
         bad = []
@@ -1191,12 +1194,16 @@ def check_registry_liveness(env=None, plugin_dir=None):
         hash_note = ""
         script_changed = False
         ev_hashes = ev.get("script_hashes")
+        preloaded = ev_hashes == "unknown-preloaded"
+        if preloaded:
+            hash_note = (" (script state unverifiable (modules preloaded before "
+                         "this evidence version); restart to verify script code)")
         if isinstance(ev_hashes, dict):
             if ev_hashes != _disk_script_hashes(pdir):
                 bad.append("script code changed since registration")
                 kinds.add("other")
                 script_changed = True
-        else:
+        elif not preloaded:
             hash_note = " (script hashes unknown (pre-0.14.0 record))"
         pid_only = ev.get("pid_start") is None and not linux
         if pid_only:
@@ -1212,6 +1219,9 @@ def check_registry_liveness(env=None, plugin_dir=None):
         if degraded and "skills differ from on-disk set" in bad:
             cap += " (expected skill set unparseable from __init__.py: folder-scan fallback)"
         if not bad:
+            if preloaded:
+                return CheckResult(nm, WARN, "rule 2: evidence covers current files"
+                                   + cap + hash_note, REGISTRY_HINT)
             if pid_only:
                 return CheckResult(nm, WARN, "rule 2: evidence covers current files" + cap,
                                    REGISTRY_HINT)

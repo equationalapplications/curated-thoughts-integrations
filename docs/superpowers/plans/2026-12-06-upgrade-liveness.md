@@ -103,7 +103,7 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         e = json.loads(lines[0])
         self.assertEqual(list(e), ["ts", "pid", "pid_start", "home",
-                                   "plugin_path", "version", "skills"])
+                                   "plugin_path", "version", "skills", "script_hashes"])
         self.assertEqual(e["skills"], ["curated-thoughts:a",
                                        "curated-thoughts:b"])  # sorted
         self.assertEqual(e["version"], "0.14.0")
@@ -212,6 +212,7 @@ def record(plugin_path, plugin_name, version, skills, *, home=None):
             "plugin_path": str(Path(plugin_path).resolve()),
             "version": str(version),
             "skills": sorted(str(s) for s in skills),
+            "script_hashes": dict(_LOADED_SCRIPT_HASHES),
         }
         path = d / _FILE
         with _LOCK:
@@ -280,7 +281,7 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
   `_gateway_record(home=None) -> dict|None` (validated pid+start_time,
   liveness-checked), `_proc_start_ticks(pid) -> int|None`,
   `_gateway_start_epoch(rec) -> float|None`
-  (`btime + (uptime − start_time / SC_CLK_TCK)`; None off-Linux),
+  (`btime + start_time / SC_CLK_TCK`; None off-Linux),
   `_ps_start_epoch(pid) -> float|None`, `_latest_evidence(home=None,
   plugin_path) -> dict|None` (latest record where `home`, `plugin_path`,
   `pid`, `pid_start` match), `_load_bearing_mtime(plugin_dir) -> float`
@@ -303,9 +304,9 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
       `os.utime(..., (t, t))` for old/new mtimes). Cover:
       (a) `_gateway_record` returns None for dead pid / missing file /
       non-matching `/proc` start (simulate by writing start_time 1);
-      (b) `_gateway_start_epoch` equals `btime + uptime − ticks/CLK_TCK`
+      (b) `_gateway_start_epoch` equals `btime + ticks/CLK_TCK`
       for fixture values (monkeypatch reads or pass values via params —
-      prefer parameterized helpers `_epoch_from(btime, uptime, ticks)`);
+      prefer parameterized helpers `_epoch_from(btime, ticks, clk)`);
       (c) `_latest_evidence` picks the LAST matching record when several
       share (home, plugin_path, pid, pid_start) and returns None when
       `pid_start` differs;

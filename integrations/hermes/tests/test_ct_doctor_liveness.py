@@ -192,7 +192,7 @@ class LoadBearingMtimeTests(_Base):
     def test_ignores_tests_and_pycache(self):
         far = time.time() + 100_000
         for rel in ("plugin.yaml", "__init__.py", "skills/a/SKILL.md",
-                    "scripts/x.py", "hooks/h.sh"):
+                    "scripts/ct_status.py", "hooks/h.sh"):
             self._mk(rel)
         for rel in ("tests/test_x.py", "scripts/__pycache__/x.pyc",
                     "scripts/tests/t.py", "README.md"):
@@ -203,7 +203,7 @@ class LoadBearingMtimeTests(_Base):
 
     def test_future_mtime_counts(self):
         fut = time.time() + 3600
-        self._mk("scripts/x.py", fut)
+        self._mk("scripts/ct_status.py", fut)
         self.assertEqual(ct_doctor._load_bearing_mtime(self.home), fut)
 
     def test_ctime_defeats_preserved_old_mtime(self):
@@ -254,9 +254,10 @@ class RegistryLivenessTests(_Base):
         r.update(over)
         return r
 
-    def _run(self):
+    def _run(self, linux=None):
         return ct_doctor.check_registry_liveness(
-            env={"HERMES_HOME": str(self.home)}, plugin_dir=self.plugin)
+            env={"HERMES_HOME": str(self.home)}, plugin_dir=self.plugin,
+            linux=linux)
 
     def test_rule1_no_gateway(self):
         (self.home / "gateway.pid").unlink()
@@ -272,7 +273,7 @@ class RegistryLivenessTests(_Base):
 
     def test_script_change_after_registration_restart_only(self):
         (self.plugin / "scripts").mkdir()
-        sc = self.plugin / "scripts" / "x.py"
+        sc = self.plugin / "scripts" / "ct_status.py"
         sc.write_text("a=1\n")
         _write_evidence(self.home, [self._r(ts=time.time() + 100)])
         self.assertEqual(self._run().status, ct_doctor.PASS)
@@ -286,7 +287,7 @@ class RegistryLivenessTests(_Base):
 
     def test_pre_map_record_hashes_unknown_no_fail(self):
         (self.plugin / "scripts").mkdir()
-        (self.plugin / "scripts" / "x.py").write_text("a=1\n")
+        (self.plugin / "scripts" / "ct_status.py").write_text("a=1\n")
         rec = self._r(ts=time.time() + 100)
         del rec["script_hashes"]
         _write_evidence(self.home, [rec])
@@ -429,14 +430,10 @@ class RegistryLivenessTests(_Base):
         self.assertEqual(self._run().status, ct_doctor.PASS)
 
     def test_non_linux_pid_only_capped_warn(self):
-        real = os.path.exists
-        old = os.path.exists
-        os.path.exists = lambda p: False if p == "/proc/self/stat" else real(p)
-        self.addCleanup(setattr, os.path, "exists", old)
         _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT - 1)])
         self.epoch = self.MT - 100
         self._ps(self.MT + 1000)  # started after the record: cap holds
-        r = self._run()
+        r = self._run(linux=False)
         self.assertEqual(r.status, ct_doctor.WARN)
         self.assertIn("identity unverified on this platform", r.detail)
 
@@ -445,24 +442,17 @@ class RegistryLivenessTests(_Base):
         ct_doctor._ps_start_epoch = lambda pid: v
         self.addCleanup(setattr, ct_doctor, "_ps_start_epoch", old)
 
-    def _nolinux(self):
-        real = os.path.exists
-        os.path.exists = lambda p: False if p == "/proc/self/stat" else real(p)
-        self.addCleanup(setattr, os.path, "exists", real)
-
     def test_pid_only_cap_lifted_pass(self):
-        self._nolinux()
         _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT + 10)])
         self._ps(self.MT)
-        r = self._run()
+        r = self._run(linux=False)
         self.assertEqual(r.status, ct_doctor.PASS)
         self.assertNotIn("identity unverified", r.detail)
 
     def test_pid_only_cap_lifted_fail(self):
-        self._nolinux()
         _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT - 10)])
         self._ps(self.MT - 100)
-        r = self._run()
+        r = self._run(linux=False)
         self.assertEqual(r.status, ct_doctor.FAIL)
         self.assertNotIn("identity unverified", r.detail)
 
@@ -510,12 +500,17 @@ class RegistryLivenessTests(_Base):
         sd = self.plugin / "scripts"
         sd.mkdir()
         shutil.copy(Path(ct_doctor.__file__).with_name("ct_registry_evidence.py"), sd)
-        (sd / "x.py").write_text("a=1\n")
+        (sd / "ct_status.py").write_text("a=1\n")
         spec = importlib.util.spec_from_file_location("ev_snap_under_test",
                                                       str(sd / "ct_registry_evidence.py"))
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)  # snapshot taken here
-        (sd / "x.py").write_text("a=2\n")  # disk moves on after the process loaded
+        import ct_registry_evidence as _ev
+        hidden = {n: sys.modules.pop(n) for n in _ev.GATEWAY_LOADED if n in sys.modules}
+        try:
+            spec.loader.exec_module(mod)  # snapshot taken here (no preloaded siblings)
+        finally:
+            sys.modules.update(hidden)
+        (sd / "ct_status.py").write_text("a=2\n")  # disk moves on after the process loaded
         old_h = os.environ.get("HERMES_HOME")
         os.environ["HERMES_HOME"] = str(self.home)
         self.addCleanup(lambda: os.environ.pop("HERMES_HOME", None) if old_h is None
@@ -523,7 +518,7 @@ class RegistryLivenessTests(_Base):
         mod.record(self.plugin, "demo", "2.0", ["demo:alpha"], home=self.home)
         ev = ct_doctor._latest_evidence(self.home, self.plugin)
         self.assertNotIn("__init__.py", ev["script_hashes"])
-        self.assertEqual(ev["script_hashes"]["scripts/x.py"],
+        self.assertEqual(ev["script_hashes"]["scripts/ct_status.py"],
                          __import__("hashlib").sha256(b"a=1\n").hexdigest())
         r = self._run()
         self.assertEqual(r.status, ct_doctor.FAIL)
@@ -533,7 +528,7 @@ class RegistryLivenessTests(_Base):
     def test_fresh_snapshot_rule2_pass(self):
         sd = self.plugin / "scripts"
         sd.mkdir()
-        (sd / "x.py").write_text("a=1\n")
+        (sd / "ct_status.py").write_text("a=1\n")
         _write_evidence(self.home, [self._r()])
         self.assertNotIn("__init__.py", self._r()["script_hashes"])
         r = self._run()
@@ -562,6 +557,27 @@ class RegistryLivenessTests(_Base):
         self.assertEqual(r.status, ct_doctor.WARN)
         self.assertIn("rule 7", r.detail)
         self.assertIn("identity unverifiable", r.detail)
+
+    def test_sentinel_record_warns_with_hint(self):
+        _write_evidence(self.home, [self._r(script_hashes="unknown-preloaded")])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertEqual(r.hint, ct_doctor.REGISTRY_HINT)
+        self.assertIn("script state unverifiable", r.detail)
+        self.assertNotIn("rule 2: gateway registration record", r.detail)
+
+    def test_hash_scope_is_gateway_loaded_only(self):
+        import ct_registry_evidence as ev
+        sd = self.plugin / "scripts"
+        sd.mkdir()
+        for n in (*ev.GATEWAY_LOADED, "ct_doctor", "ct_env"):
+            (sd / f"{n}.py").write_text("a=1\n")
+        want = {f"scripts/{n}.py" for n in ev.GATEWAY_LOADED}
+        self.assertEqual(set(ct_doctor._disk_script_hashes(self.plugin)), want)
+        self.assertEqual(set(ev.script_hashes(self.plugin)), want)
+        self.assertNotIn("scripts/ct_doctor.py", ct_doctor._disk_script_hashes(self.plugin))
+        self.assertEqual(ct_doctor._disk_script_hashes(self.plugin),
+                         ev.script_hashes(self.plugin))
 
     def test_in_run_checks_last(self):
         import inspect

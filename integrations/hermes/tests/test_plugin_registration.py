@@ -76,9 +76,29 @@ class EvidenceRecordingTests(unittest.TestCase):
             self.assertEqual(rec["version"], "9.9")
             self.assertEqual(rec["skills"],
                              sorted(f"ct-test:{s}" for s in plugin.SKILLS))
+            # siblings are preloaded under the test runner -> sentinel is legal
             self.assertEqual(rec["script_hashes"],
-                             ct_registry_evidence.script_hashes(INTEGRATION))
-            self.assertNotIn("__init__.py", rec["script_hashes"])
+                             ct_registry_evidence._LOADED_SCRIPT_HASHES)
+            if isinstance(rec["script_hashes"], dict):
+                self.assertNotIn("__init__.py", rec["script_hashes"])
+
+    def test_no_manifest_records_plugin_yaml_version(self):
+        import json, os, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            old = os.environ.get("HERMES_HOME")
+            os.environ["HERMES_HOME"] = td
+            try:
+                plugin.register(_NoManifestCtx())
+            finally:
+                if old is None:
+                    os.environ.pop("HERMES_HOME", None)
+                else:
+                    os.environ["HERMES_HOME"] = old
+            rec = json.loads(next(Path(td).rglob("registrations.jsonl")).read_text().splitlines()[-1])
+        want = next(l.split(":", 1)[1].strip() for l in
+                    (INTEGRATION / "plugin.yaml").read_text().splitlines()
+                    if l.startswith("version:"))
+        self.assertEqual(rec["version"], want)
 
     def test_no_manifest_does_not_skip_skills(self):
         ctx = _NoManifestCtx()

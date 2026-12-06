@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -92,14 +93,27 @@ def _maybe_trim(path: Path) -> None:
             tmp.unlink()
 
 
-def script_hashes(plugin_path) -> dict:
-    """{relative_path: sha256} over scripts/*.py (sorted keys).
+# Modules the GATEWAY process loads (derived from __init__.py's imports).
+# CLI-side tools (ct_doctor, ct_env, ...) are deliberately not hashed.
+GATEWAY_LOADED = ("ct_status", "ct_wisdom", "ct_wisdom_live",
+                  "ct_wisdom_activity_delivery", "ct_tool_dedup",
+                  "ct_registry_evidence")
+PRELOADED_SENTINEL = "unknown-preloaded"
+
+
+def script_hashes(plugin_path, loaded_only=True) -> dict:
+    """{scripts/<name>.py: sha256} (sorted keys) over the gateway-loaded modules.
 
     __init__.py is excluded: its staleness is cycle-fixable and covered by ts.
+    `loaded_only=False` hashes every scripts/*.py (not used by the doctor).
     """
     root = Path(plugin_path)
+    if loaded_only:
+        files = [root / "scripts" / f"{n}.py" for n in GATEWAY_LOADED]
+    else:
+        files = sorted((root / "scripts").glob("*.py"))
     out = {}
-    for f in sorted((root / "scripts").glob("*.py")):
+    for f in files:
         try:
             out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
         except OSError:
@@ -107,9 +121,23 @@ def script_hashes(plugin_path) -> dict:
     return dict(sorted(out.items()))
 
 
-# Snapshot of the script code this process LOADED, taken at module import and
-# never refreshed: a stale process must not stamp hashes of the NEW disk.
-_LOADED_SCRIPT_HASHES = script_hashes(Path(__file__).resolve().parent.parent)
+def _snapshot():
+    """Hashes of the code this process LOADED, or the preloaded sentinel.
+
+    If any gateway-loaded sibling is already in sys.modules, it was imported
+    before this module (a pre-evidence-era gateway's first post-upgrade cycle):
+    the disk now describes NEW code while those siblings still run OLD code, so
+    a map would be a false assurance. No eviction: we only observe.
+    """
+    me = Path(__file__).resolve().stem
+    if any(n in sys.modules for n in GATEWAY_LOADED if n != me):
+        return PRELOADED_SENTINEL
+    return script_hashes(Path(__file__).resolve().parent.parent)
+
+
+# Taken at module import and never refreshed: a stale process must not stamp
+# hashes of the NEW disk.
+_LOADED_SCRIPT_HASHES = _snapshot()
 
 
 class _LockBusy(Exception):
@@ -129,15 +157,15 @@ def _file_lock(path: Path):
     fd = os.open(str(path.with_name(path.name + ".lock")),
                  os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        for attempt in range(3):
+        for attempt in range(4):  # 4 x 250 ms ~ 1 s bounded window
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
-                if attempt == 2:
+                if attempt == 3:
                     logger.debug("registration-evidence lock busy; skipping write")
                     raise _LockBusy()
-                time.sleep(0.05)
+                time.sleep(0.25)
         yield
     finally:
         os.close(fd)  # closing releases the flock
@@ -160,7 +188,9 @@ def record(plugin_path, plugin_name, version, skills, *, home=None) -> None:
             "plugin_path": str(Path(plugin_path).resolve()),
             "version": str(version),
             "skills": sorted(str(s) for s in skills),
-            "script_hashes": dict(_LOADED_SCRIPT_HASHES),
+            "script_hashes": (_LOADED_SCRIPT_HASHES
+                              if isinstance(_LOADED_SCRIPT_HASHES, str)
+                              else dict(_LOADED_SCRIPT_HASHES)),
         }
         with _LOCK, _file_lock(path):
             with open(path, "a", encoding="utf-8") as f:
