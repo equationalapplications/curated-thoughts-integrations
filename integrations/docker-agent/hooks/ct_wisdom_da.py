@@ -262,8 +262,19 @@ _READ_TRIES = 5
 _READ_RETRY_WAIT = 0.02  # seconds between tries
 
 
+class StoreUnreadable(Exception):
+    """The store file exists but could not be read. Deliberately not an
+    OSError, so no `except OSError` swallows it by accident."""
+
+
+# load_store's answer for a file that is there but cannot be interpreted.
+INVALID = object()
+
+
 def load_store(wdir, session_id):
-    """The session's store, or None when missing, unreadable or invalid.
+    """The session's store; None when there is no file; INVALID when the file
+    is bad JSON or fails _valid_store. Raises StoreUnreadable when the file is
+    there but cannot be read.
 
     A read that fails while the file exists is retried briefly: on Windows
     a concurrent os.replace or a file scanner makes open() fail for a moment,
@@ -278,13 +289,13 @@ def load_store(wdir, session_id):
         except FileNotFoundError:
             return None
         except ValueError:
-            return None
-        except OSError:
+            return INVALID
+        except OSError as exc:
             if attempt == _READ_TRIES - 1:
-                return None
+                raise StoreUnreadable(path) from exc
             time.sleep(_READ_RETRY_WAIT)
     if not _valid_store(data, session_id):
-        return None
+        return INVALID
     data.setdefault("boot_source", "recall")
     data.setdefault("boot_index", "")
     data.setdefault("brief_scope_none", False)
@@ -302,6 +313,29 @@ def save_store(wdir, session_id, store):
 locked = ct_hook_store.locked
 
 
+def _read_store(wdir, sid):
+    """A short locked read, for callers that treat INVALID like no store."""
+    with locked(session_path(wdir, sid)):
+        store = load_store(wdir, sid)
+    return None if store is INVALID else store
+
+
+def _latch_invalid(wdir, sid):
+    """Mid-session INVALID store: its delivered ids are unknowable, so latch
+    the session OFF. The caller holds the session lock."""
+    store = new_store(sid, state="off")
+    store["off_reason"] = "invalid_store"
+    save_store(wdir, sid, store)
+    return store
+
+
+def _io_failed(view, sid, failure_class, **kw):
+    """An expected store I/O failure, called from its except block: one log
+    line with the traceback, then the classified skip (spec D4)."""
+    logger.debug("wisdom-da: store io failed (%s)", failure_class, exc_info=True)
+    return _skip(view, sid, failure_class, **kw)
+
+
 def _release_recent_key(wdir, sid, key):
     """A started activity got no genuine answer: forget its key so a later
     step can try again after an install/upgrade (owner ruling 2026-11-30;
@@ -314,9 +348,13 @@ def _release_recent_key(wdir, sid, key):
     try:
         with locked(session_path(wdir, sid)):
             cur = load_store(wdir, sid)
-            if cur is not None and key in cur["recent_keys"]:
+            if cur is not None and cur is not INVALID and key in cur["recent_keys"]:
                 cur["recent_keys"].remove(key)
                 save_store(wdir, sid, cur)
+    except StoreUnreadable:
+        _io_failed({}, sid, "store_busy")
+    except OSError:
+        _io_failed({}, sid, "store_failed")
     except Exception:
         logger.debug("wisdom-da: activity key release failed", exc_info=True)
 
@@ -702,14 +740,18 @@ def ensure_boot_entries(view, wdir, sid, cwd, *, deadline=None, may_probe=True,
                         recall_on_none=True):
     """For a pending session: the cached bootstrap, fetching (and caching) it
     when none is stored yet. Returns (entries | None, store)."""
-    store = load_store(wdir, sid)
+    store = _read_store(wdir, sid)
     if store is not None and store["boot_entries"] is not None:
         return store["boot_entries"], store
     result = recall_bootstrap(
         view, wdir, cwd, deadline=deadline, may_probe=may_probe, recall_on_none=recall_on_none,
         scope_none=bool(store and store["brief_scope_none"]))
     with locked(session_path(wdir, sid)):
-        cur = load_store(wdir, sid) or new_store(sid)
+        cur = load_store(wdir, sid)
+        if cur is INVALID:
+            return None, _latch_invalid(wdir, sid)
+        if cur is None:
+            cur = new_store(sid)
         if cur["state"] == "pending" and cur["boot_entries"] is None:
             dirty = False
             if result.scope_none and not cur["brief_scope_none"]:
@@ -821,21 +863,42 @@ def before_llm_call(payload, view):
         return _skip(view, sid, "no_payload")
     wdir = wisdom_dir(view)
     messages = payload.get("messages")
-    store = load_store(wdir, sid)
+    fallback = False
+    try:
+        try:
+            store = _read_store(wdir, sid)
+        except LockTimeout:
+            fallback = True
+            store = load_store(wdir, sid)  # unlocked-read: rule-2 fallback
+            if store is INVALID:
+                store = None
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy")
     if store is not None and store["state"] == "off":
         return _skip(view, sid, "delivery_off")
+    if fallback and (store is None or store["state"] != "on"):
+        return _skip(view, sid, "lock_timeout")  # the fallback never writes
     if store is None or store["state"] == "pending":
         if not _messages_ok(messages):
-            with locked(session_path(wdir, sid)):
-                cur = load_store(wdir, sid) or new_store(sid)
-                cur["state"], cur["off_reason"] = "off", "unreadable"
-                save_store(wdir, sid, cur)
+            try:
+                with locked(session_path(wdir, sid)):
+                    cur = load_store(wdir, sid)
+                    if cur is None or cur is INVALID:
+                        cur = new_store(sid)
+                    cur["state"], cur["off_reason"] = "off", "unreadable"
+                    save_store(wdir, sid, cur)
+            except StoreUnreadable:
+                return _io_failed(view, sid, "store_busy")
+            except OSError:
+                return _io_failed(view, sid, "store_failed")
             return _skip(view, sid, "unreadable")
         seen = scan_messages(messages)
         prune(wdir)
         try:
             entries, store = ensure_boot_entries(
                 view, wdir, sid, payload.get("cwd"), deadline=_clock() + BOOTSTRAP_BUDGET)
+            if store["state"] == "off":
+                return _skip(view, sid, "delivery_off")
             if entries is None:
                 # A transient recall failure: stay pending (no block, no
                 # deliveries) and retry on the next model call (spec D5).
@@ -843,7 +906,11 @@ def before_llm_call(payload, view):
             block = render_bootstrap(
                 entries, set(seen), store["boot_index"], store["boot_source"])
             with locked(session_path(wdir, sid)):
-                cur = load_store(wdir, sid) or new_store(sid)
+                cur = load_store(wdir, sid)
+                if cur is INVALID:
+                    cur = _latch_invalid(wdir, sid)
+                elif cur is None:
+                    cur = new_store(sid)
                 if cur["state"] == "off":
                     return _skip(view, sid, "delivery_off")
                 if cur["state"] == "pending":
@@ -856,6 +923,10 @@ def before_llm_call(payload, view):
                 save_store(wdir, sid, cur)
         except LockTimeout:
             return _skip(view, sid, "lock_timeout")
+        except StoreUnreadable:
+            return _io_failed(view, sid, "store_busy")
+        except OSError:
+            return _io_failed(view, sid, "store_failed")
         except Exception:
             # Leave the store as it is (another process may own newer state):
             # fail closed for this call only; the next call retries.
@@ -864,16 +935,20 @@ def before_llm_call(payload, view):
         store = cur
     else:
         # The stored block never changes once the session is on, so the
-        # unlocked read above is enough to insert it: a lock timeout only
+        # pre-read above is enough to insert it: a lock timeout only
         # costs this call's step tick, never the block (cache-safe).
         try:
             with locked(session_path(wdir, sid)):
                 cur = load_store(wdir, sid)
-                if cur is not None and cur["state"] == "on":
+                if cur is not None and cur is not INVALID and cur["state"] == "on":
                     cur["step"] += 1
                     save_store(wdir, sid, cur)
         except LockTimeout:
             _skip(view, sid, "lock_timeout")
+        except StoreUnreadable:
+            _io_failed(view, sid, "store_busy")
+        except OSError:
+            _io_failed(view, sid, "store_failed")
     block = store["bootstrap_block"]
     if not block or not _messages_ok(messages):
         return None
@@ -917,14 +992,21 @@ def user_prompt_submit(payload, view):
     if not _nonempty(sid) or not _nonempty(prompt) or _ENVELOPE_RE.match(prompt.lstrip()):
         return _skip(view, sid, "provenance", channel=channel, record=_nonempty(sid))
     wdir = wisdom_dir(view)
-    with locked(session_path(wdir, sid)):
-        store = load_store(wdir, sid)
-        if store is None:
-            store = new_store(sid)
-        if store["state"] == "off":
-            return _skip(view, sid, "delivery_off", channel=channel, record=True)
-        _expire_pending(view, sid, store)
-        save_store(wdir, sid, store)
+    try:
+        with locked(session_path(wdir, sid)):
+            store = load_store(wdir, sid)
+            if store is INVALID:
+                store = _latch_invalid(wdir, sid)
+            elif store is None:
+                store = new_store(sid)
+            if store["state"] == "off":
+                return _skip(view, sid, "delivery_off", channel=channel, record=True)
+            _expire_pending(view, sid, store)
+            save_store(wdir, sid, store)
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy", channel=channel, record=True)
+    except OSError:
+        return _io_failed(view, sid, "store_failed", channel=channel, record=True)
     breaker = breaker_for(wdir)
     if breaker.is_open():
         return _skip(view, sid, "breaker_open", channel=channel, record=True)
@@ -946,9 +1028,16 @@ def user_prompt_submit(payload, view):
         # Started only when it can end in time; the match below then runs
         # only if its own timeout still fits, so the total stays <= budget.
         if entries is None and deadline - _clock() >= ct_wisdom.RECALL_TIMEOUT:
-            entries, store = ensure_boot_entries(
-                view, wdir, sid, payload.get("cwd"), deadline=deadline,
-                may_probe=False, recall_on_none=False)
+            try:
+                entries, store = ensure_boot_entries(
+                    view, wdir, sid, payload.get("cwd"), deadline=deadline,
+                    may_probe=False, recall_on_none=False)
+            except StoreUnreadable:
+                return _io_failed(view, sid, "store_busy", channel=channel, record=True)
+            except OSError:
+                return _io_failed(view, sid, "store_failed", channel=channel, record=True)
+            if store["state"] == "off":
+                return _skip(view, sid, "delivery_off", channel=channel, record=True)
         boot = boot_carried_ids(dict(store, boot_entries=entries))
         exclude = (boot + exclude)[: ct_wisdom_live.EXCLUDE_MAX]
     if deadline - _clock() < ct_wisdom_live.LIVE_TIMEOUT:
@@ -961,28 +1050,33 @@ def user_prompt_submit(payload, view):
         return _skip(view, sid, rclass, channel=channel, record=True, query=query)
     breaker.record_success()
     transient = transient_mode(view)
-    with locked(session_path(wdir, sid)):
-        cur = load_store(wdir, sid)
-        if cur is None or cur["state"] == "off":
-            return _skip(view, sid, "store_changed", channel=channel, record=True)
-        ledger = ledger_of(cur) | set(boot_carried_ids(cur))
-        if transient and cur["state"] == "on":
-            block, delivered = ct_wisdom_live.render_live_block(
-                result["entries"], result["corrections"], ledger)
-            if not block:
-                return _skip(view, sid, "zero_hits", channel=channel, record=True,
+    try:
+        with locked(session_path(wdir, sid)):
+            cur = load_store(wdir, sid)
+            if cur is None or cur is INVALID or cur["state"] == "off":
+                return _skip(view, sid, "store_changed", channel=channel, record=True)
+            ledger = ledger_of(cur) | set(boot_carried_ids(cur))
+            if transient and cur["state"] == "on":
+                block, delivered = ct_wisdom_live.render_live_block(
+                    result["entries"], result["corrections"], ledger)
+                if not block:
+                    return _skip(view, sid, "zero_hits", channel=channel, record=True,
+                                 query=query, result=result, ledger=sorted(ledger))
+                save_store(wdir, sid, note_ids(cur, "delivered_ids", delivered))
+                _record("delivery", view, {
+                    "channel": channel, "session_id": sid, "query": query, "result": result,
+                    "ledger": sorted(ledger), "delivered": list(delivered), "block": block})
+                return {"hook_specific_output": {"hook_event_name": event,
+                                                 "additional_context": block}}
+            if not ct_wisdom_activity.render_candidates(result["entries"], result["corrections"], ledger):
+                return _skip(view, sid, "zero_hits", channel="deferred", record=True,
                              query=query, result=result, ledger=sorted(ledger))
-            save_store(wdir, sid, note_ids(cur, "delivered_ids", delivered))
-            _record("delivery", view, {
-                "channel": channel, "session_id": sid, "query": query, "result": result,
-                "ledger": sorted(ledger), "delivered": list(delivered), "block": block})
-            return {"hook_specific_output": {"hook_event_name": event,
-                                             "additional_context": block}}
-        if not ct_wisdom_activity.render_candidates(result["entries"], result["corrections"], ledger):
-            return _skip(view, sid, "zero_hits", channel="deferred", record=True,
-                         query=query, result=result, ledger=sorted(ledger))
-        cur["pending_live"] = {"query": query, "result": result}
-        save_store(wdir, sid, cur)
+            cur["pending_live"] = {"query": query, "result": result}
+            save_store(wdir, sid, cur)
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy", channel=channel, record=True)
+    except OSError:
+        return _io_failed(view, sid, "store_failed", channel=channel, record=True)
     return None
 
 
@@ -1024,17 +1118,24 @@ def rewrite_recall(text, ledger):
     return json.dumps(inner, ensure_ascii=False), new_ids
 
 
-def _recall_dedup(payload, sid, wdir):
+def _recall_dedup(payload, view, sid, wdir):
     response = payload.get("tool_response")
     if not isinstance(response, str) or payload.get("tool_error"):
         return None
-    with locked(session_path(wdir, sid)):
-        store = load_store(wdir, sid)
-        if store is None or store["state"] != "on":
-            return None
-        updated, new_ids = rewrite_recall(response, ledger_of(store))
-        if new_ids:
-            save_store(wdir, sid, note_ids(store, "tool_ids", new_ids))
+    try:
+        with locked(session_path(wdir, sid)):
+            store = load_store(wdir, sid)
+            if store is None or store is INVALID or store["state"] != "on":
+                return None
+            updated, new_ids = rewrite_recall(response, ledger_of(store))
+            if new_ids:
+                try:
+                    save_store(wdir, sid, note_ids(store, "tool_ids", new_ids))
+                except OSError:
+                    # The stub only removes repeats, so still return it (R1).
+                    _io_failed(view, sid, "store_failed")
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy")
     if not updated:
         return None
     return {"hook_specific_output": {"hook_event_name": "tool_response_transform",
@@ -1049,7 +1150,8 @@ def release_claim(view, wdir, sid, use_id):
     try:
         with locked(session_path(wdir, sid)):
             cur = load_store(wdir, sid)
-            claim = cur["claims"].pop(use_id, None) if cur is not None else None
+            claim = (cur["claims"].pop(use_id, None)
+                     if cur is not None and cur is not INVALID else None)
             if claim is not None:
                 gone = set(claim["ids"])
                 cur["delivered_ids"] = [i for i in cur["delivered_ids"] if i not in gone]
@@ -1058,6 +1160,10 @@ def release_claim(view, wdir, sid, use_id):
                 save_store(wdir, sid, cur)
     except LockTimeout:
         pass
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy")
+    except OSError:
+        return _io_failed(view, sid, "store_failed")
     return _skip(view, sid, "near_limit")
 
 
@@ -1070,10 +1176,15 @@ def tool_response_transform(payload, view):
     name, category = payload.get("tool_name"), payload.get("tool_category")
     if da_activity.is_ct_tool(name, category):
         if da_activity.is_recall_tool(name, category):
-            return _recall_dedup(payload, sid, wdir)
+            return _recall_dedup(payload, view, sid, wdir)
         return _skip(view, sid, "ct_tool")
     response = payload.get("tool_response")
-    store = load_store(wdir, sid)
+    try:
+        store = _read_store(wdir, sid)
+    except LockTimeout:
+        return _skip(view, sid, "lock_timeout")
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy")
     use_id = payload.get("tool_use_id")
     use_id = use_id if _nonempty(use_id) else None
     if store is not None and use_id is not None and use_id in store["claims"]:
@@ -1108,31 +1219,36 @@ def tool_response_transform(payload, view):
     # activity slot. The lock is never held across a ct call.
     live = None
     run_activity = False
-    with locked(session_path(wdir, sid)):
-        cur = load_store(wdir, sid)
-        if cur is None or cur["state"] != "on":
-            return _skip(view, sid, "store_changed")
-        changed = False
-        if isinstance(cur.get("pending_live"), dict):
-            live = cur["pending_live"]
-            cur["pending_live"] = None
-            changed = True
-        if activity is not None:
-            key = json.dumps(list(activity.key))
-            if cur["activity_step"] == cur["step"]:
-                _skip(view, sid, "step_used")
-            elif key in cur["recent_keys"]:
-                _skip(view, sid, "seen_key")
-            elif breaker.is_open():
-                _skip(view, sid, "breaker_open", channel="activity", record=True,
-                      query=da_activity.query_for(activity), activity=activity.line)
-            else:
-                cur["activity_step"] = cur["step"]
-                cur["recent_keys"] = (cur["recent_keys"] + [key])[-RECENT_KEYS_MAX:]
-                run_activity = changed = True
-        if changed:
-            save_store(wdir, sid, cur)
-        exclude = exclude_of(cur)
+    try:
+        with locked(session_path(wdir, sid)):
+            cur = load_store(wdir, sid)
+            if cur is None or cur is INVALID or cur["state"] != "on":
+                return _skip(view, sid, "store_changed")
+            changed = False
+            if isinstance(cur.get("pending_live"), dict):
+                live = cur["pending_live"]
+                cur["pending_live"] = None
+                changed = True
+            if activity is not None:
+                key = json.dumps(list(activity.key))
+                if cur["activity_step"] == cur["step"]:
+                    _skip(view, sid, "step_used")
+                elif key in cur["recent_keys"]:
+                    _skip(view, sid, "seen_key")
+                elif breaker.is_open():
+                    _skip(view, sid, "breaker_open", channel="activity", record=True,
+                          query=da_activity.query_for(activity), activity=activity.line)
+                else:
+                    cur["activity_step"] = cur["step"]
+                    cur["recent_keys"] = (cur["recent_keys"] + [key])[-RECENT_KEYS_MAX:]
+                    run_activity = changed = True
+            if changed:
+                save_store(wdir, sid, cur)
+            exclude = exclude_of(cur)
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy")
+    except OSError:
+        return _io_failed(view, sid, "store_failed")
 
     # Phase B: the activity's CT call, outside the lock.
     act_result = None
@@ -1183,68 +1299,73 @@ def tool_response_transform(payload, view):
 
     # Phase C (locked): render against the ledger as it is NOW, record the
     # ids, write, and only then emit (at-most-once).
-    with locked(session_path(wdir, sid)):
-        cur = load_store(wdir, sid)
-        if cur is None or cur["state"] != "on":
-            return _skip(view, sid, "store_changed")
-        ledger = ledger_of(cur)
-        parts, events = [], []  # parts: (ids, block, delivery event); deferred first
-        if live is not None:
-            result = live.get("result") if isinstance(live.get("result"), dict) else {}
-            block, delivered = render_deferred_block(
-                result.get("entries") or [], result.get("corrections") or [], ledger)
-            if block:
-                parts.append((delivered, block, {
-                    "channel": "deferred", "session_id": sid, "query": live.get("query"),
-                    "result": result, "ledger": sorted(ledger), "delivered": delivered,
-                    "block": block, "tool_name": name}))
-            else:
-                events.append(("skip", {"channel": "deferred", "session_id": sid,
-                                        "query": live.get("query"), "result": result,
-                                        "ledger": sorted(ledger), "reason": "zero_hits"}))
-        if act_result is not None:
-            taken = ledger | {i for p in parts for i in p[0]}
-            chosen = None
-            for item, superseded in ct_wisdom_activity.render_candidates(
-                    act_result["entries"], act_result["corrections"], taken):
-                block = ct_wisdom_activity.render_activity_block(item, superseded, activity)
+    try:
+        with locked(session_path(wdir, sid)):
+            cur = load_store(wdir, sid)
+            if cur is None or cur is INVALID or cur["state"] != "on":
+                return _skip(view, sid, "store_changed")
+            ledger = ledger_of(cur)
+            parts, events = [], []  # parts: (ids, block, delivery event); deferred first
+            if live is not None:
+                result = live.get("result") if isinstance(live.get("result"), dict) else {}
+                block, delivered = render_deferred_block(
+                    result.get("entries") or [], result.get("corrections") or [], ledger)
                 if block:
-                    chosen = (item, block)
+                    parts.append((delivered, block, {
+                        "channel": "deferred", "session_id": sid, "query": live.get("query"),
+                        "result": result, "ledger": sorted(ledger), "delivered": delivered,
+                        "block": block, "tool_name": name}))
+                else:
+                    events.append(("skip", {"channel": "deferred", "session_id": sid,
+                                            "query": live.get("query"), "result": result,
+                                            "ledger": sorted(ledger), "reason": "zero_hits"}))
+            if act_result is not None:
+                taken = ledger | {i for p in parts for i in p[0]}
+                chosen = None
+                for item, superseded in ct_wisdom_activity.render_candidates(
+                        act_result["entries"], act_result["corrections"], taken):
+                    block = ct_wisdom_activity.render_activity_block(item, superseded, activity)
+                    if block:
+                        chosen = (item, block)
+                        break
+                if chosen is not None:
+                    parts.append(([chosen[0]["id"]], chosen[1], dict(
+                        act_base, channel="activity", session_id=sid, result=act_result,
+                        ledger=sorted(taken), delivered=[chosen[0]["id"]], block=chosen[1],
+                        tool_name=name)))
+                else:
+                    events.append(("skip", dict(act_base, channel="activity", session_id=sid,
+                                                result=act_result, ledger=sorted(taken),
+                                                reason="zero_hits")))
+            # All of it if it fits under the limiter; else the deferred block
+            # alone (it has priority); else nothing.
+            out, used = None, []
+            options = [parts] + ([parts[:1]] if live is not None and len(parts) > 1 else [])
+            for option in options if parts else []:
+                candidate = ct_wisdom_activity.splice(response, "\n\n".join(p[1] for p in option))
+                if candidate is not None and _fits(candidate):
+                    out, used = candidate, option
                     break
-            if chosen is not None:
-                parts.append(([chosen[0]["id"]], chosen[1], dict(
-                    act_base, channel="activity", session_id=sid, result=act_result,
-                    ledger=sorted(taken), delivered=[chosen[0]["id"]], block=chosen[1],
-                    tool_name=name)))
-            else:
-                events.append(("skip", dict(act_base, channel="activity", session_id=sid,
-                                            result=act_result, ledger=sorted(taken),
-                                            reason="zero_hits")))
-        # All of it if it fits under the limiter; else the deferred block
-        # alone (it has priority); else nothing.
-        out, used = None, []
-        options = [parts] + ([parts[:1]] if live is not None and len(parts) > 1 else [])
-        for option in options if parts else []:
-            candidate = ct_wisdom_activity.splice(response, "\n\n".join(p[1] for p in option))
-            if candidate is not None and _fits(candidate):
-                out, used = candidate, option
-                break
-        for part in parts:
-            if part in used:
-                note_ids(cur, "delivered_ids", part[0])
-                events.append(("delivery", part[2]))
-            else:
-                events.append(("skip", dict(part[2], reason="near_limit")))
-        # Unused parts are not recorded as delivered, but the claimed pending
-        # result and step slot stay spent (at-most-once).
-        if out is not None:
-            if use_id is not None:
-                cur["claims"][use_id] = {
-                    "block": "\n\n".join(p[1] for p in used),
-                    "ids": [i for p in used for i in p[0]]}
-                while len(cur["claims"]) > CLAIMS_MAX:
-                    cur["claims"].pop(next(iter(cur["claims"])))
-            save_store(wdir, sid, cur)
+            for part in parts:
+                if part in used:
+                    note_ids(cur, "delivered_ids", part[0])
+                    events.append(("delivery", part[2]))
+                else:
+                    events.append(("skip", dict(part[2], reason="near_limit")))
+            # Unused parts are not recorded as delivered, but the claimed pending
+            # result and step slot stay spent (at-most-once).
+            if out is not None:
+                if use_id is not None:
+                    cur["claims"][use_id] = {
+                        "block": "\n\n".join(p[1] for p in used),
+                        "ids": [i for p in used for i in p[0]]}
+                    while len(cur["claims"]) > CLAIMS_MAX:
+                        cur["claims"].pop(next(iter(cur["claims"])))
+                save_store(wdir, sid, cur)
+    except StoreUnreadable:
+        return _io_failed(view, sid, "store_busy")
+    except OSError:
+        return _io_failed(view, sid, "store_failed")
     for kind, event in events:
         _record(kind, view, event)
     if not out:

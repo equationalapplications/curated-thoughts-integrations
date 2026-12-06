@@ -210,7 +210,10 @@ def captured_hook_failures():
 
     class _Capture(logging.Handler):
         def emit(self, record):
-            if "wisdom-da: hook failed" in record.getMessage():
+            message = record.getMessage()
+            # Classified store I/O failures are still failures (spec D4.4).
+            if ("wisdom-da: hook failed" in message
+                    or "wisdom-da: store io failed" in message):
                 records.append(record)
 
     logger = ct_wisdom_da.logger

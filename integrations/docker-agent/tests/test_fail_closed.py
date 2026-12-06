@@ -64,14 +64,16 @@ class FailClosedTests(unittest.TestCase):
         self.assertIsNone(self.h(tool("nostore", args={"path": "src/a.py"})))
         self.assertEqual(self.fake.queries(), ["q"])
 
-    def test_corrupt_store_fails_closed_and_is_rescanned(self):
+    def test_corrupt_store_fails_closed_and_latches_off(self):
         self.h(llm("s1"))
         path = da.session_path(self.e.wdir, "s1")
         with open(path, "w") as handle:
             handle.write("{not json")
         self.assertIsNone(self.h(tool("s1", args={"path": "src/a.py"})))
-        # The next model call treats it as unseen: scanned, block re-rendered.
-        self.assertIsNotNone(self.h(llm("s1", iteration=2)))
+        # Its delivered ids are unknowable, so the next model call latches the
+        # session OFF instead of rendering again (#128 spec D2).
+        self.assertIsNone(self.h(llm("s1", iteration=2)))
+        self.assertEqual(self.e.store("s1")["off_reason"], "invalid_store")
 
     def test_mismatched_store_is_invalid(self):
         self.h(llm("s1"))
@@ -81,7 +83,7 @@ class FailClosedTests(unittest.TestCase):
         data["session_id"] = "other"
         with open(path, "w") as handle:
             json.dump(data, handle)
-        self.assertIsNone(da.load_store(self.e.wdir, "s1"))
+        self.assertIs(da.load_store(self.e.wdir, "s1"), da.INVALID)
 
     def test_off_store_never_delivers(self):
         self.h(llm("s1"))

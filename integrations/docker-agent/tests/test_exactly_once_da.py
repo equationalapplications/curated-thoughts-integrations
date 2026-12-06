@@ -15,7 +15,9 @@ or a non-stub entry of a recall result).
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import random
 import re
@@ -27,7 +29,7 @@ import unittest
 from collections import Counter
 
 from _support import (BASE_MESSAGES, PROJECT, Env, FakeCT, fact, patched,
-                      captured_hook_failures)
+                      captured_hook_failures, llm, prompt, tool)
 
 import ct_wisdom
 import ct_wisdom_da as da
@@ -1109,6 +1111,323 @@ class KnobParseTests(unittest.TestCase):
             self.assertEqual(len(inst._free_range()), 80)
         finally:
             cls.free_sessions, cls.contend = old
+
+
+class StoreLifecycleTests(unittest.TestCase):
+    """#128+#129 spec Testing items 4-8, Docker Agent side (D1, D2, D4)."""
+
+    SID = "s-life"
+
+    def setUp(self):
+        fresh_process()
+        self.e = Env()
+        self.addCleanup(self.e.cleanup)
+        ctx = patched(FakeCT(recall=[fact("fact_a")], match=lambda q: [fact("fact_b")]))
+        ctx.__enter__()
+        self.addCleanup(ctx.__exit__, None, None, None)
+        records = self.records = []
+
+        class _Records(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+
+        handler, level = _Records(level=logging.DEBUG), da.logger.level
+        da.logger.addHandler(handler)
+        da.logger.setLevel(logging.DEBUG)
+        self.addCleanup(da.logger.setLevel, level)
+        self.addCleanup(da.logger.removeHandler, handler)
+        self.path = da.session_path(self.e.wdir, self.SID)
+
+    def hook(self, payload):
+        return da.handle(payload, self.e.env)
+
+    def count(self, text):
+        return sum(text in r.getMessage() for r in self.records)
+
+    def swap(self, obj, name, value):
+        had, old = name in vars(obj), vars(obj).get(name)
+
+        def restore():
+            if had:
+                setattr(obj, name, old)
+            elif name in vars(obj):
+                delattr(obj, name)
+        setattr(obj, name, value)
+        self.addCleanup(restore)
+        return restore
+
+    def on_store(self, **changes):
+        self.hook(llm(self.SID))
+        store = self.e.store(self.SID)
+        self.assertEqual(store["state"], "on")
+        store.update(changes)
+        store["delivered_ids"] = ["fact_c"]
+        da.save_store(self.e.wdir, self.SID, store)
+
+    def pending_store(self):
+        store = da.new_store(self.SID)
+        store["boot_entries"] = []
+        store["delivered_ids"] = ["fact_c"]
+        da.save_store(self.e.wdir, self.SID, store)
+
+    def raw(self):
+        with open(self.path, "rb") as handle:
+            return handle.read()
+
+    def unreadable(self, allow=0):
+        """open() on the store path raises PermissionError after `allow` reads."""
+        real, path, seen = open, self.path, [0]
+
+        def fake(file, mode="r", *a, **kw):
+            if file == path and "r" in mode:
+                seen[0] += 1
+                if seen[0] > allow:
+                    raise PermissionError("sharing violation")
+            return real(file, mode, *a, **kw)
+        return self.swap(da, "open", fake)
+
+    def replace_fails(self, allow=0):
+        """os.replace raises PermissionError after `allow` session writes."""
+        real, seen = os.replace, [0]
+
+        def fake(src, dst):
+            if dst == self.path:
+                seen[0] += 1
+                if seen[0] <= allow:
+                    return real(src, dst)
+            raise PermissionError("replace denied")
+        return self.swap(os, "replace", fake)
+
+    def lock_times_out(self):
+        def fake(*a, **kw):
+            raise da.LockTimeout("busy")
+        return self.swap(da, "locked", fake)
+
+    def assert_one_io_line(self, failure_class):
+        self.assertEqual(self.count("wisdom-da: hook failed"), 0)
+        lines = [r for r in self.records if "store io failed" in r.getMessage()]
+        self.assertEqual([r.getMessage() for r in lines],
+                         ["wisdom-da: store io failed (%s)" % failure_class])
+        self.assertTrue(lines[0].exc_info)
+
+    # -- item 4 -----------------------------------------------------------
+
+    def test_every_load_store_is_locked(self):
+        depth, unlocked, reads = threading.local(), [], [0]
+        real_locked, real_load = da.locked, da.load_store
+
+        @contextlib.contextmanager
+        def counting(*a, **kw):
+            with real_locked(*a, **kw):
+                depth.n = getattr(depth, "n", 0) + 1
+                try:
+                    yield
+                finally:
+                    depth.n -= 1
+
+        def load(wdir, sid):
+            # The harness's own inspection reads are not hook reads.
+            caller = sys._getframe(1)
+            if caller.f_code.co_filename == da.__file__:
+                reads[0] += 1
+                if not getattr(depth, "n", 0):
+                    unlocked.append(caller.f_lineno)
+            return real_load(wdir, sid)
+
+        self.swap(da, "locked", counting)
+        self.swap(da, "load_store", load)
+        result = unittest.TestResult()
+        ExactlyOnceTests("test_randomized_sessions").run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertTrue(reads[0])
+        self.assertEqual(sorted(set(unlocked)), [])
+
+    def test_lock_timeout_fallback_still_inserts_the_block(self):
+        self.on_store()
+        before = self.raw()
+        self.lock_times_out()
+        self.assertIn("fact_a", json.dumps(self.hook(llm(self.SID))))
+        self.assertEqual(self.raw(), before)
+        self.assertEqual(self.count("hook failed"), 0)
+
+    # -- item 5 -----------------------------------------------------------
+
+    def _busy(self, payload, allow=0):
+        before = self.raw()
+        restore = self.unreadable(allow)
+        self.assertIsNone(self.hook(payload))
+        restore()
+        self.assertEqual(self.raw(), before)
+        self.assert_one_io_line("store_busy")
+        self.assertEqual(self.count("class=store_busy"), 1)
+
+    def test_unreadable_a3(self):
+        self.on_store()
+        before = self.raw()
+        self.unreadable(allow=1)
+        with self.assertRaises(da.StoreUnreadable):
+            da.ensure_boot_entries(self.e.env, self.e.wdir, self.SID, PROJECT)
+        self.assertEqual(self.raw(), before)
+        self.assertFalse(issubclass(da.StoreUnreadable, OSError))
+
+    def test_unreadable_a6(self):
+        self.pending_store()
+        self._busy(llm(self.SID), allow=2)
+
+    def test_unreadable_a8(self):
+        self.on_store()
+        self._busy(prompt(self.SID, "question"))
+
+    def test_unreadable_before_llm_call_pre_read(self):
+        self.on_store()
+        self._busy(llm(self.SID))
+
+    # -- item 6 -----------------------------------------------------------
+
+    def corrupt(self, kind):
+        if kind == "json":
+            data = b"{not json"
+        else:
+            store = da.new_store(self.SID, state="on")
+            store["v"] = da.STORE_VERSION + 1
+            data = json.dumps(store).encode()
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "wb") as handle:
+            handle.write(data)
+
+    def assert_latched(self):
+        store = self.e.store(self.SID)
+        self.assertEqual((store["state"], store["off_reason"]), ("off", "invalid_store"))
+        for payload in (llm(self.SID), prompt(self.SID, "q"), tool(self.SID)):
+            self.assertIsNone(self.hook(payload))
+        self.assertEqual(self.e.store(self.SID)["delivered_ids"], [])
+
+    def test_invalid_classified(self):
+        for kind in ("json", "version"):
+            self.corrupt(kind)
+            self.assertIs(self.e.store(self.SID), da.INVALID)
+
+    def test_invalid_latches_a3_a6_a8(self):
+        def a3():
+            self.corrupt(kind)
+            self.assertIsNone(self.hook(llm(self.SID)))
+
+        def a6():
+            self.pending_store()
+            real = da.render_bootstrap
+
+            def render(*a, **kw):
+                self.corrupt(kind)
+                return real(*a, **kw)
+            restore = self.swap(da, "render_bootstrap", render)
+            self.assertIsNone(self.hook(llm(self.SID)))
+            restore()
+
+        def a8():
+            self.corrupt(kind)
+            self.assertIsNone(self.hook(prompt(self.SID, "question")))
+
+        for kind in ("json", "version"):
+            for site in (a3, a6, a8):
+                with self.subTest(site=site.__name__, kind=kind):
+                    site()
+                    self.assert_latched()
+
+    def test_invalid_under_fallback_never_writes(self):
+        self.lock_times_out()
+        for kind in ("json", "version"):
+            self.corrupt(kind)
+            before = self.raw()
+            for messages in (None, "garbage"):
+                payload = llm(self.SID)
+                if messages:
+                    payload["messages"] = messages
+                self.assertIsNone(self.hook(payload))
+            self.assertEqual(self.raw(), before)
+        self.assertEqual(self.count("hook failed"), 0)
+
+    # -- item 7 -----------------------------------------------------------
+
+    def _write_fails(self, payload, allow=0):
+        restore = self.replace_fails(allow)
+        out = self.hook(payload)
+        restore()
+        self.assert_one_io_line("store_failed")
+        return out
+
+    def _pending_live(self):
+        self.on_store(pending_live={"query": "q", "result": {
+            "entries": [fact("fact_b")], "corrections": []}})
+
+    def test_write_fails_a1(self):
+        self.on_store(recent_keys=["k"])
+        self.replace_fails()
+        da._release_recent_key(self.e.wdir, self.SID, "k")
+        self.assert_one_io_line("store_failed")
+
+    def test_write_fails_a5(self):
+        payload = llm(self.SID)
+        payload["messages"] = "garbage"
+        self.assertIsNone(self._write_fails(payload))
+
+    def test_write_fails_a6(self):
+        self.pending_store()
+        self.assertIsNone(self._write_fails(llm(self.SID)))
+
+    def test_write_fails_a7_still_inserts(self):
+        self.on_store()
+        self.assertIn("fact_a", json.dumps(self._write_fails(llm(self.SID))))
+
+    def test_write_fails_a8(self):
+        self.on_store()
+        self.assertIsNone(self._write_fails(prompt(self.SID, "question")))
+
+    def test_write_fails_a9(self):
+        self.on_store()
+        self.assertIsNone(self._write_fails(prompt(self.SID, "question"), allow=1))
+
+    def test_write_fails_a10_returns_stub(self):
+        self.on_store()
+        resp = json.dumps({"wiki_entries": [{"id": "fact_a"}, {"id": "fact_d"}]})
+        out = self._write_fails(tool(self.SID, name="curated_recall_context", category="mcp",
+                                     args={"query": "q"}, response=resp))
+        self.assertIn("in_context", json.dumps(out))
+
+    def test_write_fails_a11(self):
+        self._pending_live()
+        self.assertIsNotNone(self.hook(tool(self.SID, use_id="u1")))
+        self.assertIsNone(self._write_fails(tool(self.SID, use_id="u1", error=True)))
+
+    def test_unreadable_a11(self):
+        self.on_store()
+        before = self.raw()
+        restore = self.unreadable()
+        self.assertIsNone(da.release_claim(self.e.env, self.e.wdir, self.SID, "u1"))
+        restore()
+        self.assertEqual(self.raw(), before)
+        self.assert_one_io_line("store_busy")
+
+    def test_lock_timeout_a12(self):
+        self.on_store()
+        self.lock_times_out()
+        self.assertIsNone(self.hook(tool(self.SID)))
+        self.assertEqual(self.count("class=lock_timeout"), 1)
+        self.assertEqual(self.count("hook failed"), 0)
+
+    def test_write_fails_a13(self):
+        self._pending_live()
+        self.assertIsNone(self._write_fails(tool(self.SID)))
+
+    def test_write_fails_a14(self):
+        self._pending_live()
+        self.assertIsNone(self._write_fails(tool(self.SID), allow=1))
+
+    # -- item 8 -----------------------------------------------------------
+
+    def test_detector_counts_store_io_failures(self):
+        with captured_hook_failures() as failures:
+            da.logger.debug("wisdom-da: store io failed (store_failed)")
+        self.assertEqual(len(failures), 1)
 
 
 if __name__ == "__main__":
