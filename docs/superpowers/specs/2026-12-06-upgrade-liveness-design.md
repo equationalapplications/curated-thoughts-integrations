@@ -138,9 +138,12 @@ Rules:
   concurrent loaders do not corrupt each other's lines.
 - The log stays bounded: the writer trims `registrations.jsonl` to the
   last 100 lines whenever it grows past 150 (rewrite via temp file +
-  rename in the same directory). A trim racing an append can drop
-  lines — losing evidence only ever downgrades a FAIL to a WARN, the
-  conservative direction.
+  rename in the same directory), holding an `fcntl.flock` exclusive
+  lock on the file for the whole append-or-trim critical section (the
+  in-process lock alone does not cover other processes — every Hermes
+  CLI process that loads the plugin also appends; T3 stage-close
+  finding, 2026-12-06). On platforms without `fcntl`, append without
+  the lock (Windows is out of scope for the doctor).
 - `version` comes from the manifest the loader passes to `register()`
   (re-parsed from `plugin.yaml` on every load, including force reloads
   — see the sys.modules receipt in Ground truth), never from a
@@ -169,8 +172,15 @@ Observation inputs:
   and `hooks/**` — excluding `__pycache__/` and `tests/`. (A user
   editing a test file must not trip the check.)
 - The expected on-disk skill set: the qualified
-  `<plugin.yaml name>:<skill name>` names derived from the shipped
-  `SKILL.md` files, plus the on-disk `plugin.yaml` version.
+  `<plugin.yaml name>:<skill name>` names the plugin actually
+  registers — derived from the `SKILLS` tuple in the plugin's
+  `__init__.py` (stdlib parse), because that is the same source
+  `register()` uses; a stale skill folder the merge-copy left behind
+  must NOT enter the expected set (it would make every future skill
+  removal permanently FAIL, unfixable by reload). If the tuple cannot
+  be parsed, fall back to the `skills/*/SKILL.md` folder scan and
+  downgrade any evidence-mismatch verdict from FAIL to WARN
+  (added after the T3 stage-close M1 finding, 2026-12-06).
 - The evidence file from part 1, filtered to entries whose `home`,
   `plugin_path`, `pid`, and `pid_start` all match the live gateway.
   Repeated reloads append multiple records for the same gateway pid, so
@@ -180,12 +190,15 @@ Observation inputs:
   writer stores field 22 verbatim so the doctor compares them exactly);
   file mtimes and evidence `ts` are Unix epoch seconds. The doctor
   never compares the two units directly — it converts the gateway's
-  start to epoch as
-  `btime + (uptime − start_time / SC_CLK_TCK)`, reading `btime` from
-  `/proc/stat`, uptime from `/proc/uptime`, and `SC_CLK_TCK` via
-  `os.sysconf`, on the same pass (verified on this machine: btime
-  1796483728, start_time 2381 ticks ÷ 100, live uptime reproduces the
-  gateway's Dec 5 10:15:52 EST start `[V]`).
+  start to epoch as `btime + start_time / SC_CLK_TCK` (boot time plus
+  the process's seconds-after-boot; uptime is NOT part of the formula —
+  the earlier `btime + (uptime − start_time / SC_CLK_TCK)` shape was a
+  caught-and-fixed error that computed "now minus 24 s" and would have
+  made rule 5 false-PASS on the main upgrade path, caught by the T3
+  stage-close review 2026-12-06 and re-verified by probe: btime
+  1796483728 + 2381 ticks ÷ 100 = 1796483751.81 = Dec 5 10:15:51 EST,
+  matching `ps -o lstart` within 1 s). `btime` comes from `/proc/stat`,
+  `SC_CLK_TCK` via `os.sysconf`.
   Non-Linux (`/proc` absent): derive the gateway's start epoch by
   parsing `ps -p <pid> -o lstart=`; evidence identity matching then
   uses pid alone (no `/proc` start signature), and any verdict that
@@ -222,7 +235,8 @@ Decision table:
    hint (extension pinned 2026-12-06 after Task 3 review: conservative
    by design). When the plugin is also NOT enabled, this resolves to
    the rule 6 PASS instead — an unenabled plugin has no live registry
-   to be stale.
+   to be stale. The detail line is prefixed `rule 7:` like every other
+   rule, and the check's docstring says rules 1-7.
 
 Fix hint (single wording, shared by doctor, installer, and tutorial).
 It is ONE line — the fenced block below shows it wrapped for reading;
@@ -273,9 +287,13 @@ the post-merge release pass, not in this PR.
   tests: multiple evidence records for the same gateway pid → the
   LATEST decides (fresh last record over a stale earlier one → PASS);
   log trim keeps the last 100 lines and never crashes under a forced
-  concurrent append; the `btime + (uptime − start_time / SC_CLK_TCK)` conversion
+  concurrent append (trimmed under an fcntl.flock cross-process lock);
+  the `btime + start_time / SC_CLK_TCK` conversion
   reproduces a known wall-clock start from fixture values (raw ticks
-  in, epoch out); a non-Linux
+  in, epoch out: 1796483728 + 2381/100 = 1796483751.81); a Linux test
+  compares `_gateway_start_epoch` against the `_ps_start_epoch`
+  fallback for the CURRENT process within ~2 s (guards the formula
+  against regressions — the T3 review's B1); a non-Linux
   fixture (no `/proc`, ps-derived start) produces the pid-only WARN cap
   instead of a unit-mismatch comparison.
 - New unit tests for the evidence writer: happy-path line shape
@@ -296,7 +314,14 @@ the post-merge release pass, not in this PR.
   record exists with the gateway's pid), total tally `0 FAIL`, exit
   code 0. Before the cycle (after the copy, before any reload) the same
   check must WARN via rule 4 — the negative control proving the check
-  catches the real upgrade window on this machine.
+  catches the real upgrade window on this machine. RE-CAPTURED after
+  the T3 B1 formula fix (2026-12-06): with the correct formula the
+  negative control works at ANY delay between copy and doctor run; the
+  original capture only warned because the broken formula's
+  "doctor time − 24 s" happened to undercut the copy mtime within the
+  24 s window. The re-capture (later run) shows rule 3 FAIL — a
+  gateway-matching evidence record from the earlier reload now predates
+  the re-copied files, the stronger and correct verdict.
 - The tutorial's positive skill-resolution check (`hermes -s …`) is
   verified live in the tutorial lane before that page ships; its
   command shape (`Error: unknown_skill` on a bad name) is already

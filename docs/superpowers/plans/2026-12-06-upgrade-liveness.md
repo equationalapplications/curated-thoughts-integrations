@@ -37,7 +37,7 @@ conversions, and owner folds live there and are normative).
 - Units: `gateway.pid` `start_time` and evidence `pid_start` are RAW
   CLOCK TICKS (`/proc/<pid>/stat` field 22, exact-match compare);
   mtimes and evidence `ts` are epoch seconds; conversion is
-  `btime + (uptime − start_time / SC_CLK_TCK)`.
+  `btime + start_time / SC_CLK_TCK` (uptime not involved).
 - Evidence record keys, in order: `ts, pid, pid_start, home,
   plugin_path, version, skills`.
 - Log bound: trim to last 100 lines when the file exceeds 150 lines.
@@ -385,7 +385,7 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
 - Produces: on an upgrade-shaped run (DEST_DIR pre-existed), the Done
   output ends with the exact hint block; fresh installs unchanged.
 
-- [ ] **Step 1: Write failing test** — bash test harnessing install.sh
+- [x] **Step 1: Write failing test** — bash test harnessing install.sh
       against a temp `HERMES_HOME` (mirror how existing tests invoke
       it; if none exist, drive it directly): seed
       `$HOME_T/plugins/curated-thoughts/plugin.yaml`, run
@@ -395,7 +395,7 @@ stdlib — mirror `ct_doctor._yaml_scalar`).
       and `ct_doctor.py check`; then a fresh (no pre-existing dir) run
       asserts the hint is ABSENT and the doctor line still present.
 
-- [ ] **Step 2: Run to failure; implement** — capture `UPGRADE=1` where
+- [x] **Step 2: Run to failure; implement** — capture `UPGRADE=1` where
       the existing upgrade detection decides (find the
       destination-exists branch in `install_plugin_files`), and print in
       the Done section when `UPGRADE=1`:
@@ -415,7 +415,7 @@ fi
       (Adapt the doctor path to however the Done section already prints
       it, so the two stay consistent.)
 
-- [ ] **Step 3: Run to PASS; commit** — `feat(installer): upgrade
+- [x] **Step 3: Run to PASS; commit** — `feat(installer): upgrade
       completion step teaches the verified reload (spec Task 4)`.
 
 ### Task 5: Version bump + CHANGELOG
