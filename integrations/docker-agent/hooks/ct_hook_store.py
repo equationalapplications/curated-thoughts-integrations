@@ -34,10 +34,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
 import re
+import threading
 import time
 
 import ct_wisdom_live
@@ -73,15 +75,40 @@ def session_key(session_id):
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
+_TEMP_COUNTER = itertools.count()
+
+
 def atomic_write(path, data):
-    """Write `data` as JSON to `path` via a temp file and os.replace."""
+    """Write `data` as JSON to `path` via a temp file and os.replace.
+
+    D3: the temp name is unique per attempt (pid + thread id + counter),
+    the temp handle is closed before the replace attempt (fold 4 — an
+    open local handle would fail MoveFileExW with a sharing violation on
+    Windows), and a Windows sharing/DELETE_PENDING ``PermissionError`` on
+    the replace is retried up to 5 tries 20 ms apart (third-party openers
+    such as Defender and the indexer cannot be serialized by the caller).
+    Any other ``OSError`` raises at once. On final failure the temp is
+    best-effort removed and the original error re-raised.
+    """
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False)
-    os.replace(tmp, path)
+    for attempt in range(5):
+        tmp = "%s.%d.%d.%d.tmp" % (
+            path, os.getpid(), threading.get_ident(), next(_TEMP_COUNTER))
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            if attempt == 4:
+                raise
+            time.sleep(0.02)
 
 
 def _try_lock(fd):

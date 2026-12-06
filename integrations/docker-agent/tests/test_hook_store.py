@@ -591,6 +591,99 @@ class HookStoreTests(unittest.TestCase):
         self.assertGreaterEqual(res["infra"], 3)
         self.assertEqual(res["done"], 1)
 
+    def test_atomic_write_unique_temp_under_contention(self):
+        # D3 / Testing item 1: two threads writing one path must never
+        # share a temp name, the final file must be valid JSON from one
+        # writer, and no .tmp may survive.
+        from unittest import mock
+        target = os.path.join(self.dir, "contended.json")
+        real_replace = os.replace
+        seen_srcs = []
+        lock = threading.Lock()
+
+        def slow_replace(src, dst, *args, **kwargs):
+            with lock:
+                seen_srcs.append(src)
+            time.sleep(0.002)
+            return real_replace(src, dst, *args, **kwargs)
+
+        errors = []
+
+        def writer(wid):
+            try:
+                for i in range(200):
+                    hs.atomic_write(target, {"writer": wid, "seq": i})
+            except BaseException as exc:  # collected and asserted below
+                errors.append(exc)
+
+        with mock.patch.object(hs.os, "replace", slow_replace):
+            threads = [threading.Thread(target=writer, args=(wid,))
+                       for wid in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=120)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(seen_srcs), 400)
+        self.assertEqual(len(set(seen_srcs)), 400)
+        with open(target, encoding="utf-8") as handle:
+            final = json.load(handle)
+        self.assertIn(final["writer"], (0, 1))
+        self.assertEqual([n for n in os.listdir(self.dir)
+                          if n.endswith(".tmp")], [])
+
+    def test_atomic_write_retries_permission_error(self):
+        # D3 / Testing item 2: PermissionError on os.replace is retried
+        # up to 5 tries (20 ms apart); any other OSError raises after
+        # exactly one call. On final failure the temp is removed and the
+        # target is byte-unchanged.
+        from unittest import mock
+        target = os.path.join(self.dir, "retry.json")
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("original")
+        real_replace = os.replace
+        calls = {"n": 0}
+
+        def flaky_replace(src, dst, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= 4:
+                raise PermissionError(5, "Access is denied", src, dst)
+            return real_replace(src, dst, *args, **kwargs)
+
+        with mock.patch.object(hs.os, "replace", flaky_replace):
+            hs.atomic_write(target, {"attempt": "k4"})
+        self.assertEqual(calls["n"], 5)
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), {"attempt": "k4"})
+        self.assertEqual([n for n in os.listdir(self.dir)
+                          if n.endswith(".tmp")], [])
+
+        calls["n"] = 0
+
+        def always_denied(src, dst, *args, **kwargs):
+            calls["n"] += 1
+            raise PermissionError(5, "Access is denied", src, dst)
+
+        with mock.patch.object(hs.os, "replace", always_denied):
+            with self.assertRaises(PermissionError):
+                hs.atomic_write(target, {"attempt": "k5"})
+        self.assertEqual(calls["n"], 5)
+        with open(target, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), {"attempt": "k4"})
+        self.assertEqual([n for n in os.listdir(self.dir)
+                          if n.endswith(".tmp")], [])
+
+        calls["n"] = 0
+
+        def not_a_permission(src, dst, *args, **kwargs):
+            calls["n"] += 1
+            raise IsADirectoryError(21, "Is a directory", src)
+
+        with mock.patch.object(hs.os, "replace", not_a_permission):
+            with self.assertRaises(OSError):
+                hs.atomic_write(target, {"attempt": "other"})
+        self.assertEqual(calls["n"], 1)
+
 
 WINDOWS_LOCK = hs.fcntl is None and hs.msvcrt is not None
 
