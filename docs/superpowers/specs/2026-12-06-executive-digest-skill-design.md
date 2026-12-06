@@ -1,7 +1,10 @@
 # Executive digest skill (curated-thoughts-executive, five ports) — design
 
 **Date:** 2026-12-06
-**Status:** Draft
+**Status:** Reviewed — owner approved D1's working-memory carrier and ordered
+three #440 consumer-handoff folds (msgs 1579084777783566428 +
+1579084785811333201, 2026-12-06; see the addendum). Implementation authorized
+after the T1.5 ladder.
 **Branch:** spec/124-executive-digest
 **Issue:** #124 (Part of #98 — items 4-5, the digest half)
 
@@ -95,23 +98,58 @@ name/frontmatter (parity contract, `md5sum`-verified at implementation).
   contradictions --json` / `ct wisdom signatures --json` CLI as the
   fallback when the sidecar is unavailable. Nothing else. Rule 7 holds:
   the digest only reads; integration code writes nothing to the brain.
-- **How it knows what is new (design decision D1):** the skill directs
-  the agent to pass `since_ms` set to the time of its last digest, and to
-  keep that timestamp the way the usage skill already keeps session
-  records — a record under the vault's configured working-memory folder
-  (config-first, default `documents/records/`, per the usage skill's
-  §A-1 wording this lane inherits). A first-ever digest runs with no
-  `since_ms` (first page only — the digest is a headline, not a
-  backfill). This adds no new convention: the carrier is the working-
-  memory record #98 §A already established, the mechanism is an existing
-  tool parameter, and the alternative — storing the cursor in the brain —
-  violates rule 7 (integration never writes).
+- **How it knows what is new (design decision D1, owner-approved
+  2026-12-06):** the skill directs the agent to keep one digest record in
+  the vault's configured working-memory folder (config-first, default
+  `documents/records/`, per the usage skill's §A-1 wording this lane
+  inherits), and that record carries **both** diff inputs the digest
+  needs:
+  - **The contradiction cursor.** `since_ms` set to the time of the last
+    digest, stored as `max_seen_created_at + 1`. The boundary is
+    **inclusive**: CT's read applies `?1 IS NULL OR c.created_at >= ?1`
+    (`src-tauri/src/db/contradiction.rs`, `contradiction::report` SQL
+    WHERE clause [CT], verified live 2026-12-06), so re-passing the raw
+    `max_seen_created_at` would repeat the boundary row every day. A
+    first-ever digest runs with no `since_ms` (first page only — the
+    digest is a headline, not a backfill).
+  - **The last-reported signature ID set.** The signature queue has no
+    timestamps and no `since_ms` parameter (`curated_signature_list` /
+    `ct wisdom signatures` return `fact_id` / `proposal_id`-keyed items
+    only [CT]), so "what is new" on that half is identity diffing: the
+    record stores the set of `fact_id` / `proposal_id` values it last
+    reported. An unsigned item carried over from yesterday must not
+    re-trigger the daily digest.
+  - **The skip rule combines both:** skip when the new-contradictions
+    read is empty **and** the current signature ID set contains no IDs
+    outside the recorded set. When the digest fires (either side has
+    something new), it may still mention the carry-over unsigned count.
+  This adds no new convention: the carrier is the working-memory record
+  #98 §A already established, the mechanisms are existing tool
+  parameters plus set membership. The alternative — storing the cursor
+  in the brain — violates rule 7 (integration never writes).
 - **What it says:** a short digest — the new contradiction rows' verdicts
   with target and incoming titles, and the pending-signature queue's
   count with titles. Sized by INTENT rule 14's dial: the skill points at
   the dial ("tell me more" / "tell me less" changes what reaches the
   person) without redefining it. The full trail stays in the CT app
   (rule 14).
+- **Page counts are never invented (D3).** A `since_ms` pull that fills a
+  whole page (`min(limit, 1000)` rows — default page is 200) may have
+  more rows behind it. The skill pins the two honest moves: page onward
+  with `(before_ms, before_id)` copied from the last row's `created_at`
+  and `id` (stop when a page comes back short) when an exact count is
+  wanted, or say "200+" — never report a filled page as an exact total.
+  (Paging contract verified live [CT]: `before_ms` is a strict `<
+  created_at` with a `rowid` tie-break against `before_id`.)
+- **Older CT degrades quietly (D2).** The digest skill may meet a CT
+  install older than v3.32.0, or a sidecar whose tool registry predates
+  the two read tools. If the MCP tools are absent from the registry, the
+  CLI subcommands are missing, or either surface answers with CT's
+  schema-upgrade refusal hint, the skill says: **skip the digest quietly
+  (INTENT rule 4 — failing quietly beats failing the session) and never
+  fall back to opening `brain.db` directly (rule 7 — CT's own commands
+  only).** The agent's other CT skills keep working; only the digest is
+  silent until CT is upgraded.
 - **What it never does:** no signing, no reversal, no mutation of any
   kind. The skill names the app as the place a person signs or reverses
   (DD11's trust boundary; owner re-affirmed 2026-12-04). The signature
@@ -137,11 +175,21 @@ Files:
   ports (`curated-thoughts-executive`; claude-code: `executive`).
 - `integrations/<port>/integration.yaml` — one minor bump per port
   (five bumps), mirrors above.
+- **Each port's `version_mirror` manifest** — the mirrored version moves
+  with its `integration.yaml` (claude-code
+  `.claude-plugin/plugin.json`, deepseek `package.json`, hermes
+  `plugin.yaml`, openclaw `package.json`, opencode `package.json`).
+- `shared/compat.yaml` — the `v2.5-full` tier commentary updates from
+  "current CT builds (3.29.x) ship 17" to **"CT v3.32.0+ ships 19"**
+  (adding `curated_contradictions` and `curated_signature_list`, the
+  #440 read surface). The `tools: 14` value is **unchanged** — it stays
+  the tier minimum (the doctor's `>=` threshold), not the current
+  generation count.
 - `integrations/<port>/CHANGELOG.md` — one section per port describing
   the new skill.
 - `README.md` — the skills bullet and any per-port skill enumerations
-  gain the fifth skill; the plan re-checks the exact rows the #97 lane
-  touched.
+  gain the fifth skill; **the per-port version rows** move to the new
+  minors; the plan re-checks the exact rows the #97 lane touched.
 
 docker-agent is untouched: it ships no skills (PR #121 / #123 precedent).
 In-branch bumps are intentional (plan D8 ship-PR pattern, #117 precedent):
@@ -152,7 +200,9 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
 
 1. **Policy gates.** `python3 tools/ct_ci.py policy --base origin/main`
    passes (G-POLICY). Tag-drift check passes
-   (`tests/tools/test_check_tag_drift.py`).
+   (`tests/tools/test_check_tag_drift.py`). `shared/compat.yaml`
+   validates against `shared/compat.schema.json` (schema check /
+   policy gate — the plan pins the exact runner).
 2. **Per-port suites.** The five ports' unit suites pass at the bump
    heads, judged by baseline parity (cti-lane-start: equal failure counts
    against clean main for the known env-dependent set). Suites pinning
@@ -205,8 +255,29 @@ release set + fresh-download `sha256sum -c` per the tag-release lifecycle.
   five-port set is the established active set (#121, #123 precedent).
   Rejected.
 
+## Addendum — owner rulings (2026-12-06, Discord msgs 1579084777783566428 +
+1579084785811333201)
+
+1. **D1 approved.** The working-memory carrier (`documents/records/` per
+   #98 §A) rather than a brain write is ruled correct under rule 7.
+2. **Signature-queue identity diffing folded into D1** (the record now
+   carries the last-reported signature ID set beside the `since_ms`
+   cursor, with the combined skip rule). Origin: the signature queue has
+   no timestamps and no `since_ms`; only ID diffing can keep a carried-
+   over unsigned item from re-triggering the daily digest.
+3. **`since_ms` boundary pinned.** Step-0 verified the read applies
+   `created_at >= since_ms` (`contradiction::report` WHERE clause [CT]),
+   so the record stores `max_seen_created_at + 1`.
+4. **`shared/compat.yaml` fold.** CT #440 handed the 17 → 19 tool-count
+   commentary update to CTI #124; folded into §3's file list with the
+   `tools: 14` tier minimum explicitly unchanged.
+5. **D2 (older-CT quiet skip) and D3 (filled-page honesty) folded** —
+   refusal/absence skips the digest per rule 4, `brain.db` is never
+   opened directly (rule 7), and a filled page is either paged for an
+   exact count or reported as "200+".
+
 ## Open questions
 
 None. The behavior was ruled on #98 (2026-11-13 + 2026-12-04); the read
-surface exists and is pinned above; D1 is the only new mechanism choice
-and it composes existing, shipped mechanisms only.
+surface exists and is pinned above; D1 (approved), D2, and D3 compose
+existing, shipped mechanisms only.
