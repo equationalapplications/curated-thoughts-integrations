@@ -1,0 +1,124 @@
+# Plan — executive digest skill (curated-thoughts-executive, five ports)
+
+**Date:** 2026-12-06
+**Spec:** `docs/superpowers/specs/2026-12-06-executive-digest-skill-design.md`
+(Status: Reviewed; T1.5 ladder converged — 3 rungs, all findings
+dispositioned, spend $0.187)
+**Branch:** spec/124-executive-digest
+**Issue:** #124 (Part of #98)
+
+## Ground rules (inherited from the spec; not restated)
+
+D1 record contract (three fields, write rule, write safety, by-path
+read, chunks-only tier guard), D2 older-CT quiet skip, D3 exact page
+totals, exhaustion + 10-page catch-up bound, five-port parity with
+claude-code name/frontmatter adaptation. The plan re-derives nothing the
+spec pins; where a Step finds the spec wrong, STOP and fold a spec
+revision first.
+
+## Task 0 — Step 0 citation re-verification (before any skill text)
+
+Re-verify every `[CT]` claim live against curated-thoughts `origin/main`
+and record receipts in LEDGER.md:
+
+1. `curated_contradictions` / `curated_signature_list` still in the
+   sidecar registry (19 names) with the descriptions the spec quotes.
+2. `ct wisdom contradictions` / `ct wisdom signatures` CLI arms +
+   `--json` flags exist with the spec's option sets.
+3. `contradiction::report` WHERE: `created_at >= since_ms`; page cap
+   `clamp(0, 1000)`; ORDER BY `created_at DESC, rowid DESC`; cursor
+   `before_ms` strict `<` with rowid tie-break vs `before_id`.
+4. `contradiction::append` sole-writer doc comment + `ms_now()` stamp.
+5. Usage skill's §A-1 working-memory wording (config-first,
+   `documents/records/`, chunks-only untiered-fallback check) — the
+   digest skill inherits its phrasing.
+6. `shared/compat.yaml` tier commentary still says "ship 17" (the fold
+   target) and `tools: 14` minimum.
+
+**Gate:** every receipt checked off in LEDGER.md; any mismatch = spec
+revision before Task 1.
+
+## Task 1 — the skill bodies (four byte-identical ports)
+
+Write `integrations/<port>/skills/curated-thoughts-executive/SKILL.md`
+for hermes, deepseek, openclaw, opencode — byte-identical bodies
+(`md5sum`-equal at Task 4). Content per spec §2, in this order:
+
+1. frontmatter: `name: curated-thoughts-executive`, description covers
+   the trigger ("when new contradictions or pending signatures should
+   reach the person — the once-a-day executive digest").
+2. What the digest is; the owner rulings it implements (once/day, skip
+   when nothing new, rule-14 sizing).
+3. The record contract: `executive-digest-state.md` in the configured
+   working-memory folder (config-first `documents/records/`), three
+   fields, by-path read, chunks-only tier guard, write rule (3 cases)
+   + write safety (re-read, temp+rename, accepted race residual).
+4. The reads: MCP tools first, CLI fallback; D2 quiet skip on absence
+   or refusal; never open brain.db.
+5. Cursor + paging: inclusive `since_ms`, `max_seen + 1` advance after
+   exhaustion, `(before_ms, before_id)` mechanics, 10-page catch-up
+   bound with honest labeling.
+6. Signature half: no timestamps — ID-set diffing, rewrite-on-genuine-
+   skip, reappearance fires.
+7. What it never does: no signing, no reversal, no mutation (app-only),
+   sizing points at the INTENT rule-14 dial.
+
+**Gate:** the seven-case walkthrough (test plan item 5) walked against
+the drafted text; any undecidable case = text fix before Task 2.
+
+## Task 2 — claude-code adaptation
+
+`integrations/claude-code/skills/executive/SKILL.md` — same body, name
+and frontmatter adapted per the claude-code convention (compare against
+the port's existing `usage/SKILL.md` head). No other body edits.
+
+## Task 3 — version bumps, mirrors, compat, README, changelogs
+
+1. Five `integration.yaml` minor bumps: claude-code 0.10.0, deepseek
+   0.12.0, hermes 0.13.0, openclaw 0.9.0, opencode 0.10.0.
+2. The five `version_mirror` manifests move with them (claude-code
+   `.claude-plugin/plugin.json`, deepseek `package.json`, hermes
+   `plugin.yaml`, openclaw `package.json`, opencode `package.json`).
+   Check each port for a SECOND mirrored manifest (e.g. openclaw's
+   `openclaw.plugin.json` moved with the #117 lane bumps) and move it
+   too.
+3. `shared/compat.yaml`: `v2.5-full` notes — "current CT builds (3.29.x)
+   ship 17" → "CT v3.32.0+ ships 19 — adding curated_contradictions and
+   curated_signature_list (issue #440's read surface)". `tools: 14`
+   UNCHANGED.
+4. Five CHANGELOG sections (new-skill description, one per port).
+5. README: skills bullet + any per-port enumerations gain the fifth
+   skill; per-port version rows move (re-check the rows the #97 lane
+   touched).
+6. docker-agent untouched.
+
+## Task 4 — controller-run gates (all green before the review ladder)
+
+1. `python3 tools/ct_ci.py policy --base origin/main` (G-POLICY).
+2. Tag-drift check (`tests/tools/test_check_tag_drift.py`).
+3. compat.yaml validates against `shared/compat.schema.json` (pin the
+   exact runner — locate the schema-validation entry point during Task
+   0; if none exists, the policy gate's own schema load is the check).
+4. Per-port unit suites at the bump heads, judged by baseline parity
+   (cti-lane-start known-env set; isolation + clean-HEAD receipts for
+   any failure).
+5. `md5sum` parity across the four non-claude-code bodies; the
+   claude-code diff is name/frontmatter-only.
+
+## Task 5 — implementation review + closeout
+
+1. T1.5 review-depth ladder fresh-full on the implementation diff
+   (haiku high → sonnet effort-high xhigh → haiku max), stage gate
+   between rungs; fold + verify.
+2. Bot-gauntlet sweep (all surfaces; private-repo visibility checked
+   first; never request a review).
+3. Same-PR cleanup flip (draft → ready) with spec Status and plan
+   checkboxes finalized.
+4. **Merge ask → HELD for Kurt's final word.** Post-merge: five tags one
+   at a time with 2-asset release verification + `sha256sum -c` — also
+   HELD until Kurt says go after merge.
+
+## Deviations
+
+(None yet — append as they occur; every deviation from the spec is a
+STOP-and-fold, not a local fix.)
