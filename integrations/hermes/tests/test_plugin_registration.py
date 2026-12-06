@@ -13,6 +13,7 @@ Or:            python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import importlib.util
+import ct_registry_evidence  # noqa
 import sys
 import unittest
 from pathlib import Path
@@ -26,7 +27,9 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC is not None and _SPEC.loader is not None
 plugin = importlib.util.module_from_spec(_SPEC)
 sys.modules.setdefault(_SPEC.name, plugin)
+_SNAP = dict(sys.modules)  # exec evicts sibling script modules; restore them
 _SPEC.loader.exec_module(plugin)
+sys.modules.update({k: v for k, v in _SNAP.items() if k not in sys.modules})
 
 
 class _FakeCtx:
@@ -41,6 +44,46 @@ class _FakeCtx:
 
     def register_hook(self, name, _callback):
         self.hooks.append(name)
+
+
+class _ManifestCtx(_FakeCtx):
+    def __init__(self):
+        super().__init__()
+        self.manifest = type("M", (), {"name": "ct-test", "version": "9.9"})()
+
+
+class _NoManifestCtx(_FakeCtx):
+    pass
+
+
+class EvidenceAndEvictionTests(unittest.TestCase):
+    def test_manifest_ctx_records_version_and_skills(self):
+        import json, os, tempfile
+        sys.path.insert(0, str(INTEGRATION / "scripts"))
+        with tempfile.TemporaryDirectory() as td:
+            old = os.environ.get("HERMES_HOME")
+            os.environ["HERMES_HOME"] = td
+            try:
+                plugin.register(_ManifestCtx())
+            finally:
+                if old is None:
+                    os.environ.pop("HERMES_HOME", None)
+                else:
+                    os.environ["HERMES_HOME"] = old
+            files = list(Path(td).rglob("registrations.jsonl"))
+            self.assertEqual(len(files), 1)
+            rec = json.loads(files[0].read_text().splitlines()[-1])
+            self.assertEqual(rec["version"], "9.9")
+            self.assertEqual(rec["skills"],
+                             sorted(f"ct-test:{s}" for s in plugin.SKILLS))
+            self.assertEqual(rec["script_hashes"],
+                             ct_registry_evidence.script_hashes(INTEGRATION))
+            self.assertIn("__init__.py", rec["script_hashes"])
+
+    def test_no_manifest_does_not_skip_skills(self):
+        ctx = _NoManifestCtx()
+        plugin.register(ctx)
+        self.assertEqual(sorted(ctx.skills), sorted(plugin.SKILLS))
 
 
 class RegisterSkillTests(unittest.TestCase):

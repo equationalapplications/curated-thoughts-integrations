@@ -1,7 +1,7 @@
 """Curated Thoughts plugin for Hermes Agent.
 
 Hermes discovers plugins in ~/.hermes/plugins/<name>/ and calls `register(ctx)`
-exactly once at startup. This module is that entry point.
+at startup (and again on a forced reload). This module is that entry point.
 
 What it wires up:
 
@@ -42,7 +42,11 @@ _SCRIPTS = PLUGIN_ROOT / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+
+
 logger = logging.getLogger(__name__)
+
+PLUGIN_NAME = "curated-thoughts"
 
 SKILLS = (
     "curated-thoughts-usage",
@@ -176,8 +180,9 @@ def _transform_tool_result(**kwargs):
 
 
 def register(ctx):
-    """Hermes plugin entry point. Called exactly once at startup."""
+    """Hermes plugin entry point. Called at load; a force reload re-runs it."""
     registered = []
+    plugin_name = getattr(getattr(ctx, "manifest", None), "name", PLUGIN_NAME)
     for skill in SKILLS:
         skill_md = PLUGIN_ROOT / "skills" / skill / "SKILL.md"
         if not skill_md.is_file():
@@ -187,7 +192,7 @@ def register(ctx):
             # register_skill requires a Path (it calls path.exists()); the
             # skills/ SKILL.md paths are built as Paths above — pass as-is.
             ctx.register_skill(skill, skill_md)
-            registered.append(f"{ctx.manifest.name}:{skill}")
+            registered.append(f"{plugin_name}:{skill}")
         except Exception:  # pragma: no cover - host API variance
             logger.warning("curated-thoughts: could not register skill %s", skill, exc_info=True)
 
@@ -231,7 +236,7 @@ def register(ctx):
 
         ct_registry_evidence.record(
             plugin_path=PLUGIN_ROOT,
-            plugin_name=ctx.manifest.name,
+            plugin_name=plugin_name,
             version=ctx.manifest.version,  # loader-parsed manifest, never a module constant
             skills=registered,
         )

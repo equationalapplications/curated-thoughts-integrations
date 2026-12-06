@@ -946,7 +946,8 @@ def _gateway_record(home=None):
         ticks = _proc_start_ticks(pid)
         st = rec.get("start_time")
         if ticks is None:
-            return None
+            # alive pid, /proc/<pid>/stat unreadable: identity unverifiable
+            return dict(rec, _identity_unverifiable=True)
         if isinstance(st, bool) or not isinstance(st, int):
             # alive pid, identity unverifiable: not "no gateway"
             return dict(rec, _identity_unverifiable=True)
@@ -1111,6 +1112,26 @@ def _on_disk_registry(plugin_dir):
     return version, skills, True
 
 
+def _disk_script_hashes(root):
+    import hashlib  # local: keeps the module header identical across copies
+    out = {}
+    files = [root / "__init__.py"] + sorted((root / "scripts").glob("*.py"))
+    for f in files:
+        try:
+            out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+        except OSError:
+            pass
+    return out
+
+
+RESTART_HINT = ("restart required: hermes gateway restart (script code changed; "
+                "the disable->enable reload cannot refresh scripts)")
+
+
+def _is_windows():
+    return os.name == "nt"
+
+
 def check_registry_liveness(env=None, plugin_dir=None):
     """(11) the live gateway's skill registry covers the files on disk.
 
@@ -1119,13 +1140,29 @@ def check_registry_liveness(env=None, plugin_dir=None):
     """
     nm = "registry-liveness"
     home = _resolved_home((env or {}).get("HERMES_HOME"))
-    pdir = Path(plugin_dir) if plugin_dir else Path(__file__).resolve().parents[1]
+    if plugin_dir:
+        pdir = Path(plugin_dir)
+    else:
+        installed = home / "plugins" / PLUGIN_NAME
+        pdir = installed if installed.is_dir() else Path(__file__).resolve().parents[1]
+    if _is_windows():
+        return CheckResult(nm, PASS, "rule 1: gateway liveness not observable on "
+                           "this platform — nothing to judge")
     gw = _gateway_record(home)
     if gw is None:
         return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
                            "nothing to go stale; a new gateway loads current files")
     linux = os.path.exists("/proc/self/stat")
+    cfg_env = _merged_env(env)
+    cfg_override = cfg_env.get("HERMES_CONFIG")
+    cfg_path = Path(cfg_override) if cfg_override else home / "config.yaml"
+    text = _read_text_file(cfg_path)
+    enabled = text is not None and _plugin_listed_under_enabled(text)
     if gw.get("_identity_unverifiable"):
+        if not enabled:
+            return CheckResult(nm, PASS, "rule 6: gateway identity unverifiable but "
+                               "plugin is not enabled; the hermes-registration "
+                               "check owns enablement")
         return CheckResult(nm, WARN, "rule 7: gateway identity unverifiable "
                            "(gateway.pid lacks a usable start_time): registry "
                            "unverifiable", REGISTRY_HINT)
@@ -1149,31 +1186,45 @@ def check_registry_liveness(env=None, plugin_dir=None):
         if not isinstance(ev_skills, list) or set(ev_skills) != skills:
             bad.append("skills differ from on-disk set")
             kinds.add("other")
+        hash_note = ""
+        script_changed = False
+        ev_hashes = ev.get("script_hashes")
+        if isinstance(ev_hashes, dict):
+            if ev_hashes != _disk_script_hashes(pdir):
+                bad.append("script code changed since registration")
+                kinds.add("other")
+                script_changed = True
+        else:
+            hash_note = " (script hashes unknown (pre-0.14.0 record))"
         pid_only = ev.get("pid_start") is None and not linux
+        if pid_only:
+            try:
+                started = _ps_start_epoch(gw["pid"])
+                if started is not None and started <= float(ev["ts"]):
+                    pid_only = False  # live process demonstrably wrote the record
+            except (TypeError, ValueError, KeyError):
+                pass
         cap = " (identity unverified on this platform: pid-only match)" if pid_only else ""
-        soft = pid_only or (degraded and "skills differ from on-disk set" in bad)
-        if degraded and soft:
+        skills_only = "skills differ from on-disk set" in bad and len(bad) == 1
+        soft = pid_only or (degraded and skills_only)
+        if degraded and "skills differ from on-disk set" in bad:
             cap += " (expected skill set unparseable from __init__.py: folder-scan fallback)"
         if not bad:
             if pid_only:
                 return CheckResult(nm, WARN, "rule 2: evidence covers current files" + cap,
                                    REGISTRY_HINT)
             return CheckResult(nm, PASS,
-                               "rule 2: gateway registration record covers current files")
+                               "rule 2: gateway registration record covers current files"
+                               + hash_note)
         lead = ("registration predates the current files" if "ts" in kinds
                 else "registration differs from the on-disk plugin")
         return CheckResult(
             nm, WARN if soft else FAIL,
-            f"rule 3: {lead} — " + "; ".join(bad) + cap,
-            REGISTRY_HINT)
+            f"rule 3: {lead} — " + "; ".join(bad) + cap + hash_note,
+            RESTART_HINT if script_changed else REGISTRY_HINT)
     epoch = (_gateway_start_epoch(gw, home) if linux else None)
     if epoch is None:
         epoch = _ps_start_epoch(gw["pid"])
-    cfg_env = _merged_env(env)
-    cfg_override = cfg_env.get("HERMES_CONFIG")
-    cfg_path = Path(cfg_override) if cfg_override else home / "config.yaml"
-    text = _read_text_file(cfg_path)
-    enabled = text is not None and _plugin_listed_under_enabled(text)
     if epoch is None:
         if not enabled:
             return CheckResult(nm, PASS, "rule 6: gateway start time unreadable but "

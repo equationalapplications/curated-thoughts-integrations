@@ -7,6 +7,7 @@ and swallowed, so evidence can never break plugin registration.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -78,6 +79,7 @@ def _maybe_trim(path: Path) -> None:
         if key in seen:
             continue
         seen.add(key)
+        # a dead pid's reused-pid record may be kept here; acceptable.
         if _pid_alive(key[0]):
             keep.add(i)  # never evict a live process's newest record
     tmp = path.with_name(path.name + ".tmp")
@@ -88,6 +90,23 @@ def _maybe_trim(path: Path) -> None:
     except OSError:
         with contextlib.suppress(OSError):
             tmp.unlink()
+
+
+def script_hashes(plugin_path) -> dict:
+    """{relative_path: sha256} over scripts/*.py + __init__.py (sorted keys)."""
+    root = Path(plugin_path)
+    files = [root / "__init__.py"] + sorted((root / "scripts").glob("*.py"))
+    out = {}
+    for f in files:
+        try:
+            out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+        except OSError:
+            pass
+    return dict(sorted(out.items()))
+
+
+class _LockBusy(Exception):
+    pass
 
 
 @contextlib.contextmanager
@@ -103,7 +122,15 @@ def _file_lock(path: Path):
     fd = os.open(str(path.with_name(path.name + ".lock")),
                  os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        for attempt in range(3):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if attempt == 2:
+                    logger.debug("registration-evidence lock busy; skipping write")
+                    raise _LockBusy()
+                time.sleep(0.05)
         yield
     finally:
         os.close(fd)  # closing releases the flock
@@ -126,10 +153,13 @@ def record(plugin_path, plugin_name, version, skills, *, home=None) -> None:
             "plugin_path": str(Path(plugin_path).resolve()),
             "version": str(version),
             "skills": sorted(str(s) for s in skills),
+            "script_hashes": script_hashes(plugin_path),
         }
         with _LOCK, _file_lock(path):
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, separators=(",", ":")) + "\n")
             _maybe_trim(path)
+    except _LockBusy:
+        pass
     except Exception:
         logger.warning("registration-evidence write failed", exc_info=True)

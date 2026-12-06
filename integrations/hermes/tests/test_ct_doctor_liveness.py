@@ -60,6 +60,7 @@ class GatewayRecordTests(_Base):
         _write_gateway(self.home, start_time=rec["start_time"] + 1)
         self.assertIsNone(ct_doctor._gateway_record(self.home))
 
+    @unittest.skipUnless(LINUX, "needs /proc")
     def test_live(self):
         _write_gateway(self.home)
         rec = ct_doctor._gateway_record(self.home)
@@ -68,7 +69,7 @@ class GatewayRecordTests(_Base):
     def test_unreadable_pid_file_returns_none(self):
         f = self.home / "gateway.pid"
         f.write_text("{}")
-        if os.geteuid() == 0:
+        if getattr(os, "geteuid", lambda: 1)() == 0:
             self.skipTest("root ignores chmod")
         os.chmod(f, 0o000)
         self.addCleanup(os.chmod, f, 0o600)
@@ -132,6 +133,7 @@ class EpochTests(_Base):
         self.assertIsNone(ct_doctor._ps_start_epoch(2**22 + 12345))
 
 
+@unittest.skipUnless(LINUX, "needs /proc start-time evidence")
 class EvidenceTests(_Base):
     def setUp(self):
         super().setUp()
@@ -218,6 +220,7 @@ class LoadBearingMtimeTests(_Base):
             "gateway), or restart the gateway: hermes gateway restart")
 
 
+@unittest.skipUnless(LINUX, "needs /proc start-time evidence")
 class RegistryLivenessTests(_Base):
     def setUp(self):
         super().setUp()
@@ -246,7 +249,8 @@ class RegistryLivenessTests(_Base):
         r = {"ts": self.MT + 10, "pid": os.getpid(),
              "pid_start": self.rec["start_time"], "home": str(self.home),
              "plugin_path": str(self.plugin), "version": "2.0",
-             "skills": ["demo:alpha"]}
+             "skills": ["demo:alpha"],
+             "script_hashes": ct_doctor._disk_script_hashes(self.plugin)}
         r.update(over)
         return r
 
@@ -265,6 +269,30 @@ class RegistryLivenessTests(_Base):
         r = self._run()
         self.assertEqual(r.status, ct_doctor.PASS)
         self.assertIn("rule 2", r.detail)
+
+    def test_script_change_after_registration_restart_only(self):
+        (self.plugin / "scripts").mkdir()
+        sc = self.plugin / "scripts" / "x.py"
+        sc.write_text("a=1\n")
+        _write_evidence(self.home, [self._r(ts=time.time() + 100)])
+        self.assertEqual(self._run().status, ct_doctor.PASS)
+        sc.write_text("a=2\n")
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.FAIL)
+        self.assertIn("rule 3", r.detail)
+        self.assertIn("script code changed", r.detail)
+        self.assertEqual(r.hint, ct_doctor.RESTART_HINT)
+        self.assertNotIn("plugins disable", r.hint)
+
+    def test_pre_map_record_hashes_unknown_no_fail(self):
+        (self.plugin / "scripts").mkdir()
+        (self.plugin / "scripts" / "x.py").write_text("a=1\n")
+        rec = self._r(ts=time.time() + 100)
+        del rec["script_hashes"]
+        _write_evidence(self.home, [rec])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("script hashes unknown", r.detail)
 
     def test_rule3_stale_ts_version_skills(self):
         for over, word in ((dict(ts=self.MT - 1), "ts"),
@@ -407,9 +435,82 @@ class RegistryLivenessTests(_Base):
         self.addCleanup(setattr, os.path, "exists", old)
         _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT - 1)])
         self.epoch = self.MT - 100
+        self._ps(self.MT + 1000)  # started after the record: cap holds
         r = self._run()
         self.assertEqual(r.status, ct_doctor.WARN)
         self.assertIn("identity unverified on this platform", r.detail)
+
+    def _ps(self, v):
+        old = ct_doctor._ps_start_epoch
+        ct_doctor._ps_start_epoch = lambda pid: v
+        self.addCleanup(setattr, ct_doctor, "_ps_start_epoch", old)
+
+    def _nolinux(self):
+        real = os.path.exists
+        os.path.exists = lambda p: False if p == "/proc/self/stat" else real(p)
+        self.addCleanup(setattr, os.path, "exists", real)
+
+    def test_pid_only_cap_lifted_pass(self):
+        self._nolinux()
+        _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT + 10)])
+        self._ps(self.MT)
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertNotIn("identity unverified", r.detail)
+
+    def test_pid_only_cap_lifted_fail(self):
+        self._nolinux()
+        _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT - 10)])
+        self._ps(self.MT - 100)
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.FAIL)
+        self.assertNotIn("identity unverified", r.detail)
+
+    def test_degraded_ts_stale_plus_skills_not_softened(self):
+        (self.plugin / "__init__.py").write_text("x = 1\n")
+        mt = ct_doctor._load_bearing_mtime(self.plugin)
+        _write_evidence(self.home, [self._r(ts=mt - 10, skills=[])])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.FAIL)
+
+    def test_unreadable_stat_alive_pid_is_rule7(self):
+        old = ct_doctor._proc_start_ticks
+        ct_doctor._proc_start_ticks = lambda pid=None: None
+        self.addCleanup(setattr, ct_doctor, "_proc_start_ticks", old)
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("rule 7", r.detail)
+        self.assertNotIn("no live gateway", r.detail)
+
+    def test_identity_unverifiable_not_enabled_is_rule6(self):
+        rec = _write_gateway(self.home)
+        del rec["start_time"]
+        (self.home / "gateway.pid").write_text(json.dumps(rec))
+        self._cfg.write_text("plugins:\n  enabled: []\n")
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 6", r.detail)
+
+    def test_windows_rule1_not_observable(self):
+        old = ct_doctor._is_windows
+        ct_doctor._is_windows = lambda: True
+        self.addCleanup(setattr, ct_doctor, "_is_windows", old)
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("not observable on this platform", r.detail)
+
+    def test_pdir_prefers_installed_dir_for_home(self):
+        seen = []
+        old = ct_doctor._load_bearing_mtime
+        ct_doctor._load_bearing_mtime = lambda d: seen.append(Path(d)) or 0.0
+        self.addCleanup(setattr, ct_doctor, "_load_bearing_mtime", old)
+        env = {"HERMES_HOME": str(self.home)}
+        ct_doctor.check_registry_liveness(env=env)
+        self.assertEqual(seen[-1], Path(ct_doctor.__file__).resolve().parents[1])
+        inst = self.home / "plugins" / ct_doctor.PLUGIN_NAME
+        inst.mkdir(parents=True)
+        ct_doctor.check_registry_liveness(env=env)
+        self.assertEqual(seen[-1], inst)
 
     @unittest.skipUnless(LINUX, "needs /proc")
     def test_missing_start_time_alive_pid_warns_not_rule1(self):

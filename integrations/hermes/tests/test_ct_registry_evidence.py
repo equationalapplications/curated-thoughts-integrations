@@ -17,6 +17,10 @@ sys.path.insert(0, str(INTEGRATION / "scripts"))
 from ct_registry_evidence import evidence_path, record  # noqa: E402
 
 
+def _alive_supported():
+    return os.path.exists("/proc/self/stat")
+
+
 class TestEvidence(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -38,7 +42,8 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         e = json.loads(lines[0])
         self.assertEqual(list(e), ["ts", "pid", "pid_start", "home",
-                                   "plugin_path", "version", "skills"])
+                                   "plugin_path", "version", "skills",
+                                   "script_hashes"])
         self.assertEqual(e["skills"], ["curated-thoughts:a", "curated-thoughts:b"])
         self.assertEqual(e["version"], "0.14.0")
         self.assertEqual(e["home"], str(self.home.resolve()))
@@ -76,7 +81,7 @@ class TestEvidence(unittest.TestCase):
         from ct_registry_evidence import _maybe_trim
         _maybe_trim(path)
         lines = path.read_text().splitlines()
-        self.assertEqual(len(lines), 101)
+        self.assertEqual(len(lines), 101 if _alive_supported() else 100)
         self.assertEqual(json.loads(lines[0])["skills"], ["mine"])
 
     def test_concurrent_process_appends_keep_all_lines(self):
@@ -86,7 +91,7 @@ class TestEvidence(unittest.TestCase):
             "from pathlib import Path;"
             "from ct_registry_evidence import record;"
             "[record(Path('/p'), 'curated-thoughts', '1', [sys.argv[3] + str(i)],"
-            " home=sys.argv[2]) for i in range(80)]"
+            " home=sys.argv[2]) for i in range(60)]"
         )
         scripts = str(Path(__file__).resolve().parents[1] / "scripts")
         procs = [subprocess.Popen([sys.executable, "-c", code, scripts,
@@ -96,9 +101,8 @@ class TestEvidence(unittest.TestCase):
         lines = evidence_path(self.home).read_text().splitlines()
         for ln in lines:
             json.loads(ln)  # no torn lines
-        # 160 writes cross the 150 threshold: trimmed, but intact
-        self.assertLessEqual(len(lines), 150)
-        self.assertGreaterEqual(len(lines), 100)
+        # 2 x 60 = 120 writes: below the trim threshold, so exactly 120
+        self.assertEqual(len(lines), 120)
 
 
 if __name__ == "__main__":

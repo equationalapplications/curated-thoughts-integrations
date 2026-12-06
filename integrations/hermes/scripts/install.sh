@@ -316,7 +316,7 @@ main() {
     say "(the enable step reloads the running gateway), or restart the gateway:"
     say "  hermes gateway restart"
     say "Then verify - the registry-liveness check must PASS:"
-    say "  python3 ~/.hermes/plugins/${PLUGIN_NAME}/scripts/ct_doctor.py check"
+    say "  python3 ${DEST_DIR}/scripts/ct_doctor.py check"
   fi
   say ""
   say "Importing a brain from another machine? Point CURATED_BRAIN_DIR at it"

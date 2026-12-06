@@ -19,6 +19,9 @@ for pat in "$ENABLE" 'hermes gateway restart' 'ct_doctor.py check' 'registry-liv
   grep -qF -- "$pat" "$TMP/up.txt" && ok "upgrade has: $pat" || bad "upgrade missing: $pat"
 done
 
+grep -qF -- "$TMP/up/plugins/curated-thoughts/scripts/ct_doctor.py check" "$TMP/up.txt" \
+  && ok "upgrade doctor line uses DEST_DIR" || bad "upgrade doctor line not DEST_DIR-derived"
+
 # Fresh: no pre-existing plugin dir.
 HOME="$TMP" HERMES_HOME="$TMP/fresh" bash "$INSTALL" > "$TMP/fresh.txt" 2>&1
 grep -qF -- "$ENABLE" "$TMP/fresh.txt" && bad "fresh has upgrade hint" || ok "fresh lacks upgrade hint"
