@@ -101,6 +101,7 @@ EXPECTED_CHECKS = (
     "hermes-registration",
     "import-preflight",
     "version-compat",
+    "registry-liveness",
 )
 
 # 8-tool read-only tier names (shared/compat.yaml v2.4-read)
