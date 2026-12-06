@@ -1,0 +1,121 @@
+---
+description: Use when a Curated Thoughts session should brief the person on new contradictions and pending signature-queue items — the executive digest, at most once a day, skipped when nothing is new. Reads only through CT's own read-only surface.
+---
+
+# Curated Thoughts Executive Digest
+
+You are the executive agent. Curated Thoughts (CT) detects contradictions
+between verified knowledge and reports them, and holds a queue of a
+person's own corrections waiting for their signature. Your ruled duty:
+give the person a short digest of what is NEW, where they work, **at most
+once a day**, **skipped when nothing is new** (owner rulings on CTI #98,
+2026-11-13 + 2026-12-04). This skill teaches the digest only; the other
+Curated Thoughts skills teach reads, writes, deposits, and areas.
+
+## The two reads
+
+- MCP sidecar tools first: `curated_contradictions` (read-only
+  contradiction report, newest first; `since_ms`, `limit` (at least 1,
+  default 200, cap 1000), paging via `before_ms` + `before_id` passed
+  together) and `curated_signature_list` (read-only pending-signature
+  queue; no timestamps, no paging — just the current items with
+  `fact_id` or `proposal_id`, title, body, attributed_speaker).
+- CLI fallback when the sidecar is unavailable: `ct wisdom
+  contradictions --json [--since-ms N] [--limit N] [--before-ms N]
+  [--before-id ID]` and `ct wisdom signatures --json`.
+- If the tools are missing from the registry, the CLI subcommands are
+  missing (CT older than 3.32.0), or either surface answers with CT's
+  schema-upgrade refusal: **skip the digest quietly and say nothing.**
+  Never open `brain.db` directly, never read the vault as a substitute.
+  Failing quietly beats failing the session; only the digest goes
+  silent until CT is upgraded.
+- These reads never mutate anything. `can_reverse` and
+  `can_retire_older` describe actions the PERSON takes in the CT app.
+  You never sign, never reverse, never propose — reversal and signing
+  are app-only.
+
+## The bookmark record
+
+Keep ONE record at `executive-digest-state.md` inside the vault's
+configured working-memory folder (config-first, per the usage skill's
+§A-1: the folder configured as working memory, default
+`documents/records/`). Before writing there, confirm the folder is
+tiered `chunks-only` in the brain's `config.json` (the usage skill's
+untiered-fallback check) — CT extracts nothing from a chunks-only tier,
+so this bookmark never becomes brain content.
+
+The record carries three fields and nothing else — it is opaque
+bookmark state (IDs and dates only, never knowledge claims, never
+titles):
+
+- **`last_digest_at`** — the local calendar date (`YYYY-MM-DD`, machine
+  local time) of the last day a digest actually fired.
+- **`cursor`** — the contradiction cursor (`since_ms` value for the
+  next read).
+- **`ids`** — the signature-queue IDs (`fact_id` / `proposal_id`) the
+  last fired digest reported.
+
+Read the record by direct path. Never find it through CT recall or
+search — the working-memory tier ages out of search, and the bookmark
+must not depend on search. Reading your own bookmark is not a rule-7
+violation: it is your own scratch state, not brain truth. If the record
+is missing or unreadable, treat the attempt as a first-ever baseline
+(the cost is one repeated digest, never a wrong fact).
+
+## The attempt, in order
+
+1. **Same-day gate.** If the record's `last_digest_at` is today's
+   local date, stop. No reads, no writes, no digest. New contradictions
+   that arrived this morning are reported tomorrow.
+2. **Both reads.** Read the contradiction window and the signature
+   queue (both surfaces). If either read fails or times out, skip
+   quietly and leave the record untouched.
+3. **The contradiction window.** `since_ms` = the record's `cursor`
+   (absent on a first-ever baseline). CT applies `since_ms` inclusively
+   (`created_at >= since_ms`), and the record stores
+   `max_seen_created_at + 1` — the +1 exists so the boundary row is not
+   repeated. CT returns the NEWEST page first, so a page that fills
+   (`min(limit, 1000)` rows) means older unreported rows sit behind it:
+   page onward with `before_ms` + `before_id` copied from the last
+   row's `created_at` and `id` until a page comes back short. Advance
+   the cursor only over a fully read window. Bound: if paging would
+   exceed 10 pages, stop, report the newest page as a catch-up baseline
+   (say plainly "N older rows not summarized" — never an exact total),
+   and advance the cursor over what you delivered. A first-ever
+   baseline reads the newest page only — it is the headline, not a
+   backfill. An empty window leaves the cursor unchanged.
+4. **The signature half.** The queue has no timestamps, so "new" is
+   identity diffing: an item is new when its ID is not in the record's
+   `ids`. An unsigned item carried over from yesterday is not new.
+5. **The skip rule.** Skip when the window is empty AND every current
+   queue ID is already in `ids`. A skip is quiet.
+6. **Fire or bookkeep.**
+   - **Fired** (either side has something new): deliver the digest, then
+     write the record — `last_digest_at` = today, `cursor` =
+     `max_seen_created_at + 1` over the window you fully read (over
+     what you delivered on the catch-up path; from the first page on a
+     first-ever baseline; unchanged when the window was empty),
+     `ids` = the current queue's IDs. The digest may still mention the
+     carry-over unsigned count.
+   - **Genuine nothing-new skip**: rewrite ONLY the `ids` field from the
+     live queue (this bookkeeping is what makes an item that
+     disappears and later reappears fire again) and leave `cursor` and
+     `last_digest_at` untouched.
+   - Every write re-reads the record from disk first and applies onto
+     that fresh copy, then writes atomically (temp file + rename in the
+     same folder). Other sessions and ports share this bookmark; a
+     same-instant race can at worst double-fire one digest — accepted,
+     the rule caps the rhythm, it does not promise exactly-once.
+   - A first-ever attempt that finds nothing new still writes the
+     record: `last_digest_at` = today, empty `ids`, `cursor` = the
+     epoch-ms time the empty read ran.
+
+## What the digest says
+
+Short, and sized for the person: the new contradictions' verdicts with
+the target and incoming titles, and the pending-signature count with
+titles. The person tunes how much reaches them by saying "tell me more"
+or "tell me less" (INTENT rule 14 — you point at the dial, you do not
+redefine it). The full trail — audit logs, reports, every row — stays in
+the CT app, where the person also signs and reverses. Tell the person
+WHAT is new; the app is where they act on it.
