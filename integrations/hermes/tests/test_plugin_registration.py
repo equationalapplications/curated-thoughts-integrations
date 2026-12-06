@@ -19,6 +19,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 INTEGRATION = HERE.parent
+sys.path.insert(0, str(INTEGRATION / "scripts"))
+
+import ct_registry_evidence  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location(
     "ct_hermes_plugin_under_test", str(INTEGRATION / "__init__.py")
@@ -41,6 +44,66 @@ class _FakeCtx:
 
     def register_hook(self, name, _callback):
         self.hooks.append(name)
+
+
+class _ManifestCtx(_FakeCtx):
+    def __init__(self):
+        super().__init__()
+        self.manifest = type("M", (), {"name": "ct-test", "version": "9.9"})()
+
+
+class _NoManifestCtx(_FakeCtx):
+    pass
+
+
+class EvidenceRecordingTests(unittest.TestCase):
+    def test_manifest_ctx_records_version_and_skills(self):
+        import json, os, tempfile
+        sys.path.insert(0, str(INTEGRATION / "scripts"))
+        with tempfile.TemporaryDirectory() as td:
+            old = os.environ.get("HERMES_HOME")
+            os.environ["HERMES_HOME"] = td
+            try:
+                plugin.register(_ManifestCtx())
+            finally:
+                if old is None:
+                    os.environ.pop("HERMES_HOME", None)
+                else:
+                    os.environ["HERMES_HOME"] = old
+            files = list(Path(td).rglob("registrations.jsonl"))
+            self.assertEqual(len(files), 1)
+            rec = json.loads(files[0].read_text().splitlines()[-1])
+            self.assertEqual(rec["version"], "9.9")
+            self.assertEqual(rec["skills"],
+                             sorted(f"ct-test:{s}" for s in plugin.SKILLS))
+            # siblings are preloaded under the test runner -> sentinel is legal
+            self.assertEqual(rec["script_hashes"],
+                             ct_registry_evidence._LOADED_SCRIPT_HASHES)
+            if isinstance(rec["script_hashes"], dict):
+                self.assertNotIn("__init__.py", rec["script_hashes"])
+
+    def test_no_manifest_records_plugin_yaml_version(self):
+        import json, os, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            old = os.environ.get("HERMES_HOME")
+            os.environ["HERMES_HOME"] = td
+            try:
+                plugin.register(_NoManifestCtx())
+            finally:
+                if old is None:
+                    os.environ.pop("HERMES_HOME", None)
+                else:
+                    os.environ["HERMES_HOME"] = old
+            rec = json.loads(next(Path(td).rglob("registrations.jsonl")).read_text().splitlines()[-1])
+        want = next(l.split(":", 1)[1].strip() for l in
+                    (INTEGRATION / "plugin.yaml").read_text().splitlines()
+                    if l.startswith("version:"))
+        self.assertEqual(rec["version"], want)
+
+    def test_no_manifest_does_not_skip_skills(self):
+        ctx = _NoManifestCtx()
+        plugin.register(ctx)
+        self.assertEqual(sorted(ctx.skills), sorted(plugin.SKILLS))
 
 
 class RegisterSkillTests(unittest.TestCase):

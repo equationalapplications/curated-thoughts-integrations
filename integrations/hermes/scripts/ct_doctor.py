@@ -34,6 +34,10 @@ import os
 import re
 import subprocess
 import sys
+# >>> harness-specific: registry-liveness-import
+import ast
+import time
+# <<< harness-specific: registry-liveness-import
 import unittest
 from pathlib import Path
 
@@ -884,6 +888,375 @@ def _plugin_listed_under_enabled(text):
     )
 
 
+REGISTRY_HINT = (
+    "run: hermes plugins disable curated-thoughts && hermes plugins enable "
+    "curated-thoughts (the enable step reloads the running gateway), or "
+    "restart the gateway: hermes gateway restart"
+)
+
+
+# --- gateway identity + registration evidence (spec: upgrade-liveness) -----
+# UNITS: gateway.pid start_time and evidence pid_start are RAW CLOCK TICKS
+# (/proc/<pid>/stat field 22). File mtimes and evidence ts are epoch seconds.
+# Never compare the two directly; convert with _epoch_from.
+
+def _resolved_home(home=None):
+    base = Path(home) if home else Path(
+        os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")
+    )
+    try:
+        return base.resolve()
+    except OSError:
+        return base
+
+
+def _proc_start_ticks(pid):
+    """/proc/<pid>/stat field 22 as int clock ticks; None if unavailable."""
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as f:
+            return int(f.read().rsplit(b")", 1)[1].split()[19])
+    except Exception:
+        return None
+
+
+def _gateway_record(home=None):
+    """Live gateway.pid record (dict with pid/start_time) or None."""
+    base = _resolved_home(home)
+    try:
+        rec = json.loads((base / "gateway.pid").read_text(encoding="utf-8"))
+        pid = rec["pid"]
+        if not isinstance(rec, dict) or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        if os.name == "nt":
+            # os.kill(pid, 0) on Windows calls TerminateProcess and would
+            # KILL the target. Windows is out of observable scope.
+            return None
+        hh = rec.get("hermes_home")
+        if hh is not None and str(Path(hh).resolve()) != str(base.resolve()):
+            return None
+    except Exception:
+        return None
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        pass  # process exists, owned by someone else
+    except Exception:
+        return None
+    if os.path.exists("/proc/self/stat"):
+        ticks = _proc_start_ticks(pid)
+        st = rec.get("start_time")
+        if ticks is None:
+            # alive pid, /proc/<pid>/stat unreadable: identity unverifiable
+            return dict(rec, _identity_unverifiable=True)
+        if isinstance(st, bool) or not isinstance(st, int):
+            # alive pid, identity unverifiable: not "no gateway"
+            return dict(rec, _identity_unverifiable=True)
+        if ticks != st:
+            return None
+    return rec
+
+
+def _epoch_from(btime, ticks, clk_tck=100):
+    """Pure: epoch seconds of a process that started `ticks` after boot."""
+    return btime + ticks / clk_tck
+
+
+def _gateway_start_epoch(rec, home=None):
+    """Gateway start as epoch seconds, or None (off-Linux / unreadable)."""
+    try:
+        ticks = int(rec["start_time"])
+        btime = None
+        with open("/proc/stat", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    btime = int(line.split()[1])
+                    break
+        if btime is None:
+            return None
+        clk = os.sysconf("SC_CLK_TCK")
+        return _epoch_from(btime, ticks, clk)
+    except Exception:
+        return None
+
+
+def _ps_start_epoch(pid):
+    """Process start via `ps -o lstart=` as epoch seconds, or None."""
+    try:
+        out = subprocess.run(
+            ["ps", "-p", str(int(pid)), "-o", "lstart="],
+            capture_output=True, text=True, timeout=5,
+            env={
+                "LC_ALL": "C", "PATH": os.environ.get("PATH", ""),
+                # keep TZ so ps and time.mktime agree on the zone; omit when
+                # unset (TZ="" would mean UTC to ps but system-local to mktime)
+                **({"TZ": os.environ["TZ"]} if "TZ" in os.environ else {}),
+            },
+        )
+        if out.returncode != 0:
+            return None
+        st = time.strptime(out.stdout.strip(), "%a %b %d %H:%M:%S %Y")
+        # tm_isdst=-1 lets libc resolve DST for the local wall time. Residual:
+        # the repeated fall-back hour stays ambiguous (non-Linux path only).
+        st = time.struct_time(st[:8] + (-1,))
+        return time.mktime(st)
+    except Exception:
+        return None
+
+
+def _latest_evidence(home=None, plugin_path=None, record=None, linux=None):
+    """Latest registration-evidence record from the live gateway process.
+
+    `record` is an already-loaded gateway record (avoids a second read).
+    """
+    base = _resolved_home(home)
+    rec = record if record is not None else _gateway_record(base)
+    if rec is None:
+        return None
+    plugin = str(
+        Path(plugin_path).resolve() if plugin_path
+        else Path(__file__).resolve().parent.parent
+    )
+    if linux is None:
+        linux = os.path.exists("/proc/self/stat")
+    path = base / "cache" / "ct-plugin-evidence" / "registrations.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if r.get("home") != str(base) or r.get("plugin_path") != plugin:
+            continue
+        if r.get("pid") != rec["pid"]:
+            continue
+        ps = r.get("pid_start")
+        if ps is None:
+            if linux:
+                continue
+        elif ps != rec.get("start_time"):
+            continue
+        return r
+    return None
+
+
+def _load_bearing_mtime(plugin_dir):
+    """Newest max(mtime, ctime) of files the gateway loads; skips __pycache__/
+    and tests/. ctime cannot be backdated, so timestamp-preserving copies
+    (tar x, rsync -a, cp -p) still register as fresh."""
+    root = Path(plugin_dir)
+    newest = 0.0
+
+    def consider(f):
+        nonlocal newest
+        try:
+            st = f.stat()
+            newest = max(newest, st.st_mtime, st.st_ctime)
+        except OSError:
+            pass
+
+    for name in ("plugin.yaml", "__init__.py"):
+        consider(root / name)
+    for sub, suffix in (("skills", ".md"), ("scripts", ".py"), ("hooks", None)):
+        for dirpath, dirnames, filenames in os.walk(root / sub):
+            dirnames[:] = [d for d in dirnames if d not in ("__pycache__", "tests")]
+            for fn in filenames:
+                if suffix is None or fn.endswith(suffix):
+                    consider(Path(dirpath) / fn)
+    return newest
+
+
+def _shipped_skills(root):
+    """Skill names from the SKILLS tuple literal in __init__.py, or None."""
+    try:
+        tree = ast.parse((root / "__init__.py").read_text(encoding="utf-8"))
+        for node in tree.body:
+            if (isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "SKILLS"
+                            for t in node.targets)):
+                val = ast.literal_eval(node.value)
+                if (isinstance(val, (tuple, list))
+                        and all(isinstance(x, str) for x in val)):
+                    return list(val)
+    except Exception:
+        pass
+    return None
+
+
+def _on_disk_registry(plugin_dir):
+    """(version, qualified skill set, degraded) the shipped files would register.
+
+    Expected skills come from the SKILLS tuple (folders may linger after a
+    removal). If it cannot be parsed, fall back to a folder scan and report
+    degraded=True so rule-3 verdicts downgrade to WARN.
+    """
+    root = Path(plugin_dir)
+    name, version = PLUGIN_NAME, None
+    try:
+        for line in (root / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("name:"):
+                name = _yaml_scalar(line.split(":", 1)[1]) or name
+            elif line.startswith("version:"):
+                version = _yaml_scalar(line.split(":", 1)[1]) or None
+    except OSError:
+        pass
+    listed = _shipped_skills(root)
+    if listed is not None:
+        return version, {f"{name}:{x}" for x in listed}, False
+    skills = set()
+    try:
+        for d in (root / "skills").iterdir():
+            if (d / "SKILL.md").is_file():
+                skills.add(f"{name}:{d.name}")
+    except OSError:
+        pass
+    return version, skills, True
+
+
+def _disk_script_hashes(root):
+    """Gateway-loaded script hashes on disk (one builder, shared with the writer)."""
+    import ct_registry_evidence  # same-dir import (sys.path set at module top)
+    return ct_registry_evidence.script_hashes(root, loaded_only=True)
+
+
+RESTART_HINT = ("restart required: hermes gateway restart (script code changed; "
+                "the disable->enable reload cannot refresh scripts)")
+
+
+def _is_windows():
+    return os.name == "nt"
+
+
+def check_registry_liveness(env=None, plugin_dir=None, linux=None):
+    """(11) the live gateway's skill registry covers the files on disk.
+
+    Spec: upgrade-liveness, decision table rules 1-7 (+ non-Linux cap).
+    `plugin_dir` defaults to the installed plugin; it is a test seam.
+    `linux=None` auto-detects (/proc/self/stat); False forces the non-Linux
+    branch (test seam).
+    """
+    nm = "registry-liveness"
+    home = _resolved_home((env or {}).get("HERMES_HOME"))
+    if plugin_dir:
+        pdir = Path(plugin_dir)
+    else:
+        installed = home / "plugins" / PLUGIN_NAME
+        pdir = installed if installed.is_dir() else Path(__file__).resolve().parents[1]
+    if linux is None:
+        linux = os.path.exists("/proc/self/stat")
+    cfg_env = _merged_env(env)
+    cfg_override = cfg_env.get("HERMES_CONFIG")
+    cfg_path = Path(cfg_override) if cfg_override else home / "config.yaml"
+    text = _read_text_file(cfg_path)
+    enabled = text is not None and _plugin_listed_under_enabled(text)
+    if _is_windows():
+        if not enabled:
+            return CheckResult(nm, PASS, "rule 6: registry observability is not "
+                               "supported on this platform; plugin is not enabled")
+        return CheckResult(nm, WARN, "rule 7: registry observability is not "
+                           "supported on this platform", REGISTRY_HINT)
+    gw = _gateway_record(home)
+    if gw is None:
+        return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
+                           "nothing to go stale; a new gateway loads current files")
+    if gw.get("_identity_unverifiable"):
+        if not enabled:
+            return CheckResult(nm, PASS, "rule 6: gateway identity unverifiable but "
+                               "plugin is not enabled; the hermes-registration "
+                               "check owns enablement")
+        return CheckResult(nm, WARN, "rule 7: gateway identity unverifiable "
+                           "(gateway.pid lacks a usable start_time): registry "
+                           "unverifiable", REGISTRY_HINT)
+    mtime = _load_bearing_mtime(pdir)
+    ev = _latest_evidence(home, pdir, record=gw, linux=linux)
+    if ev is not None:
+        version, skills, degraded = _on_disk_registry(pdir)
+        bad = []
+        kinds = set()
+        try:
+            ts_ok = float(ev.get("ts")) >= mtime
+        except (TypeError, ValueError):
+            ts_ok = False
+        if not ts_ok:
+            bad.append("ts older than newest plugin file")
+            kinds.add("ts")
+        if version is None or ev.get("version") is None or ev.get("version") != version:
+            bad.append(f"version {ev.get('version')!r} != on-disk {version!r}")
+            kinds.add("other")
+        ev_skills = ev.get("skills")
+        if not isinstance(ev_skills, list) or set(ev_skills) != skills:
+            bad.append("skills differ from on-disk set")
+            kinds.add("other")
+        hash_note = ""
+        script_changed = False
+        ev_hashes = ev.get("script_hashes")
+        preloaded = ev_hashes == "unknown-preloaded"
+        if preloaded:
+            hash_note = (" (script state unverifiable (modules preloaded before "
+                         "this evidence version); restart to verify script code)")
+        if isinstance(ev_hashes, dict):
+            if ev_hashes != _disk_script_hashes(pdir):
+                bad.append("script code changed since registration")
+                kinds.add("other")
+                script_changed = True
+        elif not preloaded:
+            hash_note = " (script hashes unknown (pre-0.14.0 record))"
+        pid_only = ev.get("pid_start") is None and not linux
+        if pid_only:
+            try:
+                started = _ps_start_epoch(gw["pid"])
+                if started is not None and started <= float(ev["ts"]):
+                    pid_only = False  # live process demonstrably wrote the record
+            except (TypeError, ValueError, KeyError):
+                pass
+        cap = " (identity unverified on this platform: pid-only match)" if pid_only else ""
+        skills_only = "skills differ from on-disk set" in bad and len(bad) == 1
+        soft = pid_only or (degraded and skills_only)
+        if degraded and "skills differ from on-disk set" in bad:
+            cap += " (expected skill set unparseable from __init__.py: folder-scan fallback)"
+        if not bad:
+            if preloaded:
+                return CheckResult(nm, WARN, "rule 2: evidence covers current files"
+                                   + cap + hash_note, REGISTRY_HINT)
+            if pid_only:
+                return CheckResult(nm, WARN, "rule 2: evidence covers current files" + cap,
+                                   REGISTRY_HINT)
+            return CheckResult(nm, PASS,
+                               "rule 2: gateway registration record covers current files"
+                               + hash_note)
+        lead = ("registration predates the current files" if "ts" in kinds
+                else "registration differs from the on-disk plugin")
+        return CheckResult(
+            nm, WARN if soft else FAIL,
+            f"rule 3: {lead} — " + "; ".join(bad) + cap + hash_note,
+            RESTART_HINT if script_changed else REGISTRY_HINT)
+    epoch = (_gateway_start_epoch(gw, home) if linux else None)
+    if epoch is None:
+        epoch = _ps_start_epoch(gw["pid"])
+    if epoch is None:
+        if not enabled:
+            return CheckResult(nm, PASS, "rule 6: gateway start time unreadable but "
+                               "plugin is not enabled; the hermes-registration "
+                               "check owns enablement")
+        return CheckResult(nm, WARN, "rule 7: no registration evidence and gateway start "
+                           "time unreadable: registry unverifiable", REGISTRY_HINT)
+    if epoch >= mtime:
+        return CheckResult(nm, PASS, "rule 5: no evidence, but gateway started after "
+                           "the newest plugin file (boot-time load covered it)")
+    if enabled:
+        return CheckResult(
+            nm, WARN,
+            "rule 4: gateway predates plugin files and no registration evidence "
+            "(old plugin version or pruned evidence): registry unverifiable",
+            REGISTRY_HINT)
+    return CheckResult(nm, PASS, "rule 6: gateway predates plugin files but plugin "
+                       "is not enabled; the hermes-registration check owns enablement")
+
+
 def check_hermes_registration():
     """(7) curated-thoughts registered under mcp_servers, and the plugin
     enabled under plugins. String scan — no yaml dependency."""
@@ -1447,6 +1820,9 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     # against, and probing dpkg-query here would emit a third WARN on top
     # of sidecar-binary + sidecar-mcp for the same defect.
     results.append(check_version_compat(None if gated else path, tool_count=tool_count, gated=gated))
+# >>> harness-specific: registry-liveness-run
+    results.append(check_registry_liveness(env=merged))
+# <<< harness-specific: registry-liveness-run
     return results
 
 

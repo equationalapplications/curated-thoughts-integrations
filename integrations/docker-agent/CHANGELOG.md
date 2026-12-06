@@ -3,6 +3,12 @@
 All notable changes to this integration. Versions follow SemVer; tags are
 `docker-agent-v<version>`.
 
+## 0.4.2 — 2026-12-06
+
+- Carrier-only bump: the shared `ct_doctor.py` gained the Hermes
+  upgrade-liveness check in harness-specific regions; this port's copy
+  carries the empty regions (no behavior change here).
+
 ## 0.4.1 — 2026-12-05
 
 - Fixed: `atomic_write` gives every attempt a unique temp name (pid + thread id + counter) instead of a per-PID name — concurrent writers in one process no longer collide on the temp path (the FileNotFoundError that surfaced as the #106 seed-252 Windows window) (#128, #129).

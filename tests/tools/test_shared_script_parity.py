@@ -85,7 +85,8 @@ BUILDER_FORBIDDEN_NAMES = ("on_transform_tool_result", "ActivityState", "_transf
                            "_STATE")
 BUILDER_FORBIDDEN_IMPORTS = ("ct_wisdom_live", "ct_wisdom_verbose", "ct_wisdom_activity_delivery")
 REGIONED = {
-    "ct_doctor.py": ("module-docstring", "harness-config", "registration-check"),
+    "ct_doctor.py": ("module-docstring", "registry-liveness-import", "harness-config",
+                      "registration-check", "registry-liveness-run"),
 }
 
 BEGIN = re.compile(r"^# >>> harness-specific: (\S+)$")

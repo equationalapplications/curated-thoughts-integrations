@@ -211,6 +211,10 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: python "${{ github.workspace }}/integrations/hermes/scripts/ct_doctor.py" --self-test
 
+      - name: Installer upgrade-hint test
+        if: matrix.entry.id == 'hermes' && runner.os == 'Linux'
+        run: bash tests/test_install_upgrade_hint.sh
+
       - name: Doctor runs clean-room without crashing
         # No sidecar, no brain: every check must still resolve to a verdict and
         # the process must exit 1 (FAILs), never traceback.
@@ -226,7 +230,7 @@ jobs:
           import json
           d = json.load(open('out.json'))
           names = [c['name'] for c in d['checks']]
-          assert len(names) == 10, names
+          assert names == ['sidecar-binary', 'sidecar-identity', 'sidecar-mcp', 'brain-dir', 'vault', 'embedding-backend', 'sidecar-env', 'hermes-registration', 'import-preflight', 'version-compat', 'registry-liveness'], names
           assert d['exit_code'] == 1, d['exit_code']
           print('checks:', ', '.join(names))
           "

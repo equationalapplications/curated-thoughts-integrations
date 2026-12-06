@@ -4,6 +4,21 @@ All notable changes to `integrations/hermes/` are recorded here. This file is
 the source of the GitHub Release body for every `hermes-v*` tag, so the heading
 format below is load-bearing: `## <version> — <date>`.
 
+## 0.14.0 — 2026-12-06
+
+### Added
+
+- Doctor check `registry-liveness`: compares the registration
+  evidence the gateway recorded against the on-disk plugin files and
+  warns or fails with the reload hint when the registry predates them
+  (the false-10-PASS upgrade state from the 0.13.0 dogfood).
+- Registration evidence: `register()` appends a fail-safe JSONL record
+  (pid, start ticks, home, version, registered skills) to
+  `${HERMES_HOME}/cache/ct-plugin-evidence/registrations.jsonl` so the doctor
+  can prove freshness instead of guessing.
+- Installer: on an upgrade-shaped install the Done output teaches the
+  verified reload (disable && enable) and the doctor verify.
+
 ## 0.13.0 — 2026-12-06
 
 - Added: the `curated-thoughts-executive` skill beside the existing four
