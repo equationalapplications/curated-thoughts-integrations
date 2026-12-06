@@ -1115,8 +1115,7 @@ def _on_disk_registry(plugin_dir):
 def _disk_script_hashes(root):
     import hashlib  # local: keeps the module header identical across copies
     out = {}
-    files = [root / "__init__.py"] + sorted((root / "scripts").glob("*.py"))
-    for f in files:
+    for f in sorted((root / "scripts").glob("*.py")):
         try:
             out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
         except OSError:
@@ -1145,19 +1144,22 @@ def check_registry_liveness(env=None, plugin_dir=None):
     else:
         installed = home / "plugins" / PLUGIN_NAME
         pdir = installed if installed.is_dir() else Path(__file__).resolve().parents[1]
-    if _is_windows():
-        return CheckResult(nm, PASS, "rule 1: gateway liveness not observable on "
-                           "this platform — nothing to judge")
-    gw = _gateway_record(home)
-    if gw is None:
-        return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
-                           "nothing to go stale; a new gateway loads current files")
     linux = os.path.exists("/proc/self/stat")
     cfg_env = _merged_env(env)
     cfg_override = cfg_env.get("HERMES_CONFIG")
     cfg_path = Path(cfg_override) if cfg_override else home / "config.yaml"
     text = _read_text_file(cfg_path)
     enabled = text is not None and _plugin_listed_under_enabled(text)
+    if _is_windows():
+        if not enabled:
+            return CheckResult(nm, PASS, "rule 6: registry observability is not "
+                               "supported on this platform; plugin is not enabled")
+        return CheckResult(nm, WARN, "rule 7: registry observability is not "
+                           "supported on this platform", REGISTRY_HINT)
+    gw = _gateway_record(home)
+    if gw is None:
+        return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
+                           "nothing to go stale; a new gateway loads current files")
     if gw.get("_identity_unverifiable"):
         if not enabled:
             return CheckResult(nm, PASS, "rule 6: gateway identity unverifiable but "

@@ -93,16 +93,23 @@ def _maybe_trim(path: Path) -> None:
 
 
 def script_hashes(plugin_path) -> dict:
-    """{relative_path: sha256} over scripts/*.py + __init__.py (sorted keys)."""
+    """{relative_path: sha256} over scripts/*.py (sorted keys).
+
+    __init__.py is excluded: its staleness is cycle-fixable and covered by ts.
+    """
     root = Path(plugin_path)
-    files = [root / "__init__.py"] + sorted((root / "scripts").glob("*.py"))
     out = {}
-    for f in files:
+    for f in sorted((root / "scripts").glob("*.py")):
         try:
             out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
         except OSError:
             pass
     return dict(sorted(out.items()))
+
+
+# Snapshot of the script code this process LOADED, taken at module import and
+# never refreshed: a stale process must not stamp hashes of the NEW disk.
+_LOADED_SCRIPT_HASHES = script_hashes(Path(__file__).resolve().parent.parent)
 
 
 class _LockBusy(Exception):
@@ -153,7 +160,7 @@ def record(plugin_path, plugin_name, version, skills, *, home=None) -> None:
             "plugin_path": str(Path(plugin_path).resolve()),
             "version": str(version),
             "skills": sorted(str(s) for s in skills),
-            "script_hashes": script_hashes(plugin_path),
+            "script_hashes": dict(_LOADED_SCRIPT_HASHES),
         }
         with _LOCK, _file_lock(path):
             with open(path, "a", encoding="utf-8") as f:

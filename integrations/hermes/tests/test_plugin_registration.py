@@ -13,13 +13,15 @@ Or:            python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import importlib.util
-import ct_registry_evidence  # noqa
 import sys
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 INTEGRATION = HERE.parent
+sys.path.insert(0, str(INTEGRATION / "scripts"))
+
+import ct_registry_evidence  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location(
     "ct_hermes_plugin_under_test", str(INTEGRATION / "__init__.py")
@@ -27,9 +29,7 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC is not None and _SPEC.loader is not None
 plugin = importlib.util.module_from_spec(_SPEC)
 sys.modules.setdefault(_SPEC.name, plugin)
-_SNAP = dict(sys.modules)  # exec evicts sibling script modules; restore them
 _SPEC.loader.exec_module(plugin)
-sys.modules.update({k: v for k, v in _SNAP.items() if k not in sys.modules})
 
 
 class _FakeCtx:
@@ -56,7 +56,7 @@ class _NoManifestCtx(_FakeCtx):
     pass
 
 
-class EvidenceAndEvictionTests(unittest.TestCase):
+class EvidenceRecordingTests(unittest.TestCase):
     def test_manifest_ctx_records_version_and_skills(self):
         import json, os, tempfile
         sys.path.insert(0, str(INTEGRATION / "scripts"))
@@ -78,7 +78,7 @@ class EvidenceAndEvictionTests(unittest.TestCase):
                              sorted(f"ct-test:{s}" for s in plugin.SKILLS))
             self.assertEqual(rec["script_hashes"],
                              ct_registry_evidence.script_hashes(INTEGRATION))
-            self.assertIn("__init__.py", rec["script_hashes"])
+            self.assertNotIn("__init__.py", rec["script_hashes"])
 
     def test_no_manifest_does_not_skip_skills(self):
         ctx = _NoManifestCtx()

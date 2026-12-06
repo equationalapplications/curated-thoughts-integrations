@@ -491,13 +491,54 @@ class RegistryLivenessTests(_Base):
         self.assertEqual(r.status, ct_doctor.PASS)
         self.assertIn("rule 6", r.detail)
 
-    def test_windows_rule1_not_observable(self):
+    def test_windows_unverifiable_per_rule7(self):
         old = ct_doctor._is_windows
         ct_doctor._is_windows = lambda: True
         self.addCleanup(setattr, ct_doctor, "_is_windows", old)
+        r = self._run()  # enabled in config
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("rule 7", r.detail)
+        self.assertIn("registry observability is not supported on this platform", r.detail)
+        self._cfg.write_text("plugins:\n  enabled: []\n")
         r = self._run()
         self.assertEqual(r.status, ct_doctor.PASS)
-        self.assertIn("not observable on this platform", r.detail)
+        self.assertIn("rule 6", r.detail)
+
+    def test_snapshot_vs_disk_divergence_restart_only(self):
+        import importlib.util
+        import shutil
+        sd = self.plugin / "scripts"
+        sd.mkdir()
+        shutil.copy(Path(ct_doctor.__file__).with_name("ct_registry_evidence.py"), sd)
+        (sd / "x.py").write_text("a=1\n")
+        spec = importlib.util.spec_from_file_location("ev_snap_under_test",
+                                                      str(sd / "ct_registry_evidence.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # snapshot taken here
+        (sd / "x.py").write_text("a=2\n")  # disk moves on after the process loaded
+        old_h = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = str(self.home)
+        self.addCleanup(lambda: os.environ.pop("HERMES_HOME", None) if old_h is None
+                        else os.environ.__setitem__("HERMES_HOME", old_h))
+        mod.record(self.plugin, "demo", "2.0", ["demo:alpha"], home=self.home)
+        ev = ct_doctor._latest_evidence(self.home, self.plugin)
+        self.assertNotIn("__init__.py", ev["script_hashes"])
+        self.assertEqual(ev["script_hashes"]["scripts/x.py"],
+                         __import__("hashlib").sha256(b"a=1\n").hexdigest())
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.FAIL)
+        self.assertIn("script code changed", r.detail)
+        self.assertEqual(r.hint, ct_doctor.RESTART_HINT)
+
+    def test_fresh_snapshot_rule2_pass(self):
+        sd = self.plugin / "scripts"
+        sd.mkdir()
+        (sd / "x.py").write_text("a=1\n")
+        _write_evidence(self.home, [self._r()])
+        self.assertNotIn("__init__.py", self._r()["script_hashes"])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 2", r.detail)
 
     def test_pdir_prefers_installed_dir_for_home(self):
         seen = []
