@@ -1,7 +1,11 @@
 # Upgrade liveness: doctor registry check + installer activation step — design
 
 **Date:** 2026-12-06
-**Status:** Draft — awaiting owner review
+**Status:** Reviewed — owner approved both the design and the
+disable→enable wording correction, and ordered four engineering folds
+(Discord msgs 1579187077235343474, 1579187133334290583,
+1579187141270044874, 2026-12-06; folded into Ground truth and Design
+below). Implementation authorized, ladder ceiling ~$15.
 **Branch:** spec/upgrade-liveness
 **Issue:** #134 (scope addendum, comment issuecomment-7460870328) + #135
 (tutorial half ships in the company-in-a-box-tutorial repo, separate PR)
@@ -79,6 +83,19 @@ the installed trees; the spec's first job was resolving them.
   gateway pid 2627, start_time 2381, boot ≈ 40 min earlier `[V]`). The
   doctor can read this record stdlib-only and confirm liveness with
   `os.kill(pid, 0)` plus a `/proc/<pid>/stat` field-22 match on Linux.
+- **Force rediscovery re-executes the plugin code from disk.**
+  `hermes_cli/plugins_loader.py::_load_directory_module` evicts the
+  plugin module and every submodule from `sys.modules` on every load
+  (the comment names "an earlier force reload" as a trigger), then
+  re-imports `__init__.py` via `spec_from_file_location` +
+  `exec_module`. So a disable→enable cycle re-runs the NEW code inside
+  the gateway process — the evidence writer added in a 0.14.0 upgrade
+  starts producing records the moment the cycle reloads, WITHOUT a
+  gateway restart. Consequence, owner-ordered: `register()` must take
+  its version from the manifest the loader passes (force discovery
+  re-parses `plugin.yaml` fresh on every load) — never from a
+  module-level constant, which dies with eviction anyway and would
+  otherwise stamp a stale `0.14.0` into a `0.15.0` reload's records.
 - This machine right now is the exact false-positive case for a naive
   check: the gateway started 2026-12-05 10:15, the plugin files were
   written 2026-12-06 10:58, and the live registry IS fresh (an 11:29
@@ -114,6 +131,15 @@ Rules:
 - The evidence directory is created with mode 0700. The file is appended
   with a single small `write()` (O_APPEND semantics on Linux), so
   concurrent loaders do not corrupt each other's lines.
+- The log stays bounded: the writer trims `registrations.jsonl` to the
+  last 100 lines whenever it grows past 150 (rewrite via temp file +
+  rename in the same directory). A trim racing an append can drop
+  lines — losing evidence only ever downgrades a FAIL to a WARN, the
+  conservative direction.
+- `version` comes from the manifest the loader passes to `register()`
+  (re-parsed from `plugin.yaml` on every load, including force reloads
+  — see the sys.modules receipt in Ground truth), never from a
+  module-level constant.
 - The plugin writes ONLY inside `${HERMES_HOME}/cache/`. It never writes
   under `~/.hermes/plugins/` (standing rule: the plugin dir is
   installer-owned; evidence is runtime state, and hermes owns cache
@@ -142,6 +168,22 @@ Observation inputs:
   `SKILL.md` files, plus the on-disk `plugin.yaml` version.
 - The evidence file from part 1, filtered to entries whose `home`,
   `plugin_path`, `pid`, and `pid_start` all match the live gateway.
+  Repeated reloads append multiple records for the same gateway pid, so
+  the check inspects the LATEST matching record only. Unit conversions
+  are pinned: `start_time` (gateway.pid) and `pid_start` (evidence) are
+  seconds-since-boot; file mtimes and evidence `ts` are Unix epoch
+  seconds. The doctor never compares the two units directly — it
+  converts the gateway's start to epoch as
+  `btime + (uptime − start_time)`, reading `btime` from `/proc/stat`
+  and uptime from `/proc/uptime` on the same pass (verified on this
+  machine: btime 1796483728 + the live uptime + start_time 2381
+  reproduces the gateway's known Dec 5 10:15 EST start `[V]`).
+  Non-Linux (`/proc` absent): derive the gateway's start epoch by
+  parsing `ps -p <pid> -o lstart=`; evidence identity matching then
+  uses pid alone (no `/proc` start signature), and any verdict that
+  rests on pid-only matching is capped at WARN with an "identity
+  unverified on this platform" detail — the doctor must never compare
+  boot ticks against epoch seconds or crash on a missing `/proc`.
 
 Decision table:
 
@@ -209,19 +251,33 @@ the post-merge release pass, not in this PR.
   matching evidence → PASS; stale evidence entry → FAIL with hint;
   evidence entry with mismatched skill set → FAIL with hint; no entry +
   gateway predates files + enabled → WARN; no entry + gateway postdates
-  files → PASS; disabled + no entry → PASS.
-- New unit tests for the evidence writer: happy-path line shape; a
-  forced write failure does not raise out of `register()`; concurrent
+  files → PASS; disabled + no entry → PASS. Plus owner-ordered fold
+  tests: multiple evidence records for the same gateway pid → the
+  LATEST decides (fresh last record over a stale earlier one → PASS);
+  log trim keeps the last 100 lines and never crashes under a forced
+  concurrent append; the `btime + (uptime − start_time)` conversion
+  reproduces a known wall-clock start from fixture values; a non-Linux
+  fixture (no `/proc`, ps-derived start) produces the pid-only WARN cap
+  instead of a unit-mismatch comparison.
+- New unit tests for the evidence writer: happy-path line shape
+  (version taken from the passed manifest, not any module constant);
+  a forced write failure does not raise out of `register()`; concurrent
   appends do not lose lines (two writer processes, line count == 2).
 - Existing hermes-port tests that pin the registered skill list stay
   green unchanged — the evidence write must not alter registration.
 - Installer: a fixture run against a temp `HERMES_HOME` with a
   pre-existing `DEST_DIR` must print the activation hint; a fresh
   install must NOT print it.
-- Live verification on this machine before the ready flip: the doctor
-  run reports `registry-liveness` PASS via rule 2 (the 11:29 reload
-  left the gateway's registration fresher than every load-bearing
-  file), total tally `0 FAIL`, exit code 0.
+- Live verification on this machine before the ready flip, exercising
+  the real upgrade path: install the `0.14.0` tarball over the live
+  `0.13.0` copy, run the disable→enable cycle, then
+  `ct_doctor.py check` — expect `registry-liveness` PASS via rule 2
+  (the cycle's force rediscovery re-executes the new `__init__.py` in
+  the gateway per the sys.modules receipt, so the fresh registration
+  record exists with the gateway's pid), total tally `0 FAIL`, exit
+  code 0. Before the cycle (after the copy, before any reload) the same
+  check must WARN via rule 4 — the negative control proving the check
+  catches the real upgrade window on this machine.
 - The tutorial's positive skill-resolution check (`hermes -s …`) is
   verified live in the tutorial lane before that page ships; its
   command shape (`Error: unknown_skill` on a bad name) is already
