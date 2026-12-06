@@ -189,5 +189,113 @@ class LoadBearingMtimeTests(_Base):
             "gateway), or restart the gateway: hermes gateway restart")
 
 
+class RegistryLivenessTests(_Base):
+    MT = 1_700_000_000.0
+
+    def setUp(self):
+        super().setUp()
+        self.plugin = (self.home / "plugin").resolve()
+        (self.plugin / "skills" / "alpha").mkdir(parents=True)
+        (self.plugin / "skills" / "alpha" / "SKILL.md").write_text("x")
+        (self.plugin / "plugin.yaml").write_text("name: demo\nversion: 2.0\n")
+        for f in (self.plugin / "plugin.yaml", self.plugin / "skills" / "alpha" / "SKILL.md"):
+            os.utime(f, (self.MT, self.MT))
+        self.rec = _write_gateway(self.home)
+        cfg = self.home / "config.yaml"
+        cfg.write_text("plugins:\n  enabled:\n    - curated-thoughts\n")
+        self._cfg = cfg
+        old = ct_doctor.HERMES_CONFIG
+        ct_doctor.HERMES_CONFIG = cfg
+        self.addCleanup(setattr, ct_doctor, "HERMES_CONFIG", old)
+        self.epoch = None
+        old_e = ct_doctor._gateway_start_epoch
+        ct_doctor._gateway_start_epoch = lambda rec, home=None: self.epoch
+        self.addCleanup(setattr, ct_doctor, "_gateway_start_epoch", old_e)
+
+    def _r(self, **over):
+        r = {"ts": self.MT + 10, "pid": os.getpid(),
+             "pid_start": self.rec["start_time"], "home": str(self.home),
+             "plugin_path": str(self.plugin), "version": "2.0",
+             "skills": ["demo:alpha"]}
+        r.update(over)
+        return r
+
+    def _run(self):
+        return ct_doctor.check_registry_liveness(
+            env={"HERMES_HOME": str(self.home)}, plugin_dir=self.plugin)
+
+    def test_rule1_no_gateway(self):
+        (self.home / "gateway.pid").unlink()
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 1", r.detail)
+
+    def test_rule2_fresh_evidence(self):
+        _write_evidence(self.home, [self._r()])
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 2", r.detail)
+
+    def test_rule3_stale_ts_version_skills(self):
+        for over, word in ((dict(ts=self.MT - 1), "ts"),
+                           (dict(version="1.0"), "version"),
+                           (dict(skills=[]), "skills")):
+            _write_evidence(self.home, [self._r(**over)])
+            r = self._run()
+            self.assertEqual(r.status, ct_doctor.FAIL)
+            self.assertIn("rule 3", r.detail)
+            self.assertIn(word, r.detail)
+            self.assertEqual(r.hint, ct_doctor.REGISTRY_HINT)
+
+    def test_rule4_old_gateway_enabled(self):
+        self.epoch = self.MT - 100
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("rule 4", r.detail)
+        self.assertEqual(r.hint, ct_doctor.REGISTRY_HINT)
+
+    def test_rule5_gateway_newer_than_files(self):
+        self.epoch = self.MT + 100
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 5", r.detail)
+
+    def test_rule6_not_enabled(self):
+        self.epoch = self.MT - 100
+        self._cfg.write_text("plugins:\n  enabled:\n    - other\n")
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.PASS)
+        self.assertIn("rule 6", r.detail)
+
+    def test_latest_record_decides(self):
+        _write_evidence(self.home, [self._r(ts=self.MT - 5), self._r()])
+        self.assertEqual(self._run().status, ct_doctor.PASS)
+
+    def test_corrupt_line_midfile_not_fatal(self):
+        d = self.home / "cache" / "ct-plugin-evidence"
+        d.mkdir(parents=True)
+        (d / "registrations.jsonl").write_text(
+            json.dumps(self._r(ts=self.MT - 5)) + "\n{bad json\n"
+            + json.dumps(self._r()) + "\n")
+        self.assertEqual(self._run().status, ct_doctor.PASS)
+
+    def test_non_linux_pid_only_capped_warn(self):
+        real = os.path.exists
+        old = os.path.exists
+        os.path.exists = lambda p: False if p == "/proc/self/stat" else real(p)
+        self.addCleanup(setattr, os.path, "exists", old)
+        _write_evidence(self.home, [self._r(pid_start=None, ts=self.MT - 1)])
+        self.epoch = self.MT - 100
+        r = self._run()
+        self.assertEqual(r.status, ct_doctor.WARN)
+        self.assertIn("identity unverified on this platform", r.detail)
+
+    def test_in_run_checks_last(self):
+        import inspect
+        src = inspect.getsource(ct_doctor.run_checks)
+        self.assertLess(src.index("check_version_compat("),
+                        src.index("check_registry_liveness("))
+
+
 if __name__ == "__main__":
     unittest.main()

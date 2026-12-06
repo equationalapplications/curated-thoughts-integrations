@@ -1049,6 +1049,90 @@ def _load_bearing_mtime(plugin_dir):
     return newest
 
 
+def _on_disk_registry(plugin_dir):
+    """(version, qualified skill set) the shipped files would register."""
+    root = Path(plugin_dir)
+    name, version = PLUGIN_NAME, None
+    try:
+        for line in (root / "plugin.yaml").read_text(encoding="utf-8").splitlines():
+            if line.startswith("name:"):
+                name = _yaml_scalar(line.split(":", 1)[1]) or name
+            elif line.startswith("version:"):
+                version = _yaml_scalar(line.split(":", 1)[1]) or None
+    except OSError:
+        pass
+    skills = set()
+    try:
+        for d in (root / "skills").iterdir():
+            if (d / "SKILL.md").is_file():
+                skills.add(f"{name}:{d.name}")
+    except OSError:
+        pass
+    return version, skills
+
+
+def check_registry_liveness(env=None, plugin_dir=None):
+    """(11) the live gateway's skill registry covers the files on disk.
+
+    Spec: upgrade-liveness, decision table rules 1-6 (+ non-Linux cap).
+    `plugin_dir` defaults to the installed plugin; it is the test seam.
+    """
+    nm = "registry-liveness"
+    home = _resolved_home((env or {}).get("HERMES_HOME") if env else None)
+    pdir = Path(plugin_dir) if plugin_dir else Path(__file__).resolve().parents[1]
+    if _gateway_record(home) is None:
+        return CheckResult(nm, PASS, "rule 1: no live gateway for this home — "
+                           "nothing to go stale; a new gateway loads current files")
+    linux = os.path.exists("/proc/self/stat")
+    mtime = _load_bearing_mtime(pdir)
+    ev = _latest_evidence(home, pdir)
+    if ev is not None:
+        version, skills = _on_disk_registry(pdir)
+        bad = []
+        try:
+            ts_ok = float(ev.get("ts")) >= mtime
+        except (TypeError, ValueError):
+            ts_ok = False
+        if not ts_ok:
+            bad.append("ts older than newest plugin file")
+        if ev.get("version") != version:
+            bad.append(f"version {ev.get('version')!r} != on-disk {version!r}")
+        ev_skills = ev.get("skills")
+        if not isinstance(ev_skills, list) or set(ev_skills) != skills:
+            bad.append("skills differ from on-disk set")
+        pid_only = ev.get("pid_start") is None and not linux
+        cap = " (identity unverified on this platform: pid-only match)" if pid_only else ""
+        if not bad:
+            if pid_only:
+                return CheckResult(nm, WARN, "rule 2: evidence covers current files" + cap,
+                                   REGISTRY_HINT)
+            return CheckResult(nm, PASS,
+                               "rule 2: gateway registration record covers current files")
+        return CheckResult(
+            nm, WARN if pid_only else FAIL,
+            "rule 3: live registry predates current files — " + "; ".join(bad) + cap,
+            REGISTRY_HINT)
+    gw = _gateway_record(home)
+    epoch = (_gateway_start_epoch(gw, home) if linux else None)
+    if epoch is None:
+        epoch = _ps_start_epoch(gw["pid"])
+    if epoch is None:
+        return CheckResult(nm, WARN, "no registration evidence and gateway start "
+                           "time unreadable: registry unverifiable", REGISTRY_HINT)
+    if epoch >= mtime:
+        return CheckResult(nm, PASS, "rule 5: no evidence, but gateway started after "
+                           "the newest plugin file (boot-time load covered it)")
+    text = _read_text_file(HERMES_CONFIG)
+    if text is not None and _plugin_listed_under_enabled(text):
+        return CheckResult(
+            nm, WARN,
+            "rule 4: gateway predates plugin files and no registration evidence "
+            "(old plugin version or pruned evidence): registry unverifiable",
+            REGISTRY_HINT)
+    return CheckResult(nm, PASS, "rule 6: gateway predates plugin files but plugin "
+                       "is not enabled; the hermes-registration check owns enablement")
+
+
 def check_hermes_registration():
     """(7) curated-thoughts registered under mcp_servers, and the plugin
     enabled under plugins. String scan — no yaml dependency."""
@@ -1612,6 +1696,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     # against, and probing dpkg-query here would emit a third WARN on top
     # of sidecar-binary + sidecar-mcp for the same defect.
     results.append(check_version_compat(None if gated else path, tool_count=tool_count, gated=gated))
+    results.append(check_registry_liveness(env=merged))
     return results
 
 
