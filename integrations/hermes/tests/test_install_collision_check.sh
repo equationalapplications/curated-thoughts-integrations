@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Issue #133: install.sh's skill collision check finds shadowing skills at any
+# depth under $HERMES_HOME/skills (frontmatter name:, else directory basename),
+# warns once per path, and never modifies user files.
+#
+# install.sh calls main unconditionally, so it cannot be sourced: every case
+# runs the full installer and asserts on its collision section.
+set -u
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+INSTALL="${ROOT}/integrations/hermes/scripts/install.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+ok()  { echo "PASS: $*"; }
+bad() { echo "FAIL: $*"; fail=1; }
+# The caller's environment must not redirect or opt in to any installer write.
+unset CT_INSTALL_EDIT HERMES_CONFIG CURATED_BRAIN_DIR CURATED_BRAIN_DB CURATED_BRAIN_CONFIG
+
+# skill <dir> [frontmatter name]; without a name the SKILL.md has no frontmatter.
+skill() {
+  mkdir -p "$1"
+  if [ "$#" -gt 1 ]; then
+    printf -- '---\nname: %s\ndescription: fixture\n---\nbody\n' "$2" > "$1/SKILL.md"
+  else
+    printf '# local notes\nbody\n' > "$1/SKILL.md"
+  fi
+}
+
+# run <label>: run the installer against $TMP/<label>; leaves the collision
+# section in $TMP/<label>.col. A missing section fails, so that the "nothing
+# reported" assertions cannot pass vacuously.
+run() {
+  HOME="$TMP" HERMES_HOME="$TMP/$1" bash "$INSTALL" > "$TMP/$1.txt" 2>&1 \
+    || bad "$1: installer exited non-zero"
+  sed -n '/^== Skill collision check ==$/,/^== Done ==$/p' "$TMP/$1.txt" > "$TMP/$1.col"
+  [ -s "$TMP/$1.col" ] || bad "$1: no collision section in installer output"
+}
+
+# once <label> <skill dir> <description>: exactly one line of the collision
+# section names the dir (or its SKILL.md). Longer sibling or child paths do
+# not count.
+once() {
+  local n
+  n="$(grep -cE -- "$2(/SKILL\.md)?([^A-Za-z0-9_./-]|\$)" "$TMP/$1.col")"
+  [ "$n" -eq 1 ] && ok "$3" || bad "$3 (expected 1 warning line, got $n: $2)"
+}
+
+# 1. Nested category skills declaring a shipped name.
+S="$TMP/nested/skills"
+skill "$S/curated-thoughts/my-category/curated-thoughts-areas" curated-thoughts-areas
+# Basename differs, quoted value: only reading the frontmatter finds this one.
+skill "$S/devops/renamed-skill" '"curated-thoughts-ops"'
+run nested
+once nested "$S/curated-thoughts/my-category/curated-thoughts-areas" \
+  "1: nested skill with shipped name warns once with its path"
+once nested "$S/devops/renamed-skill" \
+  "1b: nested skill with differing basename and quoted shipped name warns once"
+
+# 2. Top-level colliding dir with a SKILL.md: one warning, not one per pass.
+S="$TMP/top/skills"
+skill "$S/curated-thoughts-areas" curated-thoughts-areas
+run top
+once top "$S/curated-thoughts-areas" "2: top-level colliding dir warns exactly once"
+
+# 3. No name: line, so the directory basename is the name.
+S="$TMP/noname/skills"
+skill "$S/curated-thoughts-ops"
+skill "$S/devops/curated-thoughts-usage"
+run noname
+once noname "$S/curated-thoughts-ops" "3: top-level dir without name: warns once"
+once noname "$S/devops/curated-thoughts-usage" \
+  "3b: nested dir without name: falls back to basename and warns once"
+
+# 4. Distinct names are not collisions.
+S="$TMP/benign/skills"
+skill "$S/my-notes" my-notes
+skill "$S/devops/my-other-notes"
+run benign
+if grep -qE 'COLLISION|my-notes|my-other-notes' "$TMP/benign.col"; then
+  bad "4: benign skills reported as collisions"
+else
+  ok "4: benign skills emit no collision"
+fi
+
+# 5. A prior install does not collide with itself. The installer writes only
+# under $HERMES_HOME/plugins/curated-thoughts (its skills/ included).
+DEST="$TMP/twice/plugins/curated-thoughts"
+run twice
+[ -f "$DEST/skills/curated-thoughts-areas/SKILL.md" ] \
+  && ok "5: first run installed shipped skills under DEST_DIR" \
+  || bad "5: shipped skills not found under DEST_DIR"
+run twice
+grep -qF -- "destination exists: $DEST" "$TMP/twice.txt" \
+  && ok "5: second run is an upgrade" || bad "5: second run is not an upgrade"
+if grep -qE "COLLISION|$DEST" "$TMP/twice.col"; then
+  bad "5: second run flags the installer's own files"
+else
+  ok "5: second run does not self-collide"
+fi
+
+# 6. Never modify: every file under HERMES_HOME is byte-identical across a run
+# that has collisions to report. Install first so that the plugin files already
+# exist when the "before" manifest is taken.
+H="$TMP/keep"
+run keep
+skill "$H/skills/curated-thoughts" curated-thoughts
+skill "$H/skills/curated-thoughts-areas" curated-thoughts-areas
+skill "$H/skills/devops/renamed-skill" curated-thoughts-ops
+skill "$H/skills/devops/curated-thoughts-usage"
+skill "$H/skills/my-notes" my-notes
+printf 'MANIFESTMARKER\n' > "$H/skills/curated-thoughts-areas/extra.txt"
+manifest() { find "$H" -type f -exec sha256sum {} + | LC_ALL=C sort -k 2; }
+manifest > "$TMP/before.sha"
+run keep
+manifest > "$TMP/after.sha"
+[ -s "$TMP/before.sha" ] && cmp -s "$TMP/before.sha" "$TMP/after.sha" \
+  && ok "6: HERMES_HOME byte-identical before and after the check" \
+  || bad "6: files under HERMES_HOME changed"
+
+exit "$fail"
