@@ -4,6 +4,12 @@ All notable changes to `integrations/claude-code/` are recorded here. This file
 is the source of the GitHub Release body for every `claude-code-v*` tag, so the
 heading format below is load-bearing: `## <version> — <date>`.
 
+## 0.10.1 — 2026-12-06
+
+- Carrier-only bump: the shared `ct_doctor.py` gained the Hermes
+  upgrade-liveness check in harness-specific regions; this port's copy
+  carries the empty regions (no behavior change here).
+
 ## 0.10.0 — 2026-12-06
 
 - Added: the `executive` skill beside the existing four — the executive
