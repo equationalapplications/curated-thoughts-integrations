@@ -804,6 +804,356 @@ export function checkDshRegistration(
 // import pre-flight
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// config credentials (rule set mirrors the Python ports)
+// --------------------------------------------------------------------------
+
+const CREDENTIAL_SHAPES = [
+  'sk-or-', 'sk-', 'sk-ant-', 'ghp_', 'gho_', 'github_pat_', 'glpat-',
+  'xoxb-', 'xoxp-', 'xoxa-', 'AKIA', 'AIza', 'hf_',
+];
+const CREDENTIAL_WORDS = [
+  'KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH',
+  'BEARER', 'PAT',
+  // Glued compounds the whole-word rule would otherwise miss (Opus delta
+  // review r2 MAJOR 1); arbitrary glued names outside this list remain an
+  // accepted gap, recorded in the spec.
+  'APIKEY', 'AUTHTOKEN', 'ACCESSTOKEN', 'REFRESHTOKEN', 'APPSECRET',
+  'CLIENTSECRET',
+];
+const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
+const CLEAN_ENV_REF = /^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
+const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
+const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+const CREDENTIAL_WORD_SET = new Set(CREDENTIAL_WORDS);
+
+function _isCredentialName(name: string): boolean {
+  // Whole-word match on the name's delimiter/camelCase words (spec
+  // amendment, Opus delta review r1 MAJOR 2): substring matching
+  // false-positives on DISPATCH (PAT), TOKENIZER, AUTHOR, MONKEY,
+  // HOTKEY, COMPAT and SPATIAL; API_KEY, apiKey, AUTH_TOKEN still match.
+  const spaced = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const words = spaced
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toUpperCase());
+  return words.some((word) => CREDENTIAL_WORD_SET.has(word));
+}
+
+/** True when `raw`, configured under `name`, looks like a literal key. */
+function _isLiteralCredential(name: string, raw: string): boolean {
+  const value = raw.trim();
+  const ref = value.match(CLEAN_ENV_REF);
+  if (ref) {
+    // `${VAR}` / `{env:VAR}` are clean references. A `:-default` form is
+    // only as clean as its default text (CodeRabbit review r3 MAJOR):
+    // the inner name and the default go through the same rules as a
+    // literal pair.
+    if (!ref[2]) return false;
+    return _isLiteralCredential(ref[1], ref[2]);
+  }
+  if (
+    !value
+    || BENIGN_VALUES.includes(value.toLowerCase())
+    || value.includes('://')
+    || value.startsWith('/')
+    || value.startsWith('~')
+  ) {
+    return false;
+  }
+  return _credentialValueShape(name, value);
+}
+
+/** Token-prefix or token-shaped value; the prefix needs no name, so
+ * block scalars can use this without a name filter (CodeRabbit review r4). */
+function _credentialValueShape(name: string, value: string): boolean {
+  if (CREDENTIAL_SHAPES.some((shape) => value.startsWith(shape))) return true;
+  return _isCredentialName(name)
+    && TOKEN_VALUE.test(value)
+    && /[A-Za-z]/.test(value)
+    && /[0-9]/.test(value)
+    && !UUID_VALUE.test(value);
+}
+
+/** [server key | null, entry name, value] */
+type CredentialEntry = [string | null, string, string];
+
+const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*'|\\$\\{[^}]*\\}|[^,}#]*)`;
+
+
+const YAML_ESCAPES = new Map<string, string>([
+  ['0', String.fromCharCode(0)],
+  ['a', String.fromCharCode(7)],
+  ['b', String.fromCharCode(8)],
+  ['t', '\t'],
+  ['n', '\n'],
+  ['v', String.fromCharCode(11)],
+  ['f', String.fromCharCode(12)],
+  ['r', '\r'],
+  ['e', String.fromCharCode(27)],
+  [' ', ' '],
+  ['"', '"'],
+  ['/', '/'],
+  ['\\', String.fromCharCode(92)],
+  ['N', String.fromCharCode(0x85)],
+  ['_', String.fromCharCode(0xa0)],
+  ['L', String.fromCharCode(0x2028)],
+  ['P', String.fromCharCode(0x2029)],
+]);
+
+/** Decode YAML double-quoted escapes: the checked value (and the
+ * redaction-overlap comparison) must be the value YAML actually means —
+ * `\x54OKEN` evaded the token-shaped detector and poisoned the overlap
+ * text (CodeRabbit review r4). Unknown escapes stay raw. */
+function _decodeYamlDoubleQuoted(inner: string): string {
+  return inner.replace(
+    /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[\s\S])/g,
+    (m: string, g1: string) => {
+      const c = g1[0];
+      // Only complete hex forms decode; a lone \x/\u/\U (Windows path
+      // segments) stays raw instead of parseInt('') crashing.
+      if (
+        (c === 'x' && g1.length === 3)
+        || (c === 'u' && g1.length === 5)
+        || (c === 'U' && g1.length === 9)
+      ) {
+        // A complete but out-of-range form (\U12345678) stays raw:
+        // fromCodePoint would throw RangeError and abort the whole run
+        // (CodeRabbit review, 2026-12-07).
+        const cp = parseInt(g1.slice(1), 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      }
+      return YAML_ESCAPES.get(c) ?? m;
+    },
+  );
+}
+
+function _yamlScalar(raw: string): string {
+  const text = raw.trim();
+  const quoted = text.length >= 2 && (text[0] === '"' || text[0] === "'")
+    && text[text.length - 1] === text[0];
+  if (!quoted) return text;
+  const inner = text.slice(1, -1);
+  if (text[0] === "'") return inner.replace(/''/g, "'");
+  return _decodeYamlDoubleQuoted(inner);
+}
+
+function _flowPairs(text: string): [string, string][] {
+  return [...text.matchAll(new RegExp(`[{,]\\s*${YAML_PAIR}`, 'g'))]
+    .map((m) => [m[1], m[2]]);
+}
+
+/** One server's `env:` mapping, block or flow style. */
+function _yamlEnv(body: string[]): Map<string, string> {
+  const found = new Map<string, string>();
+  let envIndent: number | null = null;
+  for (const line of body) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith('#')) continue;
+    const indent = line.length - line.replace(/^ +/, '').length;
+    if (envIndent === null) {
+      const m = /^env:\s*(.*)$/.exec(stripped);
+      if (m) {
+        envIndent = indent;
+        const flow = m[1].trim();
+        if (flow.startsWith('{')) {
+          for (const [n, v] of _flowPairs(flow)) found.set(n, _yamlScalar(v));
+          return found;
+        }
+      }
+      continue;
+    }
+    if (indent <= envIndent) break;
+    const m = new RegExp(`^${YAML_PAIR}`).exec(stripped);
+    if (m) found.set(m[1], _yamlScalar(m[2]));
+  }
+  return found;
+}
+
+/** Every mcp_servers.*.env entry, plus every other scalar whose key name
+ * carries a credential word. String scan, same as the Hermes port. */
+function _yamlCredentialEntries(text: string): CredentialEntry[] {
+  const servers = new Map<string, string[]>();
+  const others: CredentialEntry[] = [];
+  let inSection = false;
+  let serverIndent: number | null = null;
+  let server: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith('#')) continue;
+    const indent = line.length - line.replace(/^ +/, '').length;
+    if (indent === 0) {
+      inSection = /^mcp_servers:\s*(#.*)?$/.test(stripped);
+      serverIndent = null;
+      server = null;
+    } else if (inSection) {
+      serverIndent ??= indent;
+      if (indent <= serverIndent) {
+        const m = /^['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s*(.*)$/.exec(stripped);
+        server = m ? m[1] : null;
+        if (m) {
+          const flowEnv = /\benv:\s*\{.*/.exec(m[2]);
+          servers.set(m[1], flowEnv ? [flowEnv[0]] : []);
+        }
+      } else if (server) {
+        servers.get(server)?.push(line);
+      }
+    }
+    const pairs = _flowPairs(stripped);
+    const m = /^(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s+("(?:[^"\\]|\\.)*"|'[^']*'|.*?)(?:\s+#.*)?$/
+      .exec(stripped);
+    if (m) pairs.push([m[1], m[2]]);
+    for (const [name, value] of pairs) {
+      if (_isCredentialName(name)) others.push([server, name, _yamlScalar(value)]);
+    }
+  }
+  const entries: CredentialEntry[] = [];
+  for (const [key, body] of servers) {
+    for (const [name, value] of _yamlEnv(body)) entries.push([key, name, value]);
+  }
+  return entries.concat(others, _blockScalarPairs(text));
+}
+
+/** [null, name, value] for credential-named YAML block scalars.
+ * CodeRabbit review r3: `api_key: |-` keeps the literal on the following
+ * more-indented lines; the single-line pair scan only sees the indicator
+ * and reports the config clean. The block text is used only for the
+ * credential-value shape test, never printed. */
+function _blockScalarPairs(text: string): CredentialEntry[] {
+  const lines = text.split(/\r?\n/);
+  const pairs: CredentialEntry[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const stripped = lines[i].trim();
+    const m =
+      stripped && !stripped.startsWith('#')
+        ? /^(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s*([|>][0-9+\-]*)\s*(?:#.*)?$/.exec(
+            stripped,
+          )
+        : null;
+    if (m) {
+      const keyIndent = lines[i].length - lines[i].replace(/^ +/, '').length;
+      const parts: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const nxt = lines[j];
+        if (!nxt.trim()) {
+          j++;
+          continue;
+        }
+        if (nxt.length - nxt.replace(/^ +/, '').length <= keyIndent) break;
+        parts.push(nxt.trim());
+        j++;
+      }
+      const blockText = parts.join('\n');
+      if (_isLiteralCredential(m[1], blockText)) {
+        // Credential-like name, or a known-prefix value under any
+        // name (CodeRabbit review r4).
+        pairs.push([null, m[1], blockText]);
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return pairs;
+}
+
+/** No literal credential sits in the Hermes config. WARN-only, read-only.
+ * Output names only the config path, server key and entry name: never any
+ * part of a value, nor its length. */
+// True if any 4-character window of the value appears in text. Printing
+// text next to a suspected secret would emit part of it (Opus delta
+// review r3 MAJOR 1); values shorter than 4 characters fall back to
+// substring matching.
+function _textOverlapsValue(text: string, value: string): boolean {
+  const low = value.toLowerCase();
+  if (low.length < 4) return text.toLowerCase().includes(low);
+  for (let i = 0; i <= low.length - 4; i++) {
+    if (text.toLowerCase().includes(low.slice(i, i + 4))) return true;
+  }
+  return false;
+}
+
+// Output label for one found entry that leaks no part of the value: the
+// env name and the server key are withheld when either overlaps a
+// 4-character window of the value (Opus delta review r3 MAJOR 1;
+// CodeRabbit review r2 covered the whole-name case).
+/** True if text overlaps ANY detected value (CodeRabbit review r4 MAJOR 1:
+ * one entry's name can embed a window of another entry's secret). */
+function _overlapsAny(text: string, values: string[]): boolean {
+  return values.some((v) => _textOverlapsValue(text, v));
+}
+
+function _credentialLabel(
+  entry: string,
+  value: string,
+  server: string | null | undefined,
+  allValues: string[],
+): string {
+  const base = _overlapsAny(entry, allValues)
+    ? 'credential-like env var (name withheld)'
+    : entry;
+  return server && !_overlapsAny(server, allValues)
+    ? `${base} (MCP server ${server})`
+    : base;
+}
+
+export function checkConfigCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): CheckResult {
+  const name = 'config-credentials';
+  const where = env.HERMES_CONFIG || expandHome('~/.hermes/config.yaml', env);
+  let text: string;
+  try {
+    // Read directly: a stat-then-read here is a TOCTOU race (CodeQL
+    // js/file-system-race); a missing/unreadable path throws and is
+    // handled identically by the catch below.
+    text = readFileSync(where, 'utf8');
+  } catch {
+    return _pass(name, `skipped: no readable config at ${where}`);
+  }
+  const entries = _yamlCredentialEntries(text);
+  // Two passes: collect every detected value first, then build labels —
+  // labels are withheld on overlap with ANY detected value (CodeRabbit
+  // review r4, MAJOR 1).
+  const secretValues: string[] = [];
+  for (const [, entry, value] of entries) {
+    if (_isLiteralCredential(entry, value)) {
+      // The detected secret in a `${VAR:-default}` form is the default
+      // text; withholding on the whole reference would withhold names
+      // on the variable name's windows (T4 3-3 review cycle 1, MAJOR 1).
+      // trim() matches the classifier, which tests the trimmed value
+      // (T4 3-3 review cycle 2, MINOR 1).
+      const ref = value.trim().match(CLEAN_ENV_REF);
+      secretValues.push(ref && ref[2] ? ref[2] : value);
+    }
+  }
+  const found = new Set<string>();
+  for (const [server, entry, value] of entries) {
+    if (_isLiteralCredential(entry, value)) {
+      found.add(_credentialLabel(entry, value, server, secretValues));
+    }
+  }
+  if (found.size === 0) return _pass(name, `no literal credentials in ${where}`);
+  // The path is output too; withhold it when it overlaps a window of the
+  // value (Opus delta review r3, MAJOR 1).
+  const shown = secretValues.some((v) => _textOverlapsValue(where, v))
+    ? '<path withheld>'
+    : where;
+  return _warn(
+    name,
+    `literal credential in ${shown}: ${[...found].join(', ')}`,
+    "Move each value to Hermes's env file, reference it in the config with the "
+      + '"${VAR}" placeholder form, and rotate the key, because it sat in plaintext.',
+  );
+}
+
+// --------------------------------------------------------------------------
+// import pre-flight
+// --------------------------------------------------------------------------
+
 export interface ImportPreflightOpts {
   sidecarPath?: string | null;
   brainPaths?: BrainPaths;
@@ -1089,6 +1439,7 @@ export function runChecks(
     checkVault(brainPaths, env),
     checkEmbedding(brainPaths, env),
     checkDshRegistration(env),
+    checkConfigCredentials(env),
     checkImportPreflight({ sidecarPath, brainPaths, env }),
     checkVersionCompat(sidecarPath, { toolCount: probe.toolCount, env }),
   ];

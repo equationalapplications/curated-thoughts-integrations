@@ -277,22 +277,82 @@ check_plugin_enablement() {
   fi
 }
 
+# Print the frontmatter name: of a SKILL.md, or nothing. Frontmatter counts
+# only when line 1 is exactly "---", and ends at the next "---".
+skill_frontmatter_name() {
+  awk -v q="'" '
+    NR == 1 { sub(/\r$/, ""); if ($0 != "---") exit; next }
+    { line = $0; sub(/\r$/, "", line); if (line == "---") exit }
+    /^name:/ {
+      sub(/^name:/, "")
+      # A trailing YAML comment is not part of the name (T4 3-3 review
+      # cycle 1, MINOR 5): `name: x # mine` must match `x`, and a name
+      # that becomes empty after the strip still falls back below.
+      sub(/[[:space:]]+#.*$/, "")
+      gsub("^[[:space:]\"" q "]+|[[:space:]\"" q "]+$", "")
+      print
+      exit
+    }
+  ' "$1" 2>/dev/null || true
+}
+
 check_skill_collisions() {
   say ""
   say "== Skill collision check =="
-  local found=0 path
+  local found=0 path file name
+  local shipped="$PLUGIN_NAME" reported=$'\n'
+  # Pass 2 resolves real paths for the DEST_DIR exclusion; keep them
+  # function-local like the rest (T4 3-3 review cycle 1, MINOR 5).
+  local dest_real path_real
+  # Pass 1: top-level paths named after the plugin.
   for path in "${HERMES_HOME}/skills/${PLUGIN_NAME}" "${HERMES_HOME}/skills/${PLUGIN_NAME}"-*; do
     if [ -e "$path" ]; then
       found=1
+      reported+="${path}"$'\n'
       say "COLLISION (pre-existing, untouched): ${path}"
     fi
   done
+  # Pass 2: skills at any depth whose name matches a shipped one.
+  for file in "${SCRIPT_SRC}"/skills/*/SKILL.md; do
+    name="$(skill_frontmatter_name "$file")"
+    if [ -n "$name" ]; then
+      shipped+=$'\n'"$name"
+    fi
+  done
+  if [ -d "${HERMES_HOME}/skills" ]; then
+    dest_real="$(readlink -f -- "${DEST_DIR}" 2>/dev/null || printf '%s' "${DEST_DIR}")"
+    while IFS= read -r -d '' file; do
+      path="${file%/SKILL.md}"
+      # Exclude the destination by resolved path: a symlinked alias of
+      # DEST_DIR under skills/ must not read as a self-collision
+      # (CodeRabbit review r2). The original path is kept for reporting.
+      path_real="$(readlink -f -- "$path" 2>/dev/null || printf '%s' "$path")"
+      case "$path_real" in
+        "$dest_real" | "$dest_real"/*) continue ;;
+      esac
+      case "$reported" in
+        *$'\n'"$path"$'\n'*) continue ;;
+      esac
+      name="$(skill_frontmatter_name "$file")"
+      name="${name:-${path##*/}}"
+      if grep -qxF -- "$name" <<<"$shipped"; then
+        found=1
+        reported+="${path}"$'\n'
+        say "COLLISION (pre-existing, untouched): ${path}"
+        if [ "$name" != "${path##*/}" ]; then
+          say "  (declared frontmatter name: ${name})"
+        fi
+      fi
+    done < <(find -L "${HERMES_HOME}/skills" -name SKILL.md -type f -print0 2>/dev/null)
+  fi
   if [ "$found" -eq 0 ]; then
-    say "no pre-existing ~/.hermes/skills/${PLUGIN_NAME}* paths — nothing to warn about."
+    say "no pre-existing skills under ${HERMES_HOME}/skills collide — nothing to warn about."
   else
     warn "the plugin ships its own copies of these skills."
-    warn "Remove the loose copies manually (or keep them — this installer will"
-    warn "never move, rename, or delete user files)."
+    warn "Remove the loose copies manually (or rename the local skill's"
+    warn "frontmatter 'name:' — renaming only the directory does not resolve"
+    warn "a declared-name collision). If you keep them, this installer will"
+    warn "never move, rename, or delete user files."
   fi
 }
 

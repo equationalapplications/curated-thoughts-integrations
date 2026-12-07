@@ -50,6 +50,9 @@ SIDECAR_NAME = ct_env.SIDECAR_NAME
 
 # >>> harness-specific: harness-config
 HARNESS_LABEL = "Hermes"
+# Native placeholder form this harness's config accepts (used in the
+# config-credentials remediation hint).
+_CREDENTIAL_PLACEHOLDER = "${VAR}"
 
 # Where the Hermes plugin registers the MCP server.
 # Ambient env enters here ONCE, at import, and that is deliberate (issue #29
@@ -173,9 +176,16 @@ def _tier_for_tool_count(count):
     return None
 
 
-def _read_text_file(path, limit=256 * 1024):
+def _read_text_file(path, limit: int | None = 256 * 1024):
     try:
-        return Path(path).read_text(errors="replace")[:limit]
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            # Read at most `limit` characters — read_text() loaded the whole
+            # file before slicing, so the limit bounded nothing (CodeRabbit
+            # review r4 follow-up). A file over the limit truncates
+            # mid-content; JSON consumers then surface it as unreadable,
+            # while text-YAML consumers scan only the truncated prefix
+            # (comment accuracy: T4 3-3 review cycle 1, MINOR 7).
+            return fh.read(limit)
     except OSError:
         return None
 
@@ -725,7 +735,7 @@ def _is_set(env, name):
     return isinstance(value, str) and bool(value.strip())
 
 
-_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$")
+_ENV_REF = re.compile(r"^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$")
 
 
 def _path_forward_ok(need, forwarded):
@@ -851,6 +861,216 @@ def check_sidecar_env(brain_paths=None, env=None, cwd=None):
         "sidecar-env",
         PASS,
         f"{', '.join(n.name for n in needs)} forwarded to the sidecar via {where}",
+    )
+
+
+# The TypeScript ports mirror these constants and the rules below.
+CREDENTIAL_SHAPES = (
+    "sk-or-", "sk-", "sk-ant-", "ghp_", "gho_", "github_pat_", "glpat-",
+    "xoxb-", "xoxp-", "xoxa-", "AKIA", "AIza", "hf_",
+)
+CREDENTIAL_WORDS = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+    "BEARER", "PAT",
+)
+# Glued compounds the whole-word rule would otherwise miss (Opus delta
+# review r2 MAJOR 1): the substring rule used to catch `apikey`,
+# `authtoken`, `accesstoken` and friends; these explicit compound words
+# keep that coverage. Arbitrary glued names outside this list remain an
+# accepted gap, recorded in the spec.
+CREDENTIAL_COMPOUND_WORDS = (
+    "APIKEY", "AUTHTOKEN", "ACCESSTOKEN", "REFRESHTOKEN", "APPSECRET",
+    "CLIENTSECRET",
+)
+BENIGN_VALUES = ("ollama", "none", "local", "true", "false", "unset")
+_TOKEN_VALUE = re.compile(r"[A-Za-z0-9_.=-]{24,}")
+_UUID_VALUE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+_NAME_WORD_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_CREDENTIAL_WORD_SET = set(CREDENTIAL_WORDS) | set(CREDENTIAL_COMPOUND_WORDS)
+
+
+def _is_credential_name(name):
+    """Whole-word match on the name's delimiter/camelCase words.
+
+    Substring matching false-positives on DISPATCH (PAT), TOKENIZER,
+    AUTHOR, MONKEY, HOTKEY, COMPAT and SPATIAL (Opus delta review r1,
+    MAJOR 2, verified live); API_KEY, apiKey and AUTH_TOKEN still match.
+    Glued compounds (apikey, authtoken, ...) are explicit compound words,
+    not word-splits (Opus delta review r2, MAJOR 1).
+    """
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    words = {word.upper() for word in _NAME_WORD_SPLIT.split(spaced) if word}
+    return bool(words & _CREDENTIAL_WORD_SET)
+
+
+def _is_literal_credential(name, value):
+    """True when `value`, configured under `name`, looks like a literal key."""
+    value = value.strip()
+    ref = _ENV_REF.match(value)
+    if ref:
+        # `${VAR}` and `${env:VAR}` are clean references. A
+        # `${VAR:-default}` form is only as clean as its default text
+        # (CodeRabbit review r3, MAJOR): the inner name and the default
+        # text go through the same rules as a literal pair.
+        default = ref.group(2)
+        if not default:
+            return False
+        name, value = ref.group(1), default
+    if (
+        not value
+        or value.lower() in BENIGN_VALUES
+        or "://" in value
+        or value.startswith(("/", "~"))
+    ):
+        return False
+    return _credential_value_shape(name, value)
+
+
+def _credential_value_shape(name, value):
+    """Token-prefix or token-shaped value test; prefix needs no name.
+
+    Known prefixes (sk-, ghp_, ...) qualify whatever the key is called,
+    so block scalars can use this without a name filter (CodeRabbit
+    review r4). The text-YAML ports call this for block-scalar bodies;
+    claude-code keeps it for parity of the shared core.
+    """
+    if value.startswith(CREDENTIAL_SHAPES):
+        return True
+    return bool(
+        _is_credential_name(name)
+        and _TOKEN_VALUE.fullmatch(value)
+        and re.search(r"[A-Za-z]", value)
+        and re.search(r"[0-9]", value)
+        and not _UUID_VALUE.fullmatch(value)
+    )
+
+
+
+def _text_overlaps_value(text, value):
+    """True if any 4-character window of the value appears in text.
+
+    Printing text next to a suspected secret would emit part of it
+    (Opus delta review r3, MAJOR 1): even a partial name overlap leaks
+    value windows, so anything that overlaps is withheld from output.
+    A value shorter than 4 characters has no full window; substring
+    matching is used instead.
+    """
+    low = value.lower()
+    if len(low) < 4:
+        return low in text.lower()
+    return any(low[i : i + 4] in text.lower() for i in range(len(low) - 3))
+
+
+def _overlaps_any(text, values):
+    """True if text overlaps ANY detected credential value.
+
+    Output fields are checked against every detected value, not just the
+    entry's own: one entry's name can embed a window of another entry's
+    secret (CodeRabbit review r4, MAJOR 1).
+    """
+    return any(_text_overlaps_value(text, value) for value in values)
+
+
+def _credential_label(name, value, server, all_values):
+    """Output label for one found entry that leaks no part of any value.
+
+    The env name and the server key are withheld when either overlaps a
+    4-character window of any detected value (Opus delta review r3,
+    MAJOR 1; CodeRabbit review r4, MAJOR 1: all values, not just this
+    entry's own).
+    """
+    if _overlaps_any(name, all_values):
+        base = "credential-like env var (name withheld)"
+    else:
+        base = name
+    if server and not _overlaps_any(server, all_values):
+        return f"{base} (MCP server {server})"
+    return base
+
+
+def check_config_credentials(brain_paths=None, env=None, cwd=None):
+    """No literal credential sits in the host config. WARN-only, read-only.
+
+    Output names only the config path, server key and entry name: never any
+    part of a value, nor its length. `brain_paths` and `env` are unused; they
+    keep the common check signature. `cwd` narrows project-scope lookups
+    (claude-code's projects[<cwd>] and .mcp.json); other ports ignore it.
+    """
+    segments = _config_credential_entries(cwd)
+    readable = [where for where, entries in segments if entries is not None]
+    # Two passes: collect every detected value first, then build output —
+    # labels and paths are withheld on overlap with ANY detected value
+    # (CodeRabbit review r4, MAJOR 1).
+    all_values = []
+    found_entries = {}
+    for where, entries in segments:
+        if entries is None:
+            continue
+        for server, name, value in entries:
+            if _is_literal_credential(name, value):
+                # The detected secret in a `${VAR:-default}` form is the
+                # default text; withholding on the whole reference would
+                # withhold names/paths on the variable name's windows
+                # (T4 3-3 review cycle 1, MAJOR 1). `_ENV_REF` is the same
+                # matcher `_is_literal_credential` classified the value
+                # with, and a detected ref always has a default.
+                ref = _ENV_REF.match(value.strip())
+                all_values.append(
+                    ref.group(2) if ref and ref.group(2) else value
+                )
+                found_entries.setdefault(where, []).append((server, name, value))
+    found = []
+    for where, group in found_entries.items():
+        labels = []
+        for server, name, value in group:
+            label = _credential_label(name, value, server, all_values)
+            if label not in labels:
+                labels.append(label)
+        shown = where
+        if _overlaps_any(where, all_values):
+            # The path is output too; withhold it when it overlaps a
+            # window of any detected value (Opus delta review r3, MAJOR 1).
+            shown = "<path withheld>"
+        found.append(f"literal credential in {shown}: {', '.join(labels)}")
+    unread = []
+    for where, entries in segments:
+        if entries is None:
+            shown = "<path withheld>" if _overlaps_any(where, all_values) else where
+            # Unread paths are output too; the same all-values withholding
+            # applies (CodeRabbit review r4, MINOR).
+            if shown not in unread:
+                unread.append(shown)
+    if not readable:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            f"skipped: no readable config at {segments[0][0]}",
+        )
+    detail = "; ".join(found)
+    if not found:
+        # Mention configs that exist but could not be parsed, so a broken
+        # file is never reported as silently clean (Opus delta review r2,
+        # MINOR 2) — on WARN as well as PASS (Opus delta review r3, MINOR 2).
+        detail = "no literal credentials in " + "; ".join(readable)
+    if unread:
+        detail += " (could not read: " + ", ".join(unread) + ")"
+    if not found:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            detail,
+        )
+    return CheckResult(
+        "config-credentials",
+        WARN,
+        detail,
+        f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
+        f'config with the "{_CREDENTIAL_PLACEHOLDER}" placeholder form, and '
+        "rotate the key, because it sat in plaintext.",
     )
 
 
@@ -1372,13 +1592,68 @@ def _ct_entry_lines(text):
     return body
 
 
-_YAML_PAIR = r"['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*:\s*(\"[^\"]*\"|'[^']*'|[^,}#]*)"
+_YAML_PAIR = r"['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*:\s*(\"(?:[^\"\\\n]|\\.)*\"|'[^']*'|\$\{[^}]*\}|[^,}#]*)"
+
+
+_YAML_ESCAPE_MAP = {
+    "0": "\0", "a": "\a", "b": "\b", "t": "\t", "n": "\n",
+    "v": "\v", "f": "\f", "r": "\r", "e": "\x1b", " ": " ",
+    '"': '"', "/": "/", "\\": "\\", "N": "\u0085", "_": "\u00a0",
+    "L": "\u2028", "P": "\u2029",
+}
+
+
+def _decode_yaml_double_quoted(inner):
+    """Decode YAML double-quoted escapes.
+
+    The checked value (and the redaction-overlap comparison) must be
+    the value YAML actually means: `\x54OKEN` in a quoted scalar evaded
+    the token-shaped detector and poisoned the overlap text (CodeRabbit
+    review r4). Unknown escapes stay raw.
+    """
+    out = []
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        m = re.match(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)", inner[i:], re.S)
+        if not m:
+            out.append(ch)
+            i += 1
+            continue
+        esc = m.group(1)
+        # Only the complete hex forms decode; a lone \x/\u/\U (as in a
+        # Windows path segment like \Users) stays raw — int("") would
+        # crash here on real-world quoted paths (Windows CI, fold-7).
+        if (
+            (esc[0] == "x" and len(esc) == 3)
+            or (esc[0] == "u" and len(esc) == 5)
+            or (esc[0] == "U" and len(esc) == 9)
+        ):
+            # A complete but out-of-range form (\U12345678) stays raw:
+            # chr() would raise ValueError and abort the whole run
+            # (CodeRabbit review, 2026-12-07).
+            cp = int(esc[1:], 16)
+            if cp <= 0x10FFFF:
+                out.append(chr(cp))
+            else:
+                out.append(m.group(0))
+        else:
+            out.append(_YAML_ESCAPE_MAP.get(esc, m.group(0)))
+        i += 1 + len(esc)
+    return "".join(out)
 
 
 def _yaml_scalar(text):
     text = text.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
-        return text[1:-1]
+        inner = text[1:-1]
+        if text[0] == "'":
+            return inner.replace("''", "'")
+        return _decode_yaml_double_quoted(inner)
     return text
 
 
@@ -1439,6 +1714,106 @@ def _sidecar_env_route(cwd=None):
     if body is None:
         return None, set(), str(HERMES_CONFIG)
     return _forwarded_env(body), _hermes_dotenv_names(), str(HERMES_CONFIG)
+
+
+def _config_credential_entries(cwd=None):
+    """One segment: (where, [(server key | None, name, value)] | None).
+
+    `cwd` is accepted for the shared core contract and unused: hermes has no project scope. Every mcp_servers.*.env entry (read with
+    `_forwarded_env`), plus every other scalar whose key name carries a
+    credential word. String scan; the file is read in full (CodeRabbit
+    review r2: a truncated read would report clean while unread tail held
+    a key).
+    """
+    text = _read_text_file(HERMES_CONFIG, limit=None)
+    if text is None:
+        return [(str(HERMES_CONFIG), None)]
+    servers, others = {}, []
+    in_section, server_indent, server = False, None, None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_section = bool(re.match(r"mcp_servers:\s*(#.*)?$", stripped))
+            server_indent, server = None, None
+        elif in_section:
+            if server_indent is None:
+                server_indent = indent
+            if indent <= server_indent:
+                m = re.match(r"['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:\s*(.*)$", stripped)
+                server = m.group(1) if m else None
+                if server:
+                    flow_env = re.search(r"\benv:\s*\{.*", m.group(2))
+                    servers[server] = [flow_env.group()] if flow_env else []
+            elif server:
+                servers[server].append(line)
+        pairs = re.findall(r"[{,]\s*" + _YAML_PAIR, stripped)
+        m = re.match(
+            r"(?:-\s+)?['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:\s+"
+            r"(\"[^\"]*\"|'[^']*'|.*?)(?:\s+#.*)?$",
+            stripped,
+        )
+        if m:
+            pairs.append(m.groups())
+        others.extend(
+            (server, name, _yaml_scalar(value))
+            for name, value in pairs
+            if _is_credential_name(name)
+        )
+    entries = [
+        (key, name, value)
+        for key, body in servers.items()
+        for name, value in _forwarded_env(body).items()
+    ]
+    return [(str(HERMES_CONFIG), entries + others + _block_scalar_pairs(text))]
+
+
+def _block_scalar_pairs(text):
+    """(None, name, value) for credential-named YAML block scalars.
+
+    CodeRabbit review r3: `api_key: |-` keeps the literal on the following
+    more-indented lines; the single-line pair scan only sees the indicator
+    and reports the config clean. The block text is used only for the
+    credential-value shape test, never printed.
+    """
+    lines = text.splitlines()
+    pairs = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        m = (
+            re.match(
+                r"(?:-\s+)?['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:\s*"
+                r"([|>][0-9+\-]*)\s*(?:#.*)?$",
+                stripped,
+            )
+            if stripped and not stripped.startswith("#")
+            else None
+        )
+        if m:
+            key_indent = len(lines[i]) - len(lines[i].lstrip(" "))
+            parts = []
+            j = i + 1
+            while j < len(lines):
+                nxt = lines[j]
+                if not nxt.strip():
+                    j += 1
+                    continue
+                if len(nxt) - len(nxt.lstrip(" ")) <= key_indent:
+                    break
+                parts.append(nxt.strip())
+                j += 1
+            block_text = "\n".join(parts)
+            if _is_literal_credential(m.group(1), block_text):
+                # Credential-like name, or a known-prefix value under any
+                # name (CodeRabbit review r4).
+                pairs.append((None, m.group(1), block_text))
+            i = j
+            continue
+        i += 1
+    return pairs
 
 
 def _sidecar_env_fix(needs):
@@ -1806,6 +2181,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
+    results.append(check_config_credentials(brain_paths, env=merged, cwd=cwd))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged

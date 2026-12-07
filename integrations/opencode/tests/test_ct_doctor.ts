@@ -678,7 +678,7 @@ describe('clean-room JSON output (Step 5.8)', () => {
         XDG_CONFIG_HOME: join(home, '.config'),
       };
       const results = runChecks({ env });
-      expect(results).toHaveLength(9);
+      expect(results).toHaveLength(10);
       expect(results.map((r) => r.name)).toEqual([
         'sidecar-binary',
         'sidecar-identity',
@@ -687,6 +687,7 @@ describe('clean-room JSON output (Step 5.8)', () => {
         'vault',
         'embedding-backend',
         'opencode-registration',
+        'config-credentials',
         'import-preflight',
         'version-compat',
       ]);
@@ -734,7 +735,7 @@ describe('CLI', () => {
       expect(res.error ?? null).toBeNull();
       expect([0, 1, 2]).toContain(res.status);
       const parsed = JSON.parse(res.stdout);
-      expect(parsed.checks).toHaveLength(9);
+      expect(parsed.checks).toHaveLength(10);
       expect(parsed.exit_code).toBe(res.status);
     } finally {
       cleanupHome(home);

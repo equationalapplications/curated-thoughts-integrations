@@ -750,12 +750,22 @@ export function openclawConfigPath(env: NodeJS.ProcessEnv = process.env): string
 
 /**
  * Lenient JSON5 subset: strips // and /* *\/ comments (outside strings) and
- * trailing commas, then JSON.parse. Unquoted keys are not supported; such a
- * file degrades the check to WARN rather than a false FAIL.
+ * trailing commas, then JSON.parse. Unquoted object keys are quoted before
+ * the parse (JSON5 subset; CodeRabbit review r2 MAJOR) so a documented
+ * unquoted-key config parses instead of degrading the credential check to
+ * a skipped PASS. Identifiers are treated as keys only when they directly
+ * precede a colon, so bare literals (`true`) in arrays stay untouched.
+ * Accepted subset (Opus delta review r3, MINOR 5): key identifiers are
+ * ASCII `[A-Za-z0-9_$]` only — JSON5 Unicode/escape identifiers still
+ * fall through to a parse failure rather than being mis-parsed.
  */
 export function parseJson5Lenient(text: string): unknown {
   let out = '';
   let inString: string | null = null;
+  // Last significant (non-whitespace) output character, used to detect
+  // unquoted-key positions: an identifier is a key candidate right after
+  // an object opening or a member separator.
+  let lastSig = '';
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     const next = text[i + 1];
@@ -766,6 +776,7 @@ export function parseJson5Lenient(text: string): unknown {
         i++;
       } else if (ch === inString) {
         inString = null;
+        lastSig = '"';
       }
       continue;
     }
@@ -788,6 +799,7 @@ export function parseJson5Lenient(text: string): unknown {
         out += body + '"';
         i = j;
         inString = null;
+        lastSig = '"';
       }
       continue;
     }
@@ -802,7 +814,23 @@ export function parseJson5Lenient(text: string): unknown {
       i++;
       continue;
     }
+    if (/[A-Za-z_$]/.test(ch) && (lastSig === '{' || lastSig === ',')) {
+      // Candidate JSON5 unquoted key: quote it only when a colon follows,
+      // so bare array literals like [true] parse untouched.
+      let j = i;
+      let key = '';
+      while (j < text.length && /[A-Za-z0-9_$]/.test(text[j])) key += text[j++];
+      let k = j;
+      while (k < text.length && /\s/.test(text[k])) k++;
+      if (text[k] === ':') {
+        out += `"${key}"`;
+        lastSig = '"';
+        i = j - 1;
+        continue;
+      }
+    }
     out += ch;
+    if (!/\s/.test(ch)) lastSig = ch;
   }
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
@@ -1070,6 +1098,174 @@ export function checkSidecarEnv(
     );
   }
   return _pass(name, `${needs.map((n) => n.name).join(', ')} forwarded to the sidecar via ${cfgPath}`);
+}
+
+// --------------------------------------------------------------------------
+// import pre-flight
+// --------------------------------------------------------------------------
+
+// --------------------------------------------------------------------------
+// config credentials (rule set mirrors the Python ports)
+// --------------------------------------------------------------------------
+
+const CREDENTIAL_SHAPES = [
+  'sk-or-', 'sk-', 'sk-ant-', 'ghp_', 'gho_', 'github_pat_', 'glpat-',
+  'xoxb-', 'xoxp-', 'xoxa-', 'AKIA', 'AIza', 'hf_',
+];
+const CREDENTIAL_WORDS = [
+  'KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH',
+  'BEARER', 'PAT',
+  // Glued compounds the whole-word rule would otherwise miss (Opus delta
+  // review r2 MAJOR 1); arbitrary glued names outside this list remain an
+  // accepted gap, recorded in the spec.
+  'APIKEY', 'AUTHTOKEN', 'ACCESSTOKEN', 'REFRESHTOKEN', 'APPSECRET',
+  'CLIENTSECRET',
+];
+const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
+const CLEAN_ENV_REF = /^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
+const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
+const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+const CREDENTIAL_WORD_SET = new Set(CREDENTIAL_WORDS);
+
+function _isCredentialName(name: string): boolean {
+  // Whole-word match on the name's delimiter/camelCase words (spec
+  // amendment, Opus delta review r1 MAJOR 2): substring matching
+  // false-positives on DISPATCH (PAT), TOKENIZER, AUTHOR, MONKEY,
+  // HOTKEY, COMPAT and SPATIAL; API_KEY, apiKey, AUTH_TOKEN still match.
+  const spaced = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const words = spaced
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toUpperCase());
+  return words.some((word) => CREDENTIAL_WORD_SET.has(word));
+}
+
+/** True when `raw`, configured under `name`, looks like a literal key. */
+function _isLiteralCredential(name: string, raw: string): boolean {
+  const value = raw.trim();
+  const ref = value.match(CLEAN_ENV_REF);
+  if (ref) {
+    // `${VAR}` / `{env:VAR}` are clean references. A `:-default` form is
+    // only as clean as its default text (CodeRabbit review r3 MAJOR):
+    // the inner name and the default go through the same rules as a
+    // literal pair.
+    if (!ref[2]) return false;
+    return _isLiteralCredential(ref[1], ref[2]);
+  }
+  if (
+    !value
+    || BENIGN_VALUES.includes(value.toLowerCase())
+    || value.includes('://')
+    || value.startsWith('/')
+    || value.startsWith('~')
+  ) {
+    return false;
+  }
+  if (CREDENTIAL_SHAPES.some((shape) => value.startsWith(shape))) return true;
+  return _isCredentialName(name)
+    && TOKEN_VALUE.test(value)
+    && /[A-Za-z]/.test(value)
+    && /[0-9]/.test(value)
+    && !UUID_VALUE.test(value);
+}
+
+/** No literal credential sits in openclaw.json's mcp.servers env blocks.
+ * WARN-only, read-only. Output names only the config path, server key and
+ * entry name: never any part of a value, nor its length. */
+// True if any 4-character window of the value appears in text. Printing
+// text next to a suspected secret would emit part of it (Opus delta
+// review r3 MAJOR 1); values shorter than 4 characters fall back to
+// substring matching.
+function _textOverlapsValue(text: string, value: string): boolean {
+  const low = value.toLowerCase();
+  if (low.length < 4) return text.toLowerCase().includes(low);
+  for (let i = 0; i <= low.length - 4; i++) {
+    if (text.toLowerCase().includes(low.slice(i, i + 4))) return true;
+  }
+  return false;
+}
+
+// Output label for one found entry that leaks no part of the value: the
+// env name and the server key are withheld when either overlaps a
+// 4-character window of the value (Opus delta review r3 MAJOR 1;
+// CodeRabbit review r2 covered the whole-name case).
+/** True if text overlaps ANY detected value (CodeRabbit review r4 MAJOR 1:
+ * one entry's name can embed a window of another entry's secret). */
+function _overlapsAny(text: string, values: string[]): boolean {
+  return values.some((v) => _textOverlapsValue(text, v));
+}
+
+function _credentialLabel(
+  entry: string,
+  value: string,
+  server: string | null | undefined,
+  allValues: string[],
+): string {
+  const base = _overlapsAny(entry, allValues)
+    ? 'credential-like env var (name withheld)'
+    : entry;
+  return server && !_overlapsAny(server, allValues)
+    ? `${base} (MCP server ${server})`
+    : base;
+}
+
+export function checkConfigCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): CheckResult {
+  const name = 'config-credentials';
+  const where = openclawConfigPath(env);
+  let cfg: unknown;
+  try {
+    // Read directly: a stat-then-read here is a TOCTOU race (CodeQL
+    // js/file-system-race); a missing/unreadable path throws and is
+    // handled identically by the catch below.
+    cfg = parseJson5Lenient(readFileSync(where, 'utf8'));
+  } catch {
+    return _pass(name, `skipped: no readable config at ${where}`);
+  }
+  const root = (cfg ?? {}) as { mcp?: { servers?: Record<string, unknown> } | null };
+  const found: string[] = [];
+  // Spec pins this port's surface to the curated-thoughts server only
+  // (openclaw.json hosts third-party MCP servers whose literal keys are
+  // not ours to flag).
+  const row = (root.mcp?.servers ?? {})['curated-thoughts'] as
+    | { env?: Record<string, unknown> }
+    | null
+    | undefined;
+  const vars = row?.env ?? {};
+  // Two passes: collect every detected value first, then build labels —
+  // labels are withheld on overlap with ANY detected value (CodeRabbit
+  // review r4, MAJOR 1).
+  const secretValues: string[] = [];
+  const hits: string[] = [];
+  for (const [entry, value] of Object.entries(vars)) {
+    if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
+      // The detected secret in a `${VAR:-default}` form is the default
+      // text; withholding on the whole reference would withhold names
+      // on the variable name's windows (T4 3-3 review cycle 1, MAJOR 1).
+      // trim() matches the classifier, which tests the trimmed value
+      // (T4 3-3 review cycle 2, MINOR 1).
+      const ref = value.trim().match(CLEAN_ENV_REF);
+      secretValues.push(ref && ref[2] ? ref[2] : value);
+      hits.push(entry);
+    }
+  }
+  for (const entry of hits) {
+    found.push(_credentialLabel(entry, vars[entry] as string, 'curated-thoughts', secretValues));
+  }
+  if (found.length === 0) return _pass(name, `no literal credentials in ${where}`);
+  // The path is output too; withhold it when it overlaps a window of a
+  // found value (Opus delta review r3, MAJOR 1).
+  const shown = secretValues.some((v) => _textOverlapsValue(where, v))
+    ? '<path withheld>'
+    : where;
+  return _warn(
+    name,
+    `literal credential in ${shown}: ${found.join(', ')}`,
+    "Move each value to OpenClaw's env file, reference it in the config with the "
+      + '"${VAR}" placeholder form, and rotate the key, because it sat in plaintext.',
+  );
 }
 
 // --------------------------------------------------------------------------
@@ -1362,6 +1558,7 @@ export function runChecks(
     checkEmbedding(brainPaths, env),
     checkSidecarEnv(brainPaths, env),
     checkOpenclawRegistration(env),
+    checkConfigCredentials(env),
     checkImportPreflight({ sidecarPath, brainPaths, env }),
     checkVersionCompat(sidecarPath, { toolCount: probe.toolCount, env }),
   ];

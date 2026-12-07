@@ -99,6 +99,7 @@ EXPECTED_CHECKS = (
     "embedding-backend",
     "sidecar-env",
     "hermes-registration",
+    "config-credentials",
     "import-preflight",
     "version-compat",
     "registry-liveness",

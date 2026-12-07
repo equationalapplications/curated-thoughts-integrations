@@ -53,6 +53,9 @@ SIDECAR_NAME = ct_env.SIDECAR_NAME
 
 # >>> harness-specific: harness-config
 HARNESS_LABEL = "Claude Code"
+# Native placeholder form this harness's config accepts (used in the
+# config-credentials remediation hint).
+_CREDENTIAL_PLACEHOLDER = "${VAR}"
 
 # Claude Code honors CLAUDE_CONFIG_DIR to relocate the *entire* config
 # directory (both ~/.claude.json and ~/.claude/settings.json follow it).
@@ -226,9 +229,16 @@ def _tier_for_tool_count(count):
     return None
 
 
-def _read_text_file(path, limit=256 * 1024):
+def _read_text_file(path, limit: int | None = 256 * 1024):
     try:
-        return Path(path).read_text(errors="replace")[:limit]
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            # Read at most `limit` characters — read_text() loaded the whole
+            # file before slicing, so the limit bounded nothing (CodeRabbit
+            # review r4 follow-up). A file over the limit truncates
+            # mid-content; JSON consumers then surface it as unreadable,
+            # while text-YAML consumers scan only the truncated prefix
+            # (comment accuracy: T4 3-3 review cycle 1, MINOR 7).
+            return fh.read(limit)
     except OSError:
         return None
 
@@ -778,7 +788,7 @@ def _is_set(env, name):
     return isinstance(value, str) and bool(value.strip())
 
 
-_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$")
+_ENV_REF = re.compile(r"^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$")
 
 
 def _path_forward_ok(need, forwarded):
@@ -907,6 +917,216 @@ def check_sidecar_env(brain_paths=None, env=None, cwd=None):
     )
 
 
+# The TypeScript ports mirror these constants and the rules below.
+CREDENTIAL_SHAPES = (
+    "sk-or-", "sk-", "sk-ant-", "ghp_", "gho_", "github_pat_", "glpat-",
+    "xoxb-", "xoxp-", "xoxa-", "AKIA", "AIza", "hf_",
+)
+CREDENTIAL_WORDS = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+    "BEARER", "PAT",
+)
+# Glued compounds the whole-word rule would otherwise miss (Opus delta
+# review r2 MAJOR 1): the substring rule used to catch `apikey`,
+# `authtoken`, `accesstoken` and friends; these explicit compound words
+# keep that coverage. Arbitrary glued names outside this list remain an
+# accepted gap, recorded in the spec.
+CREDENTIAL_COMPOUND_WORDS = (
+    "APIKEY", "AUTHTOKEN", "ACCESSTOKEN", "REFRESHTOKEN", "APPSECRET",
+    "CLIENTSECRET",
+)
+BENIGN_VALUES = ("ollama", "none", "local", "true", "false", "unset")
+_TOKEN_VALUE = re.compile(r"[A-Za-z0-9_.=-]{24,}")
+_UUID_VALUE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+
+
+_NAME_WORD_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_CREDENTIAL_WORD_SET = set(CREDENTIAL_WORDS) | set(CREDENTIAL_COMPOUND_WORDS)
+
+
+def _is_credential_name(name):
+    """Whole-word match on the name's delimiter/camelCase words.
+
+    Substring matching false-positives on DISPATCH (PAT), TOKENIZER,
+    AUTHOR, MONKEY, HOTKEY, COMPAT and SPATIAL (Opus delta review r1,
+    MAJOR 2, verified live); API_KEY, apiKey and AUTH_TOKEN still match.
+    Glued compounds (apikey, authtoken, ...) are explicit compound words,
+    not word-splits (Opus delta review r2, MAJOR 1).
+    """
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    words = {word.upper() for word in _NAME_WORD_SPLIT.split(spaced) if word}
+    return bool(words & _CREDENTIAL_WORD_SET)
+
+
+def _is_literal_credential(name, value):
+    """True when `value`, configured under `name`, looks like a literal key."""
+    value = value.strip()
+    ref = _ENV_REF.match(value)
+    if ref:
+        # `${VAR}` and `${env:VAR}` are clean references. A
+        # `${VAR:-default}` form is only as clean as its default text
+        # (CodeRabbit review r3, MAJOR): the inner name and the default
+        # text go through the same rules as a literal pair.
+        default = ref.group(2)
+        if not default:
+            return False
+        name, value = ref.group(1), default
+    if (
+        not value
+        or value.lower() in BENIGN_VALUES
+        or "://" in value
+        or value.startswith(("/", "~"))
+    ):
+        return False
+    return _credential_value_shape(name, value)
+
+
+def _credential_value_shape(name, value):
+    """Token-prefix or token-shaped value test; prefix needs no name.
+
+    Known prefixes (sk-, ghp_, ...) qualify whatever the key is called,
+    so block scalars can use this without a name filter (CodeRabbit
+    review r4). The text-YAML ports call this for block-scalar bodies;
+    claude-code keeps it for parity of the shared core.
+    """
+    if value.startswith(CREDENTIAL_SHAPES):
+        return True
+    return bool(
+        _is_credential_name(name)
+        and _TOKEN_VALUE.fullmatch(value)
+        and re.search(r"[A-Za-z]", value)
+        and re.search(r"[0-9]", value)
+        and not _UUID_VALUE.fullmatch(value)
+    )
+
+
+
+def _text_overlaps_value(text, value):
+    """True if any 4-character window of the value appears in text.
+
+    Printing text next to a suspected secret would emit part of it
+    (Opus delta review r3, MAJOR 1): even a partial name overlap leaks
+    value windows, so anything that overlaps is withheld from output.
+    A value shorter than 4 characters has no full window; substring
+    matching is used instead.
+    """
+    low = value.lower()
+    if len(low) < 4:
+        return low in text.lower()
+    return any(low[i : i + 4] in text.lower() for i in range(len(low) - 3))
+
+
+def _overlaps_any(text, values):
+    """True if text overlaps ANY detected credential value.
+
+    Output fields are checked against every detected value, not just the
+    entry's own: one entry's name can embed a window of another entry's
+    secret (CodeRabbit review r4, MAJOR 1).
+    """
+    return any(_text_overlaps_value(text, value) for value in values)
+
+
+def _credential_label(name, value, server, all_values):
+    """Output label for one found entry that leaks no part of any value.
+
+    The env name and the server key are withheld when either overlaps a
+    4-character window of any detected value (Opus delta review r3,
+    MAJOR 1; CodeRabbit review r4, MAJOR 1: all values, not just this
+    entry's own).
+    """
+    if _overlaps_any(name, all_values):
+        base = "credential-like env var (name withheld)"
+    else:
+        base = name
+    if server and not _overlaps_any(server, all_values):
+        return f"{base} (MCP server {server})"
+    return base
+
+
+def check_config_credentials(brain_paths=None, env=None, cwd=None):
+    """No literal credential sits in the host config. WARN-only, read-only.
+
+    Output names only the config path, server key and entry name: never any
+    part of a value, nor its length. `brain_paths` and `env` are unused; they
+    keep the common check signature. `cwd` narrows project-scope lookups
+    (claude-code's projects[<cwd>] and .mcp.json); other ports ignore it.
+    """
+    segments = _config_credential_entries(cwd)
+    readable = [where for where, entries in segments if entries is not None]
+    # Two passes: collect every detected value first, then build output —
+    # labels and paths are withheld on overlap with ANY detected value
+    # (CodeRabbit review r4, MAJOR 1).
+    all_values = []
+    found_entries = {}
+    for where, entries in segments:
+        if entries is None:
+            continue
+        for server, name, value in entries:
+            if _is_literal_credential(name, value):
+                # The detected secret in a `${VAR:-default}` form is the
+                # default text; withholding on the whole reference would
+                # withhold names/paths on the variable name's windows
+                # (T4 3-3 review cycle 1, MAJOR 1). `_ENV_REF` is the same
+                # matcher `_is_literal_credential` classified the value
+                # with, and a detected ref always has a default.
+                ref = _ENV_REF.match(value.strip())
+                all_values.append(
+                    ref.group(2) if ref and ref.group(2) else value
+                )
+                found_entries.setdefault(where, []).append((server, name, value))
+    found = []
+    for where, group in found_entries.items():
+        labels = []
+        for server, name, value in group:
+            label = _credential_label(name, value, server, all_values)
+            if label not in labels:
+                labels.append(label)
+        shown = where
+        if _overlaps_any(where, all_values):
+            # The path is output too; withhold it when it overlaps a
+            # window of any detected value (Opus delta review r3, MAJOR 1).
+            shown = "<path withheld>"
+        found.append(f"literal credential in {shown}: {', '.join(labels)}")
+    unread = []
+    for where, entries in segments:
+        if entries is None:
+            shown = "<path withheld>" if _overlaps_any(where, all_values) else where
+            # Unread paths are output too; the same all-values withholding
+            # applies (CodeRabbit review r4, MINOR).
+            if shown not in unread:
+                unread.append(shown)
+    if not readable:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            f"skipped: no readable config at {segments[0][0]}",
+        )
+    detail = "; ".join(found)
+    if not found:
+        # Mention configs that exist but could not be parsed, so a broken
+        # file is never reported as silently clean (Opus delta review r2,
+        # MINOR 2) — on WARN as well as PASS (Opus delta review r3, MINOR 2).
+        detail = "no literal credentials in " + "; ".join(readable)
+    if unread:
+        detail += " (could not read: " + ", ".join(unread) + ")"
+    if not found:
+        return CheckResult(
+            "config-credentials",
+            PASS,
+            detail,
+        )
+    return CheckResult(
+        "config-credentials",
+        WARN,
+        detail,
+        f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
+        f'config with the "{_CREDENTIAL_PLACEHOLDER}" placeholder form, and '
+        "rotate the key, because it sat in plaintext.",
+    )
+
+
 # >>> harness-specific: registration-check
 def _read_json_file(path):
     """Read a JSON object. Returns (data|None, reason|None).
@@ -954,14 +1174,14 @@ def _local_scope_entry(data, cwd):
         return None
     try:
         wanted = str(Path(cwd).resolve())
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         wanted = str(Path(cwd))
     for raw_key, project in projects.items():
         if not isinstance(raw_key, str) or not isinstance(project, dict):
             continue
         try:
             key = str(Path(raw_key).resolve())
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             key = raw_key
         if key != wanted:
             continue
@@ -1222,6 +1442,110 @@ def _sidecar_env_route(cwd=None):
     env = entry.get("env")
     forwarded = {k: v for k, v in env.items() if isinstance(v, str)} if isinstance(env, dict) else {}
     return forwarded, set(), str(source)
+
+
+# .claude.json also holds session history and outgrows the default read
+# limit; the user scope reads it in full up to this bound (Opus delta
+# review r1, MINOR 3). A module constant so tests can shrink it instead of
+# writing a >64 MiB fixture (T4 3-3 review cycle 1, MINOR 4).
+_USER_CONFIG_READ_LIMIT = 64 * 1024 * 1024
+
+
+def _resolve_project_key(key):
+    """Resolved `projects` key for scope matching; an unresolvable key
+    keeps its raw text. Mirrors the user-scope lookup's OSError guard —
+    an unguarded resolve here would traceback the whole doctor run
+    (T4 3-3 review cycle 1, MINOR 6)."""
+    try:
+        return Path(key).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return Path(key)
+
+
+def _config_credential_entries(cwd=None):
+    """Segments of (where, [(server key, name, value)] | None when unreadable).
+
+    First segment: every mcpServers.*.env entry of .claude.json — user
+    scope plus local scope (projects[<cwd>]). Second: the project
+    `.mcp.json` beside the code, the scope most likely to be committed
+    with a literal key (Opus delta review r1, MINOR 3). The read limit is
+    raised because .claude.json also holds session history and outgrows
+    the default.
+    """
+    effective_cwd = Path(cwd) if cwd else Path(os.getcwd())
+    where = str(CLAUDE_CONFIG)
+    text = _read_text_file(CLAUDE_CONFIG, limit=_USER_CONFIG_READ_LIMIT)
+    if text is None:
+        # Keep the unread user segment and continue: a valid project
+        # `.mcp.json` can still hold a literal key (CodeRabbit review r3).
+        return _project_mcp_segment(effective_cwd, [(where, None)])
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return _project_mcp_segment(effective_cwd, [(where, None)])
+    if not isinstance(data, dict):
+        return _project_mcp_segment(effective_cwd, [(where, None)])
+    scopes = [data]
+    projects = data.get("projects")
+    if isinstance(projects, dict):
+        try:
+            wanted = effective_cwd.resolve()
+        except (OSError, RuntimeError, ValueError):
+            wanted = effective_cwd
+        scopes.extend(
+            project
+            for key, project in projects.items()
+            if isinstance(project, dict)
+            and _resolve_project_key(key) == wanted
+        )
+    entries = []
+    for scope in scopes:
+        servers = scope.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        for server, entry in servers.items():
+            env = entry.get("env") if isinstance(entry, dict) else None
+            if isinstance(env, dict):
+                entries.extend(
+                    (server, name, value)
+                    for name, value in env.items()
+                    if isinstance(value, str)
+                )
+    return _project_mcp_segment(effective_cwd, [(where, entries)])
+
+
+def _project_mcp_segment(effective_cwd, segments):
+    """Append the project `.mcp.json` segment (CodeRabbit review r3: also
+    reached when the user config is unavailable, so a literal key in the
+    project scope is never swallowed by a skipped PASS)."""
+    project_config = effective_cwd / PROJECT_MCP_CONFIG
+    # Read in full (Opus delta review r3, MINOR 6): a truncated read would
+    # report clean while an unread tail held a key.
+    project_text = _read_text_file(project_config, limit=None)
+    if project_text is not None:
+        try:
+            pdata = json.loads(project_text)
+        except ValueError:
+            pdata = None
+        if isinstance(pdata, dict):
+            pentries = []
+            pservers = pdata.get("mcpServers")
+            if isinstance(pservers, dict):
+                for server, entry in pservers.items():
+                    penv = entry.get("env") if isinstance(entry, dict) else None
+                    if isinstance(penv, dict):
+                        pentries.extend(
+                            (server, name, value)
+                            for name, value in penv.items()
+                            if isinstance(value, str)
+                        )
+            segments.append((str(project_config), pentries))
+        else:
+            # Exists but unparsable: keep the segment so the PASS detail
+            # surfaces it instead of reporting silently clean (Opus delta
+            # review r2, MINOR 2).
+            segments.append((str(project_config), None))
+    return segments
 
 
 def _sidecar_env_fix(needs):
@@ -1589,6 +1913,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
+    results.append(check_config_credentials(brain_paths, env=merged, cwd=cwd))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged

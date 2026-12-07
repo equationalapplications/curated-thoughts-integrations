@@ -35,7 +35,7 @@
 
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -1113,6 +1113,192 @@ export function checkOpencodeRegistration(
 // import pre-flight
 // --------------------------------------------------------------------------
 
+// --------------------------------------------------------------------------
+// config credentials (rule set mirrors the Python ports)
+// --------------------------------------------------------------------------
+
+const CREDENTIAL_SHAPES = [
+  'sk-or-', 'sk-', 'sk-ant-', 'ghp_', 'gho_', 'github_pat_', 'glpat-',
+  'xoxb-', 'xoxp-', 'xoxa-', 'AKIA', 'AIza', 'hf_',
+];
+const CREDENTIAL_WORDS = [
+  'KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH',
+  'BEARER', 'PAT',
+  // Glued compounds the whole-word rule would otherwise miss (Opus delta
+  // review r2 MAJOR 1); arbitrary glued names outside this list remain an
+  // accepted gap, recorded in the spec.
+  'APIKEY', 'AUTHTOKEN', 'ACCESSTOKEN', 'REFRESHTOKEN', 'APPSECRET',
+  'CLIENTSECRET',
+];
+const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
+// `{env:VAR}` (brace form, no `$`) is OpenCode's native env-reference
+// form — accepted as clean, and the remediation hint names it (spec,
+// "Implementation departures recorded").
+const CLEAN_ENV_REF = /^(?:\$\{(?:env[.:])?|\{env:)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
+const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
+const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+const CREDENTIAL_WORD_SET = new Set(CREDENTIAL_WORDS);
+
+function _isCredentialName(name: string): boolean {
+  // Whole-word match on the name's delimiter/camelCase words (spec
+  // amendment, Opus delta review r1 MAJOR 2): substring matching
+  // false-positives on DISPATCH (PAT), TOKENIZER, AUTHOR, MONKEY,
+  // HOTKEY, COMPAT and SPATIAL; API_KEY, apiKey, AUTH_TOKEN still match.
+  const spaced = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const words = spaced
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toUpperCase());
+  return words.some((word) => CREDENTIAL_WORD_SET.has(word));
+}
+
+/** True when `raw`, configured under `name`, looks like a literal key. */
+function _isLiteralCredential(name: string, raw: string): boolean {
+  const value = raw.trim();
+  const ref = value.match(CLEAN_ENV_REF);
+  if (ref) {
+    // `${VAR}` / `{env:VAR}` are clean references. A `:-default` form is
+    // only as clean as its default text (CodeRabbit review r3 MAJOR):
+    // the inner name and the default go through the same rules as a
+    // literal pair.
+    if (!ref[2]) return false;
+    return _isLiteralCredential(ref[1], ref[2]);
+  }
+  if (
+    !value
+    || BENIGN_VALUES.includes(value.toLowerCase())
+    || value.includes('://')
+    || value.startsWith('/')
+    || value.startsWith('~')
+  ) {
+    return false;
+  }
+  if (CREDENTIAL_SHAPES.some((shape) => value.startsWith(shape))) return true;
+  return _isCredentialName(name)
+    && TOKEN_VALUE.test(value)
+    && /[A-Za-z]/.test(value)
+    && /[0-9]/.test(value)
+    && !UUID_VALUE.test(value);
+}
+
+/** No literal credential sits in the global opencode.json[c] MCP env blocks.
+ * WARN-only, read-only. Output names only the config path, server key and
+ * entry name: never any part of a value, nor its length. */
+// True if any 4-character window of the value appears in text. Printing
+// text next to a suspected secret would emit part of it (Opus delta
+// review r3 MAJOR 1); values shorter than 4 characters fall back to
+// substring matching.
+function _textOverlapsValue(text: string, value: string): boolean {
+  const low = value.toLowerCase();
+  if (low.length < 4) return text.toLowerCase().includes(low);
+  for (let i = 0; i <= low.length - 4; i++) {
+    if (text.toLowerCase().includes(low.slice(i, i + 4))) return true;
+  }
+  return false;
+}
+
+// Output label for one found entry that leaks no part of the value: the
+// env name and the server key are withheld when either overlaps a
+// 4-character window of the value (Opus delta review r3 MAJOR 1;
+// CodeRabbit review r2 covered the whole-name case).
+/** True if text overlaps ANY detected value (CodeRabbit review r4 MAJOR 1:
+ * one entry's name can embed a window of another entry's secret). */
+function _overlapsAny(text: string, values: string[]): boolean {
+  return values.some((v) => _textOverlapsValue(text, v));
+}
+
+function _credentialLabel(
+  entry: string,
+  value: string,
+  server: string | null | undefined,
+  allValues: string[],
+): string {
+  const base = _overlapsAny(entry, allValues)
+    ? 'credential-like env var (name withheld)'
+    : entry;
+  return server && !_overlapsAny(server, allValues)
+    ? `${base} (MCP server ${server})`
+    : base;
+}
+
+export function checkConfigCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+): CheckResult {
+  const name = 'config-credentials';
+  const where = opencodeConfigPath(env);
+  // OpenCode deep-merges the global opencode.json and opencode.jsonc, the
+  // .jsonc taking precedence: a key present only in one file stays active.
+  // Evaluate each env key by its effective merged value (CodeRabbit
+  // review r2); the check reads both files, each optional.
+  const configDir = dirname(where);
+  const lowFirst = [
+    join(configDir, 'opencode.json'),
+    join(configDir, 'opencode.jsonc'),
+  ];
+  let effective: Record<string, unknown> = {};
+  const readable: string[] = [];
+  for (const f of lowFirst) {
+    let root: Record<string, unknown> | null = null;
+    try {
+      // Read directly: a stat-then-read here is a TOCTOU race (CodeQL
+      // js/file-system-race); a missing/unreadable path throws and leaves
+      // root null, exactly like the not-a-file case did.
+      root = _parseGlobalConfigText(readFileSync(f, 'utf8')).root;
+    } catch {
+      root = null;
+    }
+    if (root === null) continue;
+    readable.push(f);
+    const row = (_isPlainObject(root.mcp) ? root.mcp : {})[MCP_NAME];
+    const vars = _isPlainObject(row) ? row.environment : undefined;
+    if (_isPlainObject(vars)) effective = { ...effective, ...vars };
+  }
+  if (readable.length === 0) {
+    return _pass(name, `skipped: no readable config at ${lowFirst.join(' or ')}`);
+  }
+  const found: string[] = [];
+  // Two passes: collect every detected value first, then build labels —
+  // labels are withheld on overlap with ANY detected value (CodeRabbit
+  // review r4, MAJOR 1).
+  const secretValues: string[] = [];
+  const hits: string[] = [];
+  for (const [entry, value] of Object.entries(effective)) {
+    if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
+      // The detected secret in a `${VAR:-default}` form is the default
+      // text; withholding on the whole reference would withhold names
+      // on the variable name's windows (T4 3-3 review cycle 1, MAJOR 1).
+      // trim() matches the classifier, which tests the trimmed value
+      // (T4 3-3 review cycle 2, MINOR 1).
+      const ref = value.trim().match(CLEAN_ENV_REF);
+      secretValues.push(ref && ref[2] ? ref[2] : value);
+      hits.push(entry);
+    }
+  }
+  for (const entry of hits) {
+    found.push(_credentialLabel(entry, effective[entry] as string, MCP_NAME, secretValues));
+  }
+  if (found.length === 0) {
+    return _pass(name, `no literal credentials in ${readable.join('; ')}`);
+  }
+  // The path is output too; withhold it when it overlaps a window of a
+  // found value (Opus delta review r3, MAJOR 1).
+  const shownPaths = readable.map((f) =>
+    secretValues.some((v) => _textOverlapsValue(f, v)) ? '<path withheld>' : f,
+  );
+  return _warn(
+    name,
+    `literal credential in ${shownPaths.join(' and ')}: ${found.join(', ')}`,
+    'Move each value to the environment OpenCode starts from, reference it in the '
+      + 'config with the "{env:VAR}" placeholder form, and rotate the key, because '
+      + 'it sat in plaintext.',
+  );
+}
+
+// --------------------------------------------------------------------------
+// import pre-flight
+// --------------------------------------------------------------------------
+
 export interface ImportPreflightOpts {
   sidecarPath?: string | null;
   brainPaths?: BrainPaths;
@@ -1401,6 +1587,7 @@ export function runChecks(
     checkVault(brainPaths, env),
     checkEmbedding(brainPaths, env),
     checkOpencodeRegistration(env),
+    checkConfigCredentials(env),
     checkImportPreflight({ sidecarPath, brainPaths, env }),
     checkVersionCompat(sidecarPath, { toolCount: probe.toolCount, env }),
   ];
