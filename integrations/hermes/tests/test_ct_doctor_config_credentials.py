@@ -264,7 +264,7 @@ class RedactionTests(CliTestCase):
                     _code, out, err = self.run_cli(*args)
                     self.assert_redacted(PLANTED, out + err)
                     self.assertIn(CHECK, out)
-                    self.assertIn(str(self.config), out)
+                    self.assertIn(json.dumps(str(self.config))[1:-1], out)
                     self.assertIn(key_name, out)
 
 

@@ -52,7 +52,9 @@ class ConfigCredentialsTestCase(unittest.TestCase):
     def test_value_is_redacted(self):
         output = repr(self.check(env_block(PLANTED)).as_dict())
         self.assertNotIn(PLANTED, output)
-        self.assertIn(str(self.dropin), output)
+        # repr() of the dict escapes backslashes — compare the escaped form
+        # so the assertion holds on Windows paths too.
+        self.assertIn(repr(str(self.dropin))[1:-1], output)
         self.assertIn("OPENAI_API_KEY", output)
 
 

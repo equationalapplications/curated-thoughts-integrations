@@ -37,9 +37,12 @@ describe('config-credentials', () => {
     const r = run(file, { SERVICE_TOKEN: SECRET });
     expect(r.status).toBe(WARN);
     const out = JSON.stringify(r);
+    // JSON.stringify escapes backslashes — compare the escaped path form so
+    // the assertion holds on Windows too.
+    const jsonPath = JSON.stringify(join(dir, 'opencode', file)).slice(1, -1);
     expect(out).not.toContain(SECRET);
     expect(out).not.toContain('TESTFAKE');
-    expect(out).toContain(join(dir, 'opencode', file));
+    expect(out).toContain(jsonPath);
     expect(out).toContain('SERVICE_TOKEN (MCP server curated-thoughts)');
   });
 

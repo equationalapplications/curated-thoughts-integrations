@@ -54,7 +54,9 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         result = self.check(servers(PLANTED))
         output = repr(result.as_dict())
         self.assertNotIn(PLANTED, output)
-        self.assertIn(str(self.config), output)
+        # repr() of the dict escapes backslashes — compare the escaped form
+        # so the assertion holds on Windows paths too.
+        self.assertIn(repr(str(self.config))[1:-1], output)
         self.assertIn("OPENAI_API_KEY", output)
 
 

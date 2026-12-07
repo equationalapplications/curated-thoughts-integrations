@@ -29,9 +29,12 @@ describe('config-credentials', () => {
     );
     expect(r.status).toBe(WARN);
     const out = JSON.stringify(r);
+    // JSON.stringify escapes backslashes — compare the escaped path form so
+    // the assertion holds on Windows too.
+    const jsonPath = JSON.stringify(config).slice(1, -1);
     expect(out).not.toContain(SECRET);
     expect(out).not.toContain('TESTFAKE');
-    for (const s of [config, 'api_key', 'SERVICE_TOKEN (MCP server alpha)', 'OTHER_SECRET (MCP server beta)']) {
+    for (const s of [jsonPath, 'api_key', 'SERVICE_TOKEN (MCP server alpha)', 'OTHER_SECRET (MCP server beta)']) {
       expect(out).toContain(s);
     }
   });
