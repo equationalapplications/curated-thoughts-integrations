@@ -105,7 +105,15 @@ quotes, then:
   non-alphanumeric separators and camelCase boundaries (`API_KEY`,
   `apiKey`, `AUTH-TOKEN` all yield whole words), and the match is
   whole-word equality (case-insensitive) against `KEY`, `TOKEN`,
-  `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `BEARER`, `PAT`.
+  `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `BEARER`, `PAT`,
+  plus the glued compound words `APIKEY`, `AUTHTOKEN`, `ACCESSTOKEN`,
+  `REFRESHTOKEN`, `APPSECRET`, `CLIENTSECRET` (Opus delta review r2,
+  MAJOR 1 — the substring rule used to catch `apikey:`/`authtoken:`,
+  and the word-split alone does not). Accepted gap, recorded: any other
+  glued name outside the compound list (e.g. `mytoken`, `prodsecret`)
+  is not flagged; the compound list is preferred over suffix matching
+  (`endswith("KEY")`) because suffix matching re-creates the r1 false
+  positives (`MONKEY`, `HOCKEY` end in `KEY`).
   Plain substring matching is rejected (Opus delta review r1, MAJOR 2 —
   verified live): it false-positives on `DISPATCH` (contains `PAT`),
   `TOKENIZER`, `AUTHOR`, `MONKEY`, `HOTKEY`, `COMPAT` and `SPATIAL`,

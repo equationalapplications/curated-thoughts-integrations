@@ -73,17 +73,27 @@ class ConfigCredentialsTestCase(unittest.TestCase):
 
     def test_benign_credential_word_names_stay_clean(self):
         # Whole-word token rule (Opus delta review r1 MAJOR 2): names that
-        # merely CONTAIN a credential word must not fire.
+        # merely CONTAIN a credential word must not fire. `hockey` guards
+        # the KEY suffix against any future endswith-style shortcut.
         body = "".join(
             f'  {name}: "{BENIGN_VALUE}"\n'
             for name in (
                 "DISPATCH_MODEL", "tokenizer", "author", "monkey",
-                "hotkey", "compat", "spatial",
+                "hotkey", "compat", "spatial", "hockey",
             )
         )
         self.assertEqual(
             self.check("env:\n" + body).status, ct_doctor.PASS
         )
+
+    def test_compound_credential_names_still_warn(self):
+        # camelCase, separator boundaries and glued compounds still warn
+        # (compounds: Opus delta review r2 MAJOR 1).
+        body = "".join(
+            f'  {name}: "{PLANTED}"\n'
+            for name in ("apiKey", "AUTH-TOKEN", "authtoken", "OPENAI_APIKEY")
+        )
+        self.assertEqual(self.check("env:\n" + body).status, ct_doctor.WARN)
 
     def test_name_substring_of_value_is_withheld(self):
         # CodeRabbit review r2: printing the name would leak a substring

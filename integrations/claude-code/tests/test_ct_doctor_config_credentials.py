@@ -67,12 +67,6 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         result = self.check({"mcpServers": {"model-hub": {"env": env}}})
         self.assertEqual(result.status, ct_doctor.PASS)
 
-    def test_compound_credential_names_still_warn(self):
-        # camelCase and separator boundaries still yield whole words.
-        env = {"apiKey": PLANTED, "AUTH-TOKEN": PLANTED}
-        result = self.check({"mcpServers": {"hub": {"env": env}}})
-        self.assertEqual(result.status, ct_doctor.WARN)
-
     def test_project_mcp_json_is_scanned(self):
         # Opus delta review r1 MINOR 3: <cwd>/.mcp.json project scope.
         with tempfile.TemporaryDirectory(prefix="ct-cc-proj-") as proj:
@@ -96,17 +90,32 @@ class ConfigCredentialsTestCase(unittest.TestCase):
     def test_cwd_narrows_project_scope(self):
         # projects[<cwd>] must honour the cwd argument, not os.getcwd()
         # (Opus delta review r1 MINOR 3).
-        proj = tempfile.mkdtemp(prefix="ct-cc-cwd-")
-        self.config.write_text(
-            json.dumps({"projects": {proj: servers(PLANTED)}}), encoding="utf-8"
-        )
-        self.assertEqual(
-            ct_doctor.check_config_credentials(cwd=proj).status, ct_doctor.WARN
-        )
-        other = tempfile.mkdtemp(prefix="ct-cc-other-")
-        self.assertEqual(
-            ct_doctor.check_config_credentials(cwd=other).status, ct_doctor.PASS
-        )
+        with tempfile.TemporaryDirectory(prefix="ct-cc-cwd-") as proj:
+            self.config.write_text(
+                json.dumps({"projects": {proj: servers(PLANTED)}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                ct_doctor.check_config_credentials(cwd=proj).status,
+                ct_doctor.WARN,
+            )
+            with tempfile.TemporaryDirectory(prefix="ct-cc-other-") as other:
+                self.assertEqual(
+                    ct_doctor.check_config_credentials(cwd=other).status,
+                    ct_doctor.PASS,
+                )
+
+    def test_compound_credential_names_still_warn(self):
+        # camelCase, separator boundaries and glued compounds still warn
+        # (compounds: Opus delta review r2 MAJOR 1).
+        env = {
+            "apiKey": PLANTED,
+            "AUTH-TOKEN": PLANTED,
+            "authtoken": PLANTED,
+            "OPENAI_APIKEY": PLANTED,
+        }
+        result = self.check({"mcpServers": {"hub": {"env": env}}})
+        self.assertEqual(result.status, ct_doctor.WARN)
 
     def test_value_is_redacted(self):
         result = self.check(servers(PLANTED))

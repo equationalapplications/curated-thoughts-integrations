@@ -61,12 +61,19 @@ describe('config-credentials', () => {
       hotkey: benign,
       compat: benign,
       spatial: benign,
+      hockey: benign,
     });
     expect(r.status).toBe(PASS);
   });
 
   it('still warns on compound credential names', () => {
-    const r = run('opencode.json', { apiKey: SECRET, 'AUTH-TOKEN': SECRET });
+    // Glued compounds included per Opus delta review r2 MAJOR 1.
+    const r = run('opencode.json', {
+      apiKey: SECRET,
+      'AUTH-TOKEN': SECRET,
+      authtoken: SECRET,
+      OPENAI_APIKEY: SECRET,
+    });
     expect(r.status).toBe(WARN);
   });
 

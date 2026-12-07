@@ -893,6 +893,15 @@ CREDENTIAL_WORDS = (
     "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
     "BEARER", "PAT",
 )
+# Glued compounds the whole-word rule would otherwise miss (Opus delta
+# review r2 MAJOR 1): the substring rule used to catch `apikey`,
+# `authtoken`, `accesstoken` and friends; these explicit compound words
+# keep that coverage. Arbitrary glued names outside this list remain an
+# accepted gap, recorded in the spec.
+CREDENTIAL_COMPOUND_WORDS = (
+    "APIKEY", "AUTHTOKEN", "ACCESSTOKEN", "REFRESHTOKEN", "APPSECRET",
+    "CLIENTSECRET",
+)
 BENIGN_VALUES = ("ollama", "none", "local", "true", "false", "unset")
 _TOKEN_VALUE = re.compile(r"[A-Za-z0-9_.=-]{24,}")
 _UUID_VALUE = re.compile(
@@ -901,7 +910,7 @@ _UUID_VALUE = re.compile(
 
 
 _NAME_WORD_SPLIT = re.compile(r"[^A-Za-z0-9]+")
-_CREDENTIAL_WORD_SET = set(CREDENTIAL_WORDS)
+_CREDENTIAL_WORD_SET = set(CREDENTIAL_WORDS) | set(CREDENTIAL_COMPOUND_WORDS)
 
 
 def _is_credential_name(name):
@@ -910,6 +919,8 @@ def _is_credential_name(name):
     Substring matching false-positives on DISPATCH (PAT), TOKENIZER,
     AUTHOR, MONKEY, HOTKEY, COMPAT and SPATIAL (Opus delta review r1,
     MAJOR 2, verified live); API_KEY, apiKey and AUTH_TOKEN still match.
+    Glued compounds (apikey, authtoken, ...) are explicit compound words,
+    not word-splits (Opus delta review r2, MAJOR 1).
     """
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
     words = {word.upper() for word in _NAME_WORD_SPLIT.split(spaced) if word}
@@ -978,10 +989,17 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
             f"skipped: no readable config at {segments[0][0]}",
         )
     if not found:
+        # Mention configs that exist but could not be parsed, so a broken
+        # file is never reported as silently clean (Opus delta review r2,
+        # MINOR 2).
+        unread = [where for where, entries in segments if entries is None]
+        detail = "no literal credentials in " + "; ".join(readable)
+        if unread:
+            detail += " (could not read: " + ", ".join(unread) + ")"
         return CheckResult(
             "config-credentials",
             PASS,
-            "no literal credentials in " + "; ".join(readable),
+            detail,
         )
     return CheckResult(
         "config-credentials",

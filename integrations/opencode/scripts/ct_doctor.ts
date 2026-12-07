@@ -1124,6 +1124,11 @@ const CREDENTIAL_SHAPES = [
 const CREDENTIAL_WORDS = [
   'KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL', 'AUTH',
   'BEARER', 'PAT',
+  // Glued compounds the whole-word rule would otherwise miss (Opus delta
+  // review r2 MAJOR 1); arbitrary glued names outside this list remain an
+  // accepted gap, recorded in the spec.
+  'APIKEY', 'AUTHTOKEN', 'ACCESSTOKEN', 'REFRESHTOKEN', 'APPSECRET',
+  'CLIENTSECRET',
 ];
 const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
 // `{env:VAR}` (brace form, no `$`) is OpenCode's native env-reference

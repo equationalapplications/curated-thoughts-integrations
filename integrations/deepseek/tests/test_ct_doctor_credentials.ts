@@ -46,7 +46,7 @@ describe('config-credentials', () => {
   it('stays clean on names that merely contain a credential word', () => {
     // Whole-word token rule (Opus delta review r1 MAJOR 2).
     const benign = 'Qz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5';
-    const body = ['DISPATCH_MODEL', 'tokenizer', 'author', 'monkey', 'hotkey', 'compat', 'spatial']
+    const body = ['DISPATCH_MODEL', 'tokenizer', 'author', 'monkey', 'hotkey', 'compat', 'spatial', 'hockey']
       .map((n) => '      ' + n + ': "' + benign + '"')
       .join('\n');
     const r = run('mcp_servers:\n  model-hub:\n    env:\n' + body + '\n');
@@ -54,10 +54,10 @@ describe('config-credentials', () => {
   });
 
   it('still warns on compound credential names', () => {
-    const r = run(
-      'mcp_servers:\n  hub:\n    env:\n'
-      + '      apiKey: "' + SECRET + '"\n      AUTH-TOKEN: "' + SECRET + '"\n',
-    );
+    // Glued compounds included per Opus delta review r2 MAJOR 1.
+    const names = ['apiKey', 'AUTH-TOKEN', 'authtoken', 'OPENAI_APIKEY'];
+    const body = names.map((n) => '      ' + n + ': "' + SECRET + '"').join('\n');
+    const r = run('mcp_servers:\n  hub:\n    env:\n' + body + '\n');
     expect(r.status).toBe(WARN);
   });
 
