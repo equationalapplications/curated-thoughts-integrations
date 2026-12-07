@@ -340,6 +340,41 @@ class RedactionTests(CliTestCase):
                     self.assertIn(key_name, out)
 
 
+    def test_name_overlapping_default_is_still_withheld(self):
+        # T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP
+        # withholding names that leak windows of the default text —
+        # my_demo_key is lowercase so the 4-char window leak scan is
+        # load-bearing: it shares the window "demo" with the default, so
+        # the name stays withheld even though withholding now keys on the
+        # default text rather than the whole reference.
+        self.write(
+            'mcp_servers:\n  hub:\n    env:\n'
+            '      my_demo_key: ${X:-sk-demo...5b4a}\n'
+        )
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        secret = "sk-demo...5b4a"
+        leaked = [i for i in range(len(secret) - 3) if secret[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the default leaked")
+        self.assertIn("name withheld", surfaces)
+
+    def test_same_name_default_form_shows_the_name(self):
+        # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
+        # secret (the default text), not the whole reference — the variable
+        # name is not secret and must stay actionable.
+        self.write(
+            'mcp_servers:\n  hub:\n    env:\n'
+            '      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-sk-env...4aQQ}\n'
+        )
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        self.assertIn("OPENROUTER_API_KEY", surfaces)
+        self.assertNotIn("name withheld", surfaces)
+        self.assertNotIn("sk-env...4aQQ", surfaces)
+
+
 class ExitCodeTests(CliTestCase):
     def test_warn_only_run_exits_2(self):
         self.write(mcp_env_config("OPENROUTER_API_KEY", OPENROUTER_FAKE))
@@ -453,39 +488,6 @@ class ExitCodeTests(CliTestCase):
         )
         result = self.check()
         self.assertEqual(result.status, ct_doctor.WARN)
-
-    def test_name_overlapping_default_is_still_withheld(self):
-        # T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP
-        # withholding names that leak windows of the default text —
-        # SK_DEMO shares the window "demo" with the default, so the name
-        # stays withheld even though withholding now keys on the default
-        # text rather than the whole reference.
-        self.write(
-            'mcp_servers:\n  hub:\n    env:\n'
-            '      my_demo_key: ${X:-sk-demo...5b4a}\n'
-        )
-        result = self.check()
-        self.assertEqual(result.status, ct_doctor.WARN)
-        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
-        secret = "sk-demo...5b4a"
-        leaked = [i for i in range(len(secret) - 3) if secret[i : i + 4] in surfaces]
-        self.assertEqual(leaked, [], "window(s) of the default leaked")
-        self.assertIn("name withheld", surfaces)
-
-    def test_same_name_default_form_shows_the_name(self):
-        # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
-        # secret (the default text), not the whole reference — the variable
-        # name is not secret and must stay actionable.
-        self.write(
-            'mcp_servers:\n  hub:\n    env:\n'
-            '      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-sk-env...4aQQ}\n'
-        )
-        result = self.check()
-        self.assertEqual(result.status, ct_doctor.WARN)
-        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
-        self.assertIn("OPENROUTER_API_KEY", surfaces)
-        self.assertNotIn("name withheld", surfaces)
-        self.assertNotIn("sk-env...4aQQ", surfaces)
 
     def test_quoted_yaml_escapes_are_decoded(self):
         # CodeRabbit review r4: detection and redaction compare the value

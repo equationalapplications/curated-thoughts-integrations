@@ -51,9 +51,10 @@ class ConfigCredentialsTestCase(unittest.TestCase):
     def test_name_overlapping_default_is_still_withheld(self):
         # T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP
         # withholding names that leak windows of the default text —
-        # SK_DEMO shares the window "demo" with the default, so the name
-        # stays withheld even though withholding now keys on the default
-        # text rather than the whole reference.
+        # my_demo_key is lowercase so the 4-char window leak scan is
+        # load-bearing: it shares the window "demo" with the default, so
+        # the name stays withheld even though withholding now keys on the
+        # default text rather than the whole reference.
         result = self.check(
             {"mcpServers": {"curated-thoughts": {"env": {
                 "my_demo_key": "${X:-sk-demo...5b4a}",
