@@ -1134,7 +1134,7 @@ const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
 // `{env:VAR}` (brace form, no `$`) is OpenCode's native env-reference
 // form — accepted as clean, and the remediation hint names it (spec,
 // "Implementation departures recorded").
-const CLEAN_ENV_REF = /^(?:\$\{(?:env:)?|\{env:)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
+const CLEAN_ENV_REF = /^(?:\$\{(?:env[.:])?|\{env:)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
 const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
 const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 

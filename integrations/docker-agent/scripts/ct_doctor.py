@@ -1182,12 +1182,12 @@ def _sidecar_env_route(cwd=None):
 # (CodeRabbit review: compact quoted flow mappings reported PASS).
 _YAML_SCALAR_PAIR_BLOCK = re.compile(
     r"""^\s*(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:[ \t]+"""
-    r"""("[^"\n]*"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)""",
+    r"""("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)""",
     re.M,
 )
 _YAML_SCALAR_PAIR_FLOW = re.compile(
     r"""[{,]\s*['"]?([A-Za-z0-9_.-]+)['"]?[ \t]*:[ \t]*"""
-    r"""("[^"\n]*"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)""",
+    r"""("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)""",
 )
 _YAML_SCALAR_PAIRS = (_YAML_SCALAR_PAIR_BLOCK, _YAML_SCALAR_PAIR_FLOW)
 
@@ -1230,7 +1230,14 @@ def _decode_yaml_double_quoted(inner):
             or (esc[0] == "u" and len(esc) == 5)
             or (esc[0] == "U" and len(esc) == 9)
         ):
-            out.append(chr(int(esc[1:], 16)))
+            # A complete but out-of-range form (\U12345678) stays raw:
+            # chr() would raise ValueError and abort the whole run
+            # (CodeRabbit review, 2026-12-07).
+            cp = int(esc[1:], 16)
+            if cp <= 0x10FFFF:
+                out.append(chr(cp))
+            else:
+                out.append(m.group(0))
         else:
             out.append(_YAML_ESCAPE_MAP.get(esc, m.group(0)))
         i += 1 + len(esc)

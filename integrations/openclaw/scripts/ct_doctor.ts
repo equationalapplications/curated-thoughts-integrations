@@ -1122,7 +1122,7 @@ const CREDENTIAL_WORDS = [
   'CLIENTSECRET',
 ];
 const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
-const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
+const CLEAN_ENV_REF = /^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
 const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
 const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 

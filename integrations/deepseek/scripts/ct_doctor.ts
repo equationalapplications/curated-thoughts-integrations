@@ -822,7 +822,7 @@ const CREDENTIAL_WORDS = [
   'CLIENTSECRET',
 ];
 const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
-const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
+const CLEAN_ENV_REF = /^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
 const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
 const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -879,7 +879,7 @@ function _credentialValueShape(name: string, value: string): boolean {
 /** [server key | null, entry name, value] */
 type CredentialEntry = [string | null, string, string];
 
-const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("[^"]*"|'[^']*'|\\$\\{[^}]*\\}|[^,}#]*)`;
+const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|'[^']*'|\\$\\{[^}]*\\}|[^,}#]*)`;
 
 
 const YAML_ESCAPES = new Map<string, string>([
@@ -918,7 +918,11 @@ function _decodeYamlDoubleQuoted(inner: string): string {
         || (c === 'u' && g1.length === 5)
         || (c === 'U' && g1.length === 9)
       ) {
-        return String.fromCodePoint(parseInt(g1.slice(1), 16));
+        // A complete but out-of-range form (\U12345678) stays raw:
+        // fromCodePoint would throw RangeError and abort the whole run
+        // (CodeRabbit review, 2026-12-07).
+        const cp = parseInt(g1.slice(1), 16);
+        return cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
       }
       return YAML_ESCAPES.get(c) ?? m;
     },
@@ -997,7 +1001,7 @@ function _yamlCredentialEntries(text: string): CredentialEntry[] {
       }
     }
     const pairs = _flowPairs(stripped);
-    const m = /^(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s+("[^"]*"|'[^']*'|.*?)(?:\s+#.*)?$/
+    const m = /^(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s+("(?:[^"\\]|\\.)*"|'[^']*'|.*?)(?:\s+#.*)?$/
       .exec(stripped);
     if (m) pairs.push([m[1], m[2]]);
     for (const [name, value] of pairs) {

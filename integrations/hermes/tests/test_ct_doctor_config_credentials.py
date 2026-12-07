@@ -469,6 +469,30 @@ class ExitCodeTests(CliTestCase):
         leaked = [i for i in range(len(decoded) - 3) if decoded[i : i + 4] in surfaces]
         self.assertEqual(leaked, [], "window(s) of the decoded value leaked")
 
+    def test_escape_decode_is_load_bearing(self):
+        # CodeRabbit wave 2026-12-07: a fixture that only takes the
+        # token-shaped branch AFTER \x54 decodes — the raw text carries a
+        # backslash, so it is not token-shaped if decoding is removed.
+        escaped = '"\\x54' + PLANTED[1:] + '"'
+        self.write("mcp_servers:\n  hub:\n    env:\n      API_KEY: " + escaped + "\n")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_out_of_range_unicode_escape_does_not_abort(self):
+        # CodeRabbit wave 2026-12-07: a complete \U12345678 form exceeds
+        # the Unicode range; it stays raw instead of raising ValueError.
+        self.write('mcp_servers:\n  hub:\n    env:\n      API_KEY: "C:\\U12345678\\reports"\n')
+        result = self.check()
+        self.assertIsNotNone(result)
+
+    def test_escaped_quote_value_is_read_complete(self):
+        # CodeRabbit wave 2026-12-07: an escaped quote must not terminate
+        # the scan early; the entry's value is YAML's full decoded value.
+        self.write('mcp_servers:\n  hub:\n    env:\n      CMD: "echo \\"hi\\" && wait"\n')
+        entries = ct_doctor._config_credential_entries()
+        values = [v for _, pairs in entries for _, _, v in pairs or []]
+        self.assertIn('echo "hi" && wait', values)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1581,7 +1581,7 @@ def _ct_entry_lines(text):
     return body
 
 
-_YAML_PAIR = r"['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*:\s*(\"[^\"]*\"|'[^']*'|\$\{[^}]*\}|[^,}#]*)"
+_YAML_PAIR = r"['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*:\s*(\"(?:[^\"\\\n]|\\.)*\"|'[^']*'|\$\{[^}]*\}|[^,}#]*)"
 
 
 _YAML_ESCAPE_MAP = {
@@ -1622,7 +1622,14 @@ def _decode_yaml_double_quoted(inner):
             or (esc[0] == "u" and len(esc) == 5)
             or (esc[0] == "U" and len(esc) == 9)
         ):
-            out.append(chr(int(esc[1:], 16)))
+            # A complete but out-of-range form (\U12345678) stays raw:
+            # chr() would raise ValueError and abort the whole run
+            # (CodeRabbit review, 2026-12-07).
+            cp = int(esc[1:], 16)
+            if cp <= 0x10FFFF:
+                out.append(chr(cp))
+            else:
+                out.append(m.group(0))
         else:
             out.append(_YAML_ESCAPE_MAP.get(esc, m.group(0)))
         i += 1 + len(esc)

@@ -180,6 +180,20 @@ describe('config-credentials', () => {
     expect(r.status).toBe(PASS);
   });
 
+  it('warns when a ${env.VAR:-default} dot-form default is credential-shaped', () => {
+    // CodeRabbit wave 2026-12-07: the dot form is the same reference
+    // spelling as ${env:VAR:-default}; its default is evaluated alike.
+    const value = '${env.API_KEY:-exa123456789012345678901234}';
+    const r = run('opencode.json', { DISPATCH_MODEL: value });
+    expect(r.status).toBe(WARN);
+  });
+
+  it('passes a ${env.VAR:-default} dot-form with a benign default', () => {
+    const value = '${env.API_KEY:-ollama}';
+    const r = run('opencode.json', { DISPATCH_MODEL: value });
+    expect(r.status).toBe(PASS);
+  });
+
 
   it('withholds labels against any detected value', () => {
     // CodeRabbit review r4 MAJOR: one entry's name can embed a window of

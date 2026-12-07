@@ -177,6 +177,30 @@ describe('config-credentials', () => {
     expect(leaked).toEqual([]);
   });
 
+  it('keeps the escape test load-bearing on decoding', () => {
+    // CodeRabbit wave 2026-12-07: a fixture that only takes the
+    // token-shaped branch AFTER \\x54 decodes (the raw text carries a
+    // backslash, so it is not token-shaped without decoding).
+    const escaped = '"\\x54' + SECRET.slice(1) + '"';
+    const r = run('mcp_servers:\n  hub:\n    env:\n      API_KEY: ' + escaped + '\n');
+    expect(r.status).toBe(WARN);
+  });
+
+  it('keeps an out-of-range \\U escape from aborting the run', () => {
+    // CodeRabbit wave 2026-12-07: a complete \\U12345678 form exceeds the
+    // Unicode range; it stays raw instead of throwing RangeError.
+    const r = run('mcp_servers:\n  hub:\n    env:\n      API_KEY: "C:\\U12345678\\reports"\n');
+    expect(r).toBeTruthy();
+  });
+
+  it('evaluates ${env.VAR:-default} dot-form defaults', () => {
+    // CodeRabbit wave 2026-12-07: the dot form matches the py ports.
+    const r = run(
+      'mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: ${env.OPENROUTER_API_KEY:-sk-env...4aQQ}\n',
+    );
+    expect(r.status).toBe(WARN);
+  });
+
   it('passes when there is no config', () => {
     expect(checkConfigCredentials({ HERMES_CONFIG: config }).status).toBe(PASS);
   });
