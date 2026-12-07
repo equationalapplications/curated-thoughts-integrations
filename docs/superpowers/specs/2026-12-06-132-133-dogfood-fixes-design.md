@@ -90,9 +90,10 @@ For each credential-bearing entry (config path + key name + value), strip
 quotes, then:
 
 - Clean (never warn) when the value: is empty; matches the placeholder form
-  `^\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$` — `${VAR}`, the bash-default
-  `${VAR:-default}`, and Hermes's `${env:VAR}` form (existing `_ENV_REF`
-  accepts the `env:` prefix) all count as clean placeholder forms — WITH
+  `^\$\{(env[.:])?[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$` — `${VAR}`, the bash-default
+  `${VAR:-default}`, and Hermes's `${env:VAR}` / Docker Agent's `${env.VAR}`
+  forms (existing `_ENV_REF` accepts the `env:` and `env.` prefixes) all count
+  as clean placeholder forms — WITH
   the r3 amendment (CodeRabbit review r3 MAJOR): a `:-default` form is
   only as clean as its default text. The inner variable name and the
   default go through the same name-word and shape rules as a literal

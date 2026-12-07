@@ -161,12 +161,17 @@ class ConfigCredentialsTestCase(unittest.TestCase):
 
 
     def test_config_read_in_full_beyond_256k(self):
-        # Opus delta review r3 MINOR 6: ~/.claude.json often grows past the
-        # default 256 KiB read limit; a key planted past it must still warn.
+        # Opus r4 MAJOR 1: the 256 KiB full-read fix targets the project
+        # .mcp.json, not the user config (b5535f1 caps that read at 64 MiB,
+        # so an oversized user config correctly surfaces as unread). Plant
+        # the key past the default limit in <cwd>/.mcp.json.
         env = {"OPENAI_API_KEY": PLANTED}
         body = {"pad": "x" * (300 * 1024), "mcpServers": {"hub": {"env": env}}}
-        self.config.write_text(json.dumps(body), encoding="utf-8")
-        result = ct_doctor.check_config_credentials()
+        with tempfile.TemporaryDirectory(prefix="ct-cc-256k-") as proj:
+            (Path(proj) / ".mcp.json").write_text(
+                json.dumps(body), encoding="utf-8"
+            )
+            result = ct_doctor.check_config_credentials(cwd=proj)
         self.assertEqual(result.status, ct_doctor.WARN)
 
     def test_unparsed_project_file_shown_on_warn(self):

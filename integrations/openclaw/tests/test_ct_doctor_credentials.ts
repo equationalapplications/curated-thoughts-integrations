@@ -33,6 +33,17 @@ function run(env: Record<string, string>) {
   return checkConfigCredentials({ OPENCLAW_CONFIG_PATH: config });
 }
 
+
+// Same surface the CLI renders for human output (ct_doctor.ts main()).
+function human(r: { status: string; name: string; detail: string; hint?: string }) {
+  return `[${r.status}] ${r.name}: ${r.detail}` + (r.hint ? `\n       fix: ${r.hint}` : '');
+}
+
+function leakedWindows(value: string, surfaces: string) {
+  return Array.from({ length: value.length - 3 }, (_, i) => i)
+    .filter((i) => surfaces.includes(value.slice(i, i + 4)));
+}
+
 describe('config-credentials', () => {
   it('warns on a literal without leaking the value', () => {
     const r = run({ SERVICE_TOKEN: SECRET });
@@ -45,9 +56,10 @@ describe('config-credentials', () => {
     expect(out).not.toContain('TESTFAKE');
     expect(out).toContain(jsonPath);
     expect(out).toContain('SERVICE_TOKEN (MCP server curated-thoughts)');
-    // Spec redaction rule: no 4-character window of the secret anywhere.
-    const leaked = Array.from({ length: SECRET.length - 3 }, (_, i) => i)
-      .filter((i) => out.includes(SECRET.slice(i, i + 4)));
+    // Spec redaction rule: no 4-character window of the secret anywhere,
+    // on the JSON surface AND the rendered human surface.
+    const surfaces = JSON.stringify(r) + human(r);
+    const leaked = leakedWindows(SECRET, surfaces);
     expect(leaked).toEqual([]);
   });
 
@@ -161,11 +173,10 @@ describe('config-credentials', () => {
     const vars = { API_KEY: 'TOKEN_AXT9f8e7d6c5b4a12345678', TOKEN_A: 'ghp_ZYXWVUTSRQPONMLKJIHG' };
     const r = run({ ...vars });
     expect(r.status).toBe(WARN);
-    const out = JSON.stringify(r) + (r.detail || '');
+    // No window of either detected value on JSON or rendered human output.
+    const out = JSON.stringify(r) + human(r);
     for (const value of ['TOKEN_AXT9f8e7d6c5b4a12345678', 'ghp_ZYXWVUTSRQPONMLKJIHG']) {
-      const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
-        .filter((i) => out.includes(value.slice(i, i + 4)));
-      expect(leaked).toEqual([]);
+      expect(leakedWindows(value, out)).toEqual([]);
     }
   });
 

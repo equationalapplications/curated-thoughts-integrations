@@ -57,6 +57,12 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         result = self.check(f"hook: {{api_key: {PLANTED}}}\n")
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_literal_key_in_compact_quoted_flow_mapping_warns(self):
+        # CodeRabbit review: JSON-style flow mappings need no space after
+        # the colon; the drop-in must still warn on `env: {"KEY":"..."}`.
+        result = self.check(f'env: {{"OPENAI_API_KEY":"{PLANTED}"}}\n')
+        self.assertEqual(result.status, ct_doctor.WARN)
+
     def test_placeholder_is_clean(self):
         result = self.check(env_block("${OPENAI_API_KEY}"))
         self.assertEqual(result.status, ct_doctor.PASS)

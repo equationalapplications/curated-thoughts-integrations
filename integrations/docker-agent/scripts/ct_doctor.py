@@ -1176,11 +1176,20 @@ def _sidecar_env_route(cwd=None):
     return None
 
 
-_YAML_SCALAR_PAIR = re.compile(
-    r"(?:^\s*(?:-\s+)?|[{,]\s*)['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:[ \t]+"
-    r"(\"[^\"\n]*\"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)",
+# Block/line-start scalars keep the mandatory space after the colon
+# (YAML requires it there); inside a flow mapping ({ or , context) JSON
+# syntax allows none, so `env: {"OPENAI_API_KEY":"..."}` must match too
+# (CodeRabbit review: compact quoted flow mappings reported PASS).
+_YAML_SCALAR_PAIR_BLOCK = re.compile(
+    r"""^\s*(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:[ \t]+"""
+    r"""("[^"\n]*"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)""",
     re.M,
 )
+_YAML_SCALAR_PAIR_FLOW = re.compile(
+    r"""[{,]\s*['"]?([A-Za-z0-9_.-]+)['"]?[ \t]*:[ \t]*"""
+    r"""("[^"\n]*"|'[^'\n]*'|\$\{[^}]*\}|[^,{}#\s][^,}#\n]*)""",
+)
+_YAML_SCALAR_PAIRS = (_YAML_SCALAR_PAIR_BLOCK, _YAML_SCALAR_PAIR_FLOW)
 
 
 _YAML_ESCAPE_MAP = {
@@ -1242,15 +1251,16 @@ def _config_credential_entries(cwd=None):
     if text is None:
         return [(str(DROPIN_PATH), None)]
     entries = []
-    for name, value in _YAML_SCALAR_PAIR.findall(text):
-        value = value.strip()
-        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
-            inner = value[1:-1]
-            if value[0] == "'":
-                value = inner.replace("''", "'")
-            else:
-                value = _decode_yaml_double_quoted(inner)
-        entries.append((None, name, value))
+    for pair_re in _YAML_SCALAR_PAIRS:
+        for name, value in pair_re.findall(text):
+            value = value.strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                inner = value[1:-1]
+                if value[0] == "'":
+                    value = inner.replace("''", "'")
+                else:
+                    value = _decode_yaml_double_quoted(inner)
+            entries.append((None, name, value))
     entries.extend(_block_scalar_pairs(text))
     return [(str(DROPIN_PATH), entries)]
 
