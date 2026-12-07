@@ -90,6 +90,19 @@ describe('config-credentials', () => {
     expect(leaked).toEqual([]);
   });
 
+  it('withholds the name on a partial window overlap', () => {
+    // Opus delta review r3 MAJOR 1: a name that merely SHARES a
+    // 4-character window with the value (API_TOKEN vs sk_TOKE...) is
+    // withheld too — printing it would emit windows of the secret.
+    const value = 'sk_TOKE9f8e7d6c5b4aOKENzz';
+    const r = run('opencode.json', { API_TOKEN: value });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain('API_TOKEN');
+    const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(value.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
   it('warns on a key that exists only in opencode.json when both globals exist', () => {
     // CodeRabbit review r2: OpenCode deep-merges both global files; a key
     // present only in opencode.json stays active and must be scanned.

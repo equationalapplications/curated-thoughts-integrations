@@ -147,6 +147,38 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
         self.assertEqual(leaked, [], "window(s) of the value leaked via the name")
 
+    def test_partial_name_value_overlap_is_withheld(self):
+        # Opus delta review r3 MAJOR 1: a name that merely SHARES a
+        # 4-character window with the value (API_TOKEN vs sk_TOKE...) is
+        # withheld too — printing it would emit windows of the secret.
+        value = "sk_TOKE9f8e7d6c5b4aOKENzz"
+        result = self.check({"mcpServers": {"hub": {"env": {"API_TOKEN": value}}}})
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        self.assertNotIn("API_TOKEN", surfaces)
+        leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the value leaked via the name")
+
+
+    def test_config_read_in_full_beyond_256k(self):
+        # Opus delta review r3 MINOR 6: ~/.claude.json often grows past the
+        # default 256 KiB read limit; a key planted past it must still warn.
+        env = {"OPENAI_API_KEY": PLANTED}
+        body = {"pad": "x" * (300 * 1024), "mcpServers": {"hub": {"env": env}}}
+        self.config.write_text(json.dumps(body), encoding="utf-8")
+        result = ct_doctor.check_config_credentials()
+        self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_unparsed_project_file_shown_on_warn(self):
+        # Opus delta review r3 MINOR 2: the unread note must appear on WARN
+        # too, not only on PASS — a broken sibling file is never silent.
+        self.config.write_text(json.dumps(servers(PLANTED)), encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="ct-mcp-broken-") as proj:
+            (Path(proj) / ".mcp.json").write_text("{ broken", encoding="utf-8")
+            result = ct_doctor.check_config_credentials(cwd=proj)
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("could not read", result.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

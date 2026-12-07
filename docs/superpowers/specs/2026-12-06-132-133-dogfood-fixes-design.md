@@ -138,7 +138,14 @@ and the remediation hint. When the env variable NAME is itself a substring
 of the value (e.g. `SERVICE_TOKEN=SERVICE_TOKEN...`), printing the name
 would leak part of the secret, so the warn names the server and reports the
 variable as `credential-like env var (name withheld)` instead, on every
-port and in both output surfaces (CodeRabbit review r2). The hint must say:
+port and in both output surfaces (CodeRabbit review r2). Opus delta review
+r3 widens this to partial overlaps: when ANY 4-character window of the
+value appears in the env name, the server key, or the config path, that
+field is withheld from the output too (name -> `credential-like env var
+(name withheld)`, server/path -> omitted or `<path withheld>`), since
+printing it would emit windows of the secret. A value shorter than 4
+characters has no full window; substring matching is used instead. The
+hint must say:
 move the value to the host env file, use the port's own placeholder form —
 `"${VAR}"` on Hermes and Claude Code, `"${env.VAR}"` on Docker Agent,
 `"{env:VAR}"` on OpenCode — and rotate the key, because it

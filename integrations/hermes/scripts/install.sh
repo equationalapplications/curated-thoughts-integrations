@@ -331,11 +331,9 @@ check_skill_collisions() {
       if grep -qxF -- "$name" <<<"$shipped"; then
         found=1
         reported+="${path}"$'\n'
+        say "COLLISION (pre-existing, untouched): ${path}"
         if [ "$name" != "${path##*/}" ]; then
-          say "COLLISION (pre-existing, untouched): ${path}"
           say "  (declared frontmatter name: ${name})"
-        else
-          say "COLLISION (pre-existing, untouched): ${path}"
         fi
       fi
     done < <(find -L "${HERMES_HOME}/skills" -name SKILL.md -type f -print0 2>/dev/null)

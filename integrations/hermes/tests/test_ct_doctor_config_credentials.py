@@ -133,6 +133,19 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
         self.assertEqual(leaked, [], "window(s) of the value leaked via the name")
 
+    def test_partial_name_value_overlap_is_withheld(self):
+        # Opus delta review r3 MAJOR 1: a name that merely SHARES a
+        # 4-character window with the value (API_TOKEN vs sk_TOKE...) is
+        # withheld too — printing it would emit windows of the secret.
+        value = "sk_TOKE9f8e7d6c5b4aOKENzz"
+        self.write(f'mcp_servers:\n  alpha:\n    env:\n      API_TOKEN: "{value}"\n')
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        self.assertNotIn("API_TOKEN", surfaces)
+        leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the value leaked via the name")
+
     def test_config_read_in_full(self):
         # CodeRabbit review r2: a truncated read reported clean while the
         # unread tail held a real key.

@@ -949,6 +949,38 @@ def _is_literal_credential(name, value):
     )
 
 
+
+def _text_overlaps_value(text, value):
+    """True if any 4-character window of the value appears in text.
+
+    Printing text next to a suspected secret would emit part of it
+    (Opus delta review r3, MAJOR 1): even a partial name overlap leaks
+    value windows, so anything that overlaps is withheld from output.
+    A value shorter than 4 characters has no full window; substring
+    matching is used instead.
+    """
+    low = value.lower()
+    if len(low) < 4:
+        return low in text.lower()
+    return any(low[i : i + 4] in text.lower() for i in range(len(low) - 3))
+
+
+def _credential_label(name, value, server):
+    """Output label for one found entry that leaks no part of the value.
+
+    The env name and the server key are withheld when either overlaps a
+    4-character window of the value (Opus delta review r3, MAJOR 1;
+    CodeRabbit review r2 covered the whole-name case).
+    """
+    if _text_overlaps_value(name, value):
+        base = "credential-like env var (name withheld)"
+    else:
+        base = name
+    if server and not _text_overlaps_value(server, value):
+        return f"{base} (MCP server {server})"
+    return base
+
+
 def check_config_credentials(brain_paths=None, env=None, cwd=None):
     """No literal credential sits in the host config. WARN-only, read-only.
 
@@ -965,37 +997,38 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
             continue
         readable.append(where)
         labels = []
+        secret_values = []
         for server, name, value in entries:
             if _is_literal_credential(name, value):
-                if name.lower() in value.lower():
-                    # The name is part of the value: printing the name would
-                    # leak a substring of the secret (CodeRabbit review r2).
-                    label = (
-                        f"credential-like env var (name withheld, "
-                        f"MCP server {server})"
-                        if server
-                        else "credential-like env var (name withheld)"
-                    )
-                else:
-                    label = f"{name} (MCP server {server})" if server else name
+                secret_values.append(value)
+                label = _credential_label(name, value, server)
                 if label not in labels:
                     labels.append(label)
         if labels:
-            found.append(f"literal credential in {where}: {', '.join(labels)}")
+            shown = where
+            for value in secret_values:
+                if _text_overlaps_value(where, value):
+                    # The path is output too; withhold it when it overlaps
+                    # a window of the value (Opus delta review r3, MAJOR 1).
+                    shown = "<path withheld>"
+                    break
+            found.append(f"literal credential in {shown}: {', '.join(labels)}")
+    unread = [where for where, entries in segments if entries is None]
     if not readable:
         return CheckResult(
             "config-credentials",
             PASS,
             f"skipped: no readable config at {segments[0][0]}",
         )
+    detail = "; ".join(found)
     if not found:
         # Mention configs that exist but could not be parsed, so a broken
         # file is never reported as silently clean (Opus delta review r2,
-        # MINOR 2).
-        unread = [where for where, entries in segments if entries is None]
+        # MINOR 2) — on WARN as well as PASS (Opus delta review r3, MINOR 2).
         detail = "no literal credentials in " + "; ".join(readable)
-        if unread:
-            detail += " (could not read: " + ", ".join(unread) + ")"
+    if unread:
+        detail += " (could not read: " + ", ".join(unread) + ")"
+    if not found:
         return CheckResult(
             "config-credentials",
             PASS,
@@ -1004,7 +1037,7 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
     return CheckResult(
         "config-credentials",
         WARN,
-        "; ".join(found),
+        detail,
         f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
         f'config with the "{_CREDENTIAL_PLACEHOLDER}" placeholder form, and '
         "rotate the key, because it sat in plaintext.",

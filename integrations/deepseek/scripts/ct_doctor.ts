@@ -953,6 +953,36 @@ function _yamlCredentialEntries(text: string): CredentialEntry[] {
 /** No literal credential sits in the Hermes config. WARN-only, read-only.
  * Output names only the config path, server key and entry name: never any
  * part of a value, nor its length. */
+// True if any 4-character window of the value appears in text. Printing
+// text next to a suspected secret would emit part of it (Opus delta
+// review r3 MAJOR 1); values shorter than 4 characters fall back to
+// substring matching.
+function _textOverlapsValue(text: string, value: string): boolean {
+  const low = value.toLowerCase();
+  if (low.length < 4) return text.toLowerCase().includes(low);
+  for (let i = 0; i <= low.length - 4; i++) {
+    if (text.toLowerCase().includes(low.slice(i, i + 4))) return true;
+  }
+  return false;
+}
+
+// Output label for one found entry that leaks no part of the value: the
+// env name and the server key are withheld when either overlaps a
+// 4-character window of the value (Opus delta review r3 MAJOR 1;
+// CodeRabbit review r2 covered the whole-name case).
+function _credentialLabel(
+  entry: string,
+  value: string,
+  server: string | null | undefined,
+): string {
+  const base = _textOverlapsValue(entry, value)
+    ? 'credential-like env var (name withheld)'
+    : entry;
+  return server && !_textOverlapsValue(server, value)
+    ? `${base} (MCP server ${server})`
+    : base;
+}
+
 export function checkConfigCredentials(
   env: NodeJS.ProcessEnv = process.env,
 ): CheckResult {
@@ -968,23 +998,22 @@ export function checkConfigCredentials(
     return _pass(name, `skipped: no readable config at ${where}`);
   }
   const found = new Set<string>();
+  const secretValues: string[] = [];
   for (const [server, entry, value] of _yamlCredentialEntries(text)) {
     if (_isLiteralCredential(entry, value)) {
-      // Name embedded in the value: printing the name would leak part of
-      // the secret (CodeRabbit review r2).
-      if (value.toLowerCase().includes(entry.toLowerCase())) {
-        found.add(server
-          ? `credential-like env var (name withheld, MCP server ${server})`
-          : 'credential-like env var (name withheld)');
-      } else {
-        found.add(server ? `${entry} (MCP server ${server})` : entry);
-      }
+      secretValues.push(value);
+      found.add(_credentialLabel(entry, value, server));
     }
   }
   if (found.size === 0) return _pass(name, `no literal credentials in ${where}`);
+  // The path is output too; withhold it when it overlaps a window of the
+  // value (Opus delta review r3, MAJOR 1).
+  const shown = secretValues.some((v) => _textOverlapsValue(where, v))
+    ? '<path withheld>'
+    : where;
   return _warn(
     name,
-    `literal credential in ${where}: ${[...found].join(', ')}`,
+    `literal credential in ${shown}: ${[...found].join(', ')}`,
     "Move each value to Hermes's env file, reference it in the config with the "
       + '"${VAR}" placeholder form, and rotate the key, because it sat in plaintext.',
   );

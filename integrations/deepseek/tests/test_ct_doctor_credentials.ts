@@ -76,6 +76,21 @@ describe('config-credentials', () => {
     expect(leaked).toEqual([]);
   });
 
+  it('withholds the name on a partial window overlap', () => {
+    // Opus delta review r3 MAJOR 1: a name that merely SHARES a
+    // 4-character window with the value (API_TOKEN vs sk_TOKE...) is
+    // withheld too — printing it would emit windows of the secret.
+    const value = 'sk_TOKE9f8e7d6c5b4aOKENzz';
+    const r = run(
+      'mcp_servers:\n  hub:\n    env:\n      API_TOKEN: "' + value + '"\n',
+    );
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain('API_TOKEN');
+    const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(value.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
   it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {
     const r = run(
       'mcp_servers:\n  alpha:\n    env:\n'
