@@ -56,7 +56,7 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         # text rather than the whole reference.
         result = self.check(
             {"mcpServers": {"curated-thoughts": {"env": {
-                "SK_DEMO": "${X:-sk-demo...5b4a}",
+                "my_demo_key": "${X:-sk-demo...5b4a}",
             }}}}
         )
         self.assertEqual(result.status, ct_doctor.WARN)
@@ -65,6 +65,21 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         leaked = [i for i in range(len(secret) - 3) if secret[i : i + 4] in surfaces]
         self.assertEqual(leaked, [], "window(s) of the default leaked")
         self.assertIn("name withheld", surfaces)
+
+    def test_projects_key_with_nul_does_not_traceback(self):
+        # T4 3-3 review cycle 2 MINOR 2 + cycle 3 MINOR 2: a projects key
+        # with an embedded NUL raises ValueError inside Path.resolve(); the
+        # guarded fallbacks keep the doctor running instead of aborting.
+        result = self.check({
+            "mcpServers": {"curated-thoughts": {"env": {
+                "my_demo_key": "${X:-sk-demo...5b4a}",
+            }}},
+            "projects": {"a\u0000b": {"mcpServers": {}}},
+        })
+        # No traceback, the check completes, and the detected default still
+        # warns (its name is withheld per the overlap rule).
+        self.assertIsNotNone(result)
+        self.assertEqual(result.status, ct_doctor.WARN)
 
     def test_same_name_default_form_shows_the_name(self):
         # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED

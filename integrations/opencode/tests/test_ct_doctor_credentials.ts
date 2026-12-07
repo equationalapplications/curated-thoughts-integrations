@@ -205,10 +205,21 @@ describe('config-credentials', () => {
     expect(out).not.toContain('sk-env...4aQQ');
   });
 
+  it('shows the name for a padded ${VAR:-default} value (trim parity)', () => {
+    // T4 3-3 review cycle 3, MINOR 1: the withholding site trims before
+    // CLEAN_ENV_REF matching, matching the classifier's raw.trim().
+    const r = run('opencode.json', { OPENROUTER_API_KEY: ' ${OPENROUTER_API_KEY:-sk-env...4aQQ} ' });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '') + (r.hint || '');
+    expect(out).toContain('OPENROUTER_API_KEY');
+    expect(out).not.toContain('name withheld');
+  });
+
   it('still withholds a name that overlaps the default text', () => {
-    // T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP withholding
-    // names that leak windows of the default text ("demo" window).
-    const r = run('opencode.json', { SK_DEMO: '${X:-sk-demo...5b4a}' });
+    // T4 3-3 review cycle 2, MINOR 5 + cycle 3 MINOR 3: the narrowing must
+    // KEEP withholding names that leak windows of the default text, and
+    // the name is lowercase so the leak scan is load-bearing.
+    const r = run('opencode.json', { my_demo_key: '${X:-sk-demo...5b4a}' });
     expect(r.status).toBe(WARN);
     const out = JSON.stringify(r) + (r.detail || '') + (r.hint || '');
     expect(out).toContain('name withheld');

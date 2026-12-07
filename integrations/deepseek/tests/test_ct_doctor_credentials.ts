@@ -218,7 +218,7 @@ describe('config-credentials', () => {
     // T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP withholding
     // names that leak windows of the default text ("demo" window).
     const r = run(
-      'mcp_servers:\n  hub:\n    env:\n      SK_DEMO: ${X:-sk-demo...5b4a}\n',
+      'mcp_servers:\n  hub:\n    env:\n      my_demo_key: ${X:-sk-demo...5b4a}\n',
     );
     expect(r.status).toBe(WARN);
     const out = JSON.stringify(r) + (r.detail || '') + (r.hint || '');

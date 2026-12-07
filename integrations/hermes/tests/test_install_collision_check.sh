@@ -164,6 +164,16 @@ run singlequote
 once singlequote "$S/devops/single-quoted" \
   "10: single-quoted frontmatter name still collides"
 
+# 10c. Quoted name in a CRLF SKILL.md: the whole trailing run (quote + CR)
+# must strip (T4 3-3 cycle 3, MAJOR 1: a dropped `+` in the trim class
+# left one residue char and silently missed the collision).
+S="$TMP/crlf/skills"
+mkdir -p "$S/devops/crlf-quoted"
+printf -- '---\r\nname: "curated-thoughts-ops"\r\ndescription: d\r\n---\r\nbody\r\n' > "$S/devops/crlf-quoted/SKILL.md"
+run crlf
+once crlf "$S/devops/crlf-quoted" \
+  "10c: quoted name in a CRLF SKILL.md still collides"
+
 # 10b. A name merely ending in the letter q is not truncated into a shipped
 # name (regression guard for the same broken concat: the class ate a
 # trailing `q`, so `curated-thoughts-opsq` falsely collided).

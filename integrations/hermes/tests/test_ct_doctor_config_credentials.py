@@ -462,7 +462,7 @@ class ExitCodeTests(CliTestCase):
         # text rather than the whole reference.
         self.write(
             'mcp_servers:\n  hub:\n    env:\n'
-            '      SK_DEMO: ${X:-sk-demo...5b4a}\n'
+            '      my_demo_key: ${X:-sk-demo...5b4a}\n'
         )
         result = self.check()
         self.assertEqual(result.status, ct_doctor.WARN)

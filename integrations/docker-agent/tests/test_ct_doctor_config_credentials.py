@@ -233,7 +233,7 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         # stays withheld even though withholding now keys on the default
         # text rather than the whole reference.
         result = self.check(
-            'env:\n  SK_DEMO: ${X:-sk-demo...5b4a}\n'
+            'env:\n  my_demo_key: ${X:-sk-demo...5b4a}\n'
         )
         self.assertEqual(result.status, ct_doctor.WARN)
         surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"

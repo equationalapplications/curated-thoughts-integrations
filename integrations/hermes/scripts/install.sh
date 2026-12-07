@@ -289,7 +289,7 @@ skill_frontmatter_name() {
       # cycle 1, MINOR 5): `name: x # mine` must match `x`, and a name
       # that becomes empty after the strip still falls back below.
       sub(/[[:space:]]+#.*$/, "")
-      gsub("^[[:space:]\"" q "]+|[[:space:]\"" q "]$", "")
+      gsub("^[[:space:]\"" q "]+|[[:space:]\"" q "]+$", "")
       print
       exit
     }
