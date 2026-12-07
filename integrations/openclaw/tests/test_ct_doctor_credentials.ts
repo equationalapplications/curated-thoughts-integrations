@@ -191,6 +191,19 @@ describe('config-credentials', () => {
     expect(out).not.toContain('sk-env...4aQQ');
   });
 
+  it('still withholds a name that overlaps the default text', () => {
+    // T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP withholding
+    // names that leak windows of the default text ("demo" window).
+    const r = run({ SK_DEMO: '${X:-sk-demo...5b4a}' });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '') + (r.hint || '');
+    expect(out).toContain('name withheld');
+    const secret = 'sk-demo...5b4a';
+    const leaked = Array.from({ length: secret.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(secret.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
+
 
   it('withholds labels against any detected value', () => {
     // CodeRabbit review r4 MAJOR: one entry's name can embed a window of

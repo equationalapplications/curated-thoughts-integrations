@@ -226,6 +226,22 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         )
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_name_overlapping_default_is_still_withheld(self):
+        # T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP
+        # withholding names that leak windows of the default text —
+        # SK_DEMO shares the window "demo" with the default, so the name
+        # stays withheld even though withholding now keys on the default
+        # text rather than the whole reference.
+        result = self.check(
+            'env:\n  SK_DEMO: ${X:-sk-demo...5b4a}\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        secret = "sk-demo...5b4a"
+        leaked = [i for i in range(len(secret) - 3) if secret[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the default leaked")
+        self.assertIn("name withheld", surfaces)
+
     def test_same_name_default_form_shows_the_name(self):
         # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
         # secret (the default text), not the whole reference — the variable

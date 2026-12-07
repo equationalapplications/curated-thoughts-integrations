@@ -1174,14 +1174,14 @@ def _local_scope_entry(data, cwd):
         return None
     try:
         wanted = str(Path(cwd).resolve())
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         wanted = str(Path(cwd))
     for raw_key, project in projects.items():
         if not isinstance(raw_key, str) or not isinstance(project, dict):
             continue
         try:
             key = str(Path(raw_key).resolve())
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             key = raw_key
         if key != wanted:
             continue
@@ -1458,7 +1458,7 @@ def _resolve_project_key(key):
     (T4 3-3 review cycle 1, MINOR 6)."""
     try:
         return Path(key).resolve()
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         return Path(key)
 
 
@@ -1490,7 +1490,7 @@ def _config_credential_entries(cwd=None):
     if isinstance(projects, dict):
         try:
             wanted = effective_cwd.resolve()
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             wanted = effective_cwd
         scopes.extend(
             project

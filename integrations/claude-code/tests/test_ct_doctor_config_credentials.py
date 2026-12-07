@@ -48,6 +48,24 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         result = self.check({"projects": {str(Path.cwd()): servers(PLANTED)}})
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_name_overlapping_default_is_still_withheld(self):
+        # T4 3-3 review cycle 2, MINOR 5: the narrowing must KEEP
+        # withholding names that leak windows of the default text —
+        # SK_DEMO shares the window "demo" with the default, so the name
+        # stays withheld even though withholding now keys on the default
+        # text rather than the whole reference.
+        result = self.check(
+            {"mcpServers": {"curated-thoughts": {"env": {
+                "SK_DEMO": "${X:-sk-demo...5b4a}",
+            }}}}
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        secret = "sk-demo...5b4a"
+        leaked = [i for i in range(len(secret) - 3) if secret[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the default leaked")
+        self.assertIn("name withheld", surfaces)
+
     def test_same_name_default_form_shows_the_name(self):
         # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
         # secret (the default text), not the whole reference — the variable
@@ -245,11 +263,11 @@ class ConfigCredentialsTestCase(unittest.TestCase):
     def test_oversized_user_config_is_not_read_wholesale(self):
         # CodeRabbit review r4 follow-up: the read limit must bound the
         # read itself, not just slice after a full load. T4 3-3 review
-        # cycle 1, MINOR 4: the old fixture wrote ~70 MiB and could not
-        # fail (the result never carries file content). A small patched
-        # limit makes the unread surface reachable fast — past the limit
-        # the JSON parse sees truncated text, so the user config surfaces
-        # as unread while the project segment stays readable.
+        # cycle 2, MAJOR 2: the result cannot distinguish bounded read
+        # from slice-after-load, so the limit transfer is pinned by
+        # asserting `fh.read(limit)` is called with the patched constant,
+        # and the oversized file surfaces as unread while the project
+        # segment stays readable.
         proj = Path(self.config.parent) / "proj"
         proj.mkdir()
         (proj / ".mcp.json").write_text(
@@ -258,10 +276,37 @@ class ConfigCredentialsTestCase(unittest.TestCase):
             }}}}),
             encoding="utf-8",
         )
-        with mock.patch.object(ct_doctor, "_USER_CONFIG_READ_LIMIT", 1024):
+        # setUp patches CLAUDE_CONFIG but does not create the file; write
+        # a real one larger than the patched limit (cycle 1's version
+        # never wrote it, so the missing-file path passed vacuously).
+        self.config.write_text(
+            json.dumps({"mcpServers": {"hub": {"env": {"K": "v"}}},
+                        "pad": "x" * 4096}),
+            encoding="utf-8",
+        )
+        # Path-aware open spy: the user config returns oversized JSON (so
+        # the truncated read is invalid), the project file returns valid
+        # JSON, and every read records the limit it was called with.
+        reads = []
+        user_json = self.config.read_text(encoding="utf-8")
+        proj_json = (proj / ".mcp.json").read_text(encoding="utf-8")
+
+        def open_for(path, *args, **kwargs):
+            data = user_json if str(path).endswith(".claude.json") else proj_json
+            handle = mock.mock_open(read_data=data).return_value
+            handle.read.side_effect = lambda limit=None: (
+                reads.append((str(path), limit)),
+                data[:limit] if limit is not None else data,
+            )[1]
+            return handle
+
+        with mock.patch.object(ct_doctor, "_USER_CONFIG_READ_LIMIT", 1024), \
+                mock.patch("builtins.open", side_effect=open_for):
             result = ct_doctor.check_config_credentials(cwd=str(proj))
+        # The user config is read with exactly the (patched) limit: the
+        # limit transfers into fh.read, pinning the bounded-read contract.
+        self.assertIn((str(self.config), 1024), reads)
         self.assertIn("(could not read:", result.detail)
-        self.assertNotIn("name withheld", result.detail)
 
 
 if __name__ == "__main__":

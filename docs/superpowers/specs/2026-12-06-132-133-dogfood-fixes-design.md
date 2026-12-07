@@ -183,7 +183,11 @@ r3 widens this to partial overlaps: when ANY 4-character window of the
 value appears in the env name, the server key, or the config path, that
 field is withheld from the output too (name -> `credential-like env var
 (name withheld)`, server/path -> omitted or `<path withheld>`), since
-printing it would emit windows of the secret. A value shorter than 4
+printing it would emit windows of the secret. Clarification (T4 3-3
+review cycle 1 MAJOR 1 + cycle 2 MINOR 3): for a `${VAR:-default}` form
+the detected "value" for all withholding comparisons is the classified
+default text only — never the whole reference, whose variable-name
+windows would withhold non-secret names and paths. A value shorter than 4
 characters has no full window; substring matching is used instead. The
 hint must say:
 move the value to the host env file, use the port's own placeholder form —
@@ -232,10 +236,14 @@ Pass 2 adds:
   any depth. For each, extract the `name:` declared in its frontmatter.
   Frontmatter parsing rules (review item 4): parse frontmatter ONLY when
   line 1 of the SKILL.md is exactly `---`; stop at the closing `---`; take
-  the first `name:` line inside that block; strip surrounding whitespace
-  and `'...'` / `"..."` quotes from the value. When the file has no
-  frontmatter or no `name:` line, fall back to the parent directory
-  basename.
+  the first `name:` line inside that block; strip a trailing YAML comment
+  (whitespace + `#` to end of line) before trimming surrounding whitespace
+  and `'...'` / `"..."` quotes from the value (T4 3-3 review cycle 1,
+  MINOR 5). When the file has no frontmatter or no `name:` line, fall back
+  to the parent directory basename. Accepted gap: a quoted value that
+  itself contains ` #` (`name: "a # b"`) truncates at the comment strip —
+  implausible for a skill name, recorded rather than quote-aware parsed
+  (T4 3-3 review cycle 2, MINOR 3).
 - WARN when a local declared name equals a shipped name. The warn prints the
   local path and the declared name and suggests renaming the local skill.
 - Deduplicate Pass 1 and Pass 2 (review item 4): a path already reported by
@@ -315,27 +323,32 @@ update per that port's version_mirror pattern.
 
 INTENT.md scope: integrations repo, doctor and installer are core surfaces;
 this PR adds no new product surface. Correction (T4 3-3 review cycle 1,
-MAJOR 2): this lane is doctor/installer hygiene and is NOT enumerated by
-INTENT.md's numbered rules — no numbered rule names doctor checks or the
-installer. What genuinely applies:
+MAJOR 2; cycle 2 MINOR 4): this lane is doctor/installer hygiene and is
+NOT enumerated by INTENT.md's numbered rules — no numbered rule names
+doctor checks or the installer. Two rules apply BY ANALOGY (both govern
+other surfaces, not this one):
 
 - Rule 7 ("Integrations never write to the brain, and only use CT's
-  commands"), read-only posture: the check is WARN-only and writes nothing;
+  commands") is scoped to the brain (INTENT.md:179-200); its read-only
+  posture is the analogy: the check is WARN-only and writes nothing, and
   the installer collision scan warns and never moves, renames or deletes —
-  the sha256 never-modify test pins it.
-- Rule 4 ("Failing quietly beats failing the session"): a malformed config
-  value must degrade one diagnostic, never abort the doctor run — the
-  escape-decode range guards and the guarded `Path.resolve()` exist for
-  exactly this rule.
+  the sha256 never-modify test pins that contract, which is this lane's
+  own, not a restatement of the rule.
+- Rule 4 ("Failing quietly beats failing the session", INTENT.md:148) is
+  scoped to CT calls inside an agent session; by analogy, a malformed
+  config value must degrade one diagnostic, never abort the doctor run —
+  the escape-decode range guards and the guarded `Path.resolve()` exist
+  for exactly that.
 - The **Dogfood** principle (INTENT.md glossary, not a rule): the lane
   exists because the 2026-12-06 dogfood install planted a literal
   credential in a config env block (c1-verdict.md, finding 1); the check
   catches that exact shape.
 - Six-port parity and deterministic detection are this lane's own
-  engineering requirements (owner-directed, msgs 1579264024481235046 and
-  1579270580178395227), enforced by the REGIONED byte-identity gate for the
-  shared doctor core and per-port mirrors for the rest — they are not
-  INTENT.md rules and are no longer cited as such.
+  engineering requirements (owner-directed in Discord chat: msgs
+  1579264024481235046 and 1579270580178395227 — chat-only references, not
+  verifiable from this repo), enforced by the REGIONED byte-identity gate
+  for the shared doctor core and per-port mirrors for the rest — they are
+  not INTENT.md rules and are no longer cited as such.
 
 Kurt's redaction and false-positive
 rules from msgs 1579264024481235046, 1579265869161173023 and

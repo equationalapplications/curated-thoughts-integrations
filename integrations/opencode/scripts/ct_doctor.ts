@@ -1268,7 +1268,9 @@ export function checkConfigCredentials(
       // The detected secret in a `${VAR:-default}` form is the default
       // text; withholding on the whole reference would withhold names
       // on the variable name's windows (T4 3-3 review cycle 1, MAJOR 1).
-      const ref = value.match(CLEAN_ENV_REF);
+      // trim() matches the classifier, which tests the trimmed value
+      // (T4 3-3 review cycle 2, MINOR 1).
+      const ref = value.trim().match(CLEAN_ENV_REF);
       secretValues.push(ref && ref[2] ? ref[2] : value);
       hits.push(entry);
     }

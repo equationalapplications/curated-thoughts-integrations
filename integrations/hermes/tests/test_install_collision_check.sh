@@ -156,4 +156,24 @@ run comment
 once comment "$S/devops/renamed-skill2" \
   "9: frontmatter name with trailing comment still collides"
 
+# 10. Single-quoted frontmatter names still strip (T4 3-3 cycle 2, MAJOR 1:
+# a broken gsub concat ate the awk q variable and left quotes in the name).
+S="$TMP/singlequote/skills"
+skill "$S/devops/single-quoted" "'curated-thoughts-ops'"
+run singlequote
+once singlequote "$S/devops/single-quoted" \
+  "10: single-quoted frontmatter name still collides"
+
+# 10b. A name merely ending in the letter q is not truncated into a shipped
+# name (regression guard for the same broken concat: the class ate a
+# trailing `q`, so `curated-thoughts-opsq` falsely collided).
+S="$TMP/qtail/skills"
+skill "$S/devops/qtail-holder" 'curated-thoughts-opsq'
+run qtail
+if grep -qF -- "qtail-holder" "$TMP/qtail.col"; then
+  bad "10b: benign name 'curated-thoughts-opsq' falsely collided"
+else
+  ok "10b: name ending in q does not collide with the shipped name"
+fi
+
 exit "$fail"
