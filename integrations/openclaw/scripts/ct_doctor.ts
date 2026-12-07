@@ -1122,7 +1122,7 @@ const CREDENTIAL_WORDS = [
   'CLIENTSECRET',
 ];
 const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
-const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$/;
+const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
 const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
 const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -1144,9 +1144,17 @@ function _isCredentialName(name: string): boolean {
 /** True when `raw`, configured under `name`, looks like a literal key. */
 function _isLiteralCredential(name: string, raw: string): boolean {
   const value = raw.trim();
+  const ref = value.match(CLEAN_ENV_REF);
+  if (ref) {
+    // `${VAR}` / `{env:VAR}` are clean references. A `:-default` form is
+    // only as clean as its default text (CodeRabbit review r3 MAJOR):
+    // the inner name and the default go through the same rules as a
+    // literal pair.
+    if (!ref[2]) return false;
+    return _isLiteralCredential(ref[1], ref[2]);
+  }
   if (
     !value
-    || CLEAN_ENV_REF.test(value)
     || BENIGN_VALUES.includes(value.toLowerCase())
     || value.includes('://')
     || value.startsWith('/')

@@ -121,7 +121,11 @@ manifest > "$TMP/after.sha"
 # self-collision: exclusion compares resolved paths (CodeRabbit review r2).
 H="$TMP/alias"
 run alias
-ln -s "$H/plugins/curated-thoughts/skills" "$H/skills/plugin-link"
+# Scenario 7 (CodeRabbit review r3): the alias parent must exist and the
+# link creation must succeed, or this scenario silently tests nothing.
+mkdir -p "$H/skills"
+ln -s "$H/plugins/curated-thoughts/skills" "$H/skills/plugin-link" \
+  || bad "7: alias symlink creation failed; scenario not exercised"
 run alias
 if grep -qE 'COLLISION|plugin-link' "$TMP/alias.col"; then
   bad "7: symlinked destination alias flagged as a collision"

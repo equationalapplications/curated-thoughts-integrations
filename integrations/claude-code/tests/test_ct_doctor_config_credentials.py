@@ -179,6 +179,36 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         self.assertEqual(result.status, ct_doctor.WARN)
         self.assertIn("could not read", result.detail)
 
+    def test_default_ref_with_secret_default_warns(self):
+        # CodeRabbit review r3 MAJOR: ${VAR:-default} is only as clean as
+        # its default text — the inner name and default go through the same
+        # rules as a literal pair.
+        value = "exa123456789012345678901234"
+        result = self.check(
+            {"mcpServers": {"hub": {"env": {"DISPATCH_MODEL": f"${{API_KEY:-{value}}}"}}}}
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the default leaked")
+
+    def test_default_ref_with_benign_default_stays_clean(self):
+        value = "ollama"
+        result = self.check(
+            {"mcpServers": {"hub": {"env": {"DISPATCH_MODEL": f"${{API_KEY:-{value}}}"}}}}
+        )
+        self.assertEqual(result.status, ct_doctor.PASS)
+
+    def test_missing_user_config_still_scans_project_file(self):
+        # CodeRabbit review r3: an unavailable user config must not swallow
+        # the project scan — the skipped-PASS may not hide a project key.
+        with tempfile.TemporaryDirectory(prefix="ct-mcp-only-") as proj:
+            (Path(proj) / ".mcp.json").write_text(
+                json.dumps(servers(PLANTED)), encoding="utf-8"
+            )
+            result = ct_doctor.check_config_credentials(cwd=proj)
+        self.assertEqual(result.status, ct_doctor.WARN)
+
 
 if __name__ == "__main__":
     unittest.main()

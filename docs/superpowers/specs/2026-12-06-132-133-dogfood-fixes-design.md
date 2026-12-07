@@ -92,7 +92,12 @@ quotes, then:
 - Clean (never warn) when the value: is empty; matches the placeholder form
   `^\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$` — `${VAR}`, the bash-default
   `${VAR:-default}`, and Hermes's `${env:VAR}` form (existing `_ENV_REF`
-  accepts the `env:` prefix) all count as clean placeholder forms; is one of
+  accepts the `env:` prefix) all count as clean placeholder forms — WITH
+  the r3 amendment (CodeRabbit review r3 MAJOR): a `:-default` form is
+  only as clean as its default text. The inner variable name and the
+  default go through the same name-word and shape rules as a literal
+  pair, so `${API_KEY:-sk-...}` fires. A bare `${VAR}` (no default) stays
+  clean; is one of
   the benign tokens `ollama`, `none`, `local`, `true`, `false`, `unset`
   (case-insensitive); contains `://` (a URL); or starts with `/` or `~`
   (a path).
@@ -154,7 +159,12 @@ Tests must pin this on every port: plant a fake secret, run the check, and
 assert that no substring of the fake secret (any 4-character window)
 appears in stdout and in the JSON — including the human (non-JSON) output
 on the Python ports, where the CLI renders both (Opus delta review r1,
-MINOR 7).
+MINOR 7). Scope of the window scan (CodeRabbit review r3, MINOR): it
+covers every value-derived output field — labels, detail lines, JSON
+values. The static remediation hint is fixed boilerplate identical for
+every finding and carries no secret-derived content; the scan includes it
+anyway (defense in depth), so a planted fixture must avoid windows that
+collide with hint words — fixture choice, not an output exemption.
 
 ### Exit-code parity (review item 3, verified on origin/main 831ed71)
 
@@ -293,8 +303,12 @@ word.
   generic `${VAR}` hint text; its clean-placeholder set also accepts the
   brace form. Owner-flagged and agreed in-lane (msg 1579264024481235046
   thread, implementation report).
-- The installer collision scan never needs a `DEST_DIR` skip: `find`
-  walks `${HERMES_HOME}/skills` and `DEST_DIR`
-  (`${HERMES_HOME}/plugins/${PLUGIN_NAME}`) is never under it, so a
-  claimed skip branch there was dead code and was removed (Opus delta
-  review r1, MINOR 4); CHANGELOG wording corrected to match.
+- The installer collision scan needs no unconditional `DEST_DIR` skip in
+  the scan itself: `find` walks `${HERMES_HOME}/skills` and `DEST_DIR`
+  (`${HERMES_HOME}/plugins/${PLUGIN_NAME}`) is never directly under it, so
+  a claimed skip branch there was dead code and was removed (Opus delta
+  review r1, MINOR 4); CHANGELOG wording corrected to match. Because
+  `find -L` follows symlinks, an alias of `DEST_DIR` CAN appear under
+  `skills/`; the resolved-path exclusion (`readlink -f` comparison,
+  CodeRabbit review r2) covers that case, which scenario 7 of the bash
+  test pins.

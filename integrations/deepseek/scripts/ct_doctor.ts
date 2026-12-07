@@ -822,7 +822,7 @@ const CREDENTIAL_WORDS = [
   'CLIENTSECRET',
 ];
 const BENIGN_VALUES = ['ollama', 'none', 'local', 'true', 'false', 'unset'];
-const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$/;
+const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$/;
 const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
 const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
@@ -844,9 +844,17 @@ function _isCredentialName(name: string): boolean {
 /** True when `raw`, configured under `name`, looks like a literal key. */
 function _isLiteralCredential(name: string, raw: string): boolean {
   const value = raw.trim();
+  const ref = value.match(CLEAN_ENV_REF);
+  if (ref) {
+    // `${VAR}` / `{env:VAR}` are clean references. A `:-default` form is
+    // only as clean as its default text (CodeRabbit review r3 MAJOR):
+    // the inner name and the default go through the same rules as a
+    // literal pair.
+    if (!ref[2]) return false;
+    return _isLiteralCredential(ref[1], ref[2]);
+  }
   if (
     !value
-    || CLEAN_ENV_REF.test(value)
     || BENIGN_VALUES.includes(value.toLowerCase())
     || value.includes('://')
     || value.startsWith('/')
@@ -947,7 +955,47 @@ function _yamlCredentialEntries(text: string): CredentialEntry[] {
   for (const [key, body] of servers) {
     for (const [name, value] of _yamlEnv(body)) entries.push([key, name, value]);
   }
-  return entries.concat(others);
+  return entries.concat(others, _blockScalarPairs(text));
+}
+
+/** [null, name, value] for credential-named YAML block scalars.
+ * CodeRabbit review r3: `api_key: |-` keeps the literal on the following
+ * more-indented lines; the single-line pair scan only sees the indicator
+ * and reports the config clean. The block text is used only for the
+ * credential-value shape test, never printed. */
+function _blockScalarPairs(text: string): CredentialEntry[] {
+  const lines = text.split(/\r?\n/);
+  const pairs: CredentialEntry[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const stripped = lines[i].trim();
+    const m =
+      stripped && !stripped.startsWith('#')
+        ? /^(?:-\s+)?['"]?([A-Za-z0-9_.-]+)['"]?\s*:\s*([|>][0-9+\-]*)\s*(?:#.*)?$/.exec(
+            stripped,
+          )
+        : null;
+    if (m && _isCredentialName(m[1])) {
+      const keyIndent = lines[i].length - lines[i].replace(/^ +/, '').length;
+      const parts: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const nxt = lines[j];
+        if (!nxt.trim()) {
+          j++;
+          continue;
+        }
+        if (nxt.length - nxt.replace(/^ +/, '').length <= keyIndent) break;
+        parts.push(nxt.trim());
+        j++;
+      }
+      pairs.push([null, m[1], parts.join('\n')]);
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return pairs;
 }
 
 /** No literal credential sits in the Hermes config. WARN-only, read-only.

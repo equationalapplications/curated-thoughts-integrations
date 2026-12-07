@@ -100,6 +100,25 @@ describe('config-credentials', () => {
     expect(r.status).toBe(PASS);
   });
 
+  it('warns when a ${VAR:-default} default is credential-shaped', () => {
+    // CodeRabbit review r3 MAJOR: the default text goes through the same
+    // rules as a literal pair.
+    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: "${API_KEY:-exa123456789012345678901234}}"\n');
+    expect(r.status).toBe(WARN);
+  });
+
+  it('passes a ${VAR:-default} with a benign default', () => {
+    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: "${API_KEY:-ollama}}"\n');
+    expect(r.status).toBe(PASS);
+  });
+
+  it('scans a YAML block scalar value', () => {
+    // CodeRabbit review r3: `api_key: |-` keeps the literal on the
+    // following lines; the single-line scan only sees the indicator.
+    const r = run('providers:\n  openrouter:\n    api_key: |-\n      exa123456789012345678901234\n');
+    expect(r.status).toBe(WARN);
+  });
+
   it('passes when there is no config', () => {
     expect(checkConfigCredentials({ HERMES_CONFIG: config }).status).toBe(PASS);
   });

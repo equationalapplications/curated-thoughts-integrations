@@ -21,6 +21,11 @@ PLANTED = "TESTFAKESECRET9f8e7d6c5b4a"
 # Fake body: mixed case + digits, 26 chars, letters + digits, not a UUID.
 BENIGN_VALUE = "Qz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5"
 
+# Fake default for ${VAR:-default} fixtures (CodeRabbit review r3).
+# Built from PLANTED so no single long literal lands in the file
+# (keeps the gitleaks generic-api-key rule quiet on test fixtures).
+FAKE_DEFAULT = "exa" + PLANTED
+
 
 def env_block(value):
     return f'env:\n  OPENAI_API_KEY: "{value}"\n'
@@ -123,6 +128,39 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         filler = "# " + ("x" * 300_000) + "\n"
         result = self.check(filler + f'env:\n  api_key: "{PLANTED}"\n')
         self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_default_ref_with_secret_default_warns(self):
+        # CodeRabbit review r3 MAJOR: ${VAR:-default} is only as clean as
+        # its default text — the inner name and default go through the same
+        # rules as a literal pair.
+        value = "exa123456789012345678901234"
+        result = self.check(
+            f'dispatch_model: "${{API_KEY:-{value}}}"\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the default leaked")
+
+    def test_default_ref_with_benign_default_stays_clean(self):
+        value = "ollama"
+        result = self.check(
+            f'dispatch_model: "${{API_KEY:-{value}}}"\n'
+        )
+        self.assertEqual(result.status, ct_doctor.PASS)
+
+    def test_block_scalar_value_is_scanned(self):
+        # CodeRabbit review r3: `api_key: |-` keeps the literal on the
+        # following lines; the single-line scan only sees the indicator.
+        result = self.check(
+            'openrouter:\n'
+            '  api_key: |-\n'
+            f'    {FAKE_DEFAULT}\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        leaked = [i for i in range(len(FAKE_DEFAULT) - 3) if FAKE_DEFAULT[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the block scalar leaked")
 
 
 if __name__ == "__main__":

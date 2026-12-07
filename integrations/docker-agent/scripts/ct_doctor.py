@@ -755,7 +755,7 @@ def _is_set(env, name):
     return isinstance(value, str) and bool(value.strip())
 
 
-_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$")
+_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$")
 
 
 def _path_forward_ok(need, forwarded):
@@ -930,9 +930,18 @@ def _is_credential_name(name):
 def _is_literal_credential(name, value):
     """True when `value`, configured under `name`, looks like a literal key."""
     value = value.strip()
+    ref = _ENV_REF.match(value)
+    if ref:
+        # `${VAR}` and `${env:VAR}` are clean references. A
+        # `${VAR:-default}` form is only as clean as its default text
+        # (CodeRabbit review r3, MAJOR): the inner name and the default
+        # text go through the same rules as a literal pair.
+        default = ref.group(2)
+        if not default:
+            return False
+        name, value = ref.group(1), default
     if (
         not value
-        or _ENV_REF.match(value)
         or value.lower() in BENIGN_VALUES
         or "://" in value
         or value.startswith(("/", "~"))
@@ -1155,7 +1164,50 @@ def _config_credential_entries(cwd=None):
         if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         entries.append((None, name, value))
+    entries.extend(_block_scalar_pairs(text))
     return [(str(DROPIN_PATH), entries)]
+
+
+def _block_scalar_pairs(text):
+    """(None, name, value) for credential-named YAML block scalars.
+
+    CodeRabbit review r3: `api_key: |-` keeps the literal on the following
+    more-indented lines; the single-line pair scan only sees the indicator
+    and reports the drop-in clean. The block text is used only for the
+    credential-value shape test, never printed.
+    """
+    lines = text.splitlines()
+    pairs = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        m = (
+            re.match(
+                r"(?:-\s+)?['\"]?([A-Za-z0-9_.-]+)['\"]?\s*:\s*"
+                r"([|>][0-9+\-]*)\s*(?:#.*)?$",
+                stripped,
+            )
+            if stripped and not stripped.startswith("#")
+            else None
+        )
+        if m and _is_credential_name(m.group(1)):
+            key_indent = len(lines[i]) - len(lines[i].lstrip(" "))
+            parts = []
+            j = i + 1
+            while j < len(lines):
+                nxt = lines[j]
+                if not nxt.strip():
+                    j += 1
+                    continue
+                if len(nxt) - len(nxt.lstrip(" ")) <= key_indent:
+                    break
+                parts.append(nxt.strip())
+                j += 1
+            pairs.append((None, m.group(1), "\n".join(parts)))
+            i = j
+            continue
+        i += 1
+    return pairs
 
 
 def _yaml_quote(value):

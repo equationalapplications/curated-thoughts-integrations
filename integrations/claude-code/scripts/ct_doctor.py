@@ -781,7 +781,7 @@ def _is_set(env, name):
     return isinstance(value, str) and bool(value.strip())
 
 
-_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\}$")
+_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$")
 
 
 def _path_forward_ok(need, forwarded):
@@ -956,9 +956,18 @@ def _is_credential_name(name):
 def _is_literal_credential(name, value):
     """True when `value`, configured under `name`, looks like a literal key."""
     value = value.strip()
+    ref = _ENV_REF.match(value)
+    if ref:
+        # `${VAR}` and `${env:VAR}` are clean references. A
+        # `${VAR:-default}` form is only as clean as its default text
+        # (CodeRabbit review r3, MAJOR): the inner name and the default
+        # text go through the same rules as a literal pair.
+        default = ref.group(2)
+        if not default:
+            return False
+        name, value = ref.group(1), default
     if (
         not value
-        or _ENV_REF.match(value)
         or value.lower() in BENIGN_VALUES
         or "://" in value
         or value.startswith(("/", "~"))
@@ -1401,13 +1410,15 @@ def _config_credential_entries(cwd=None):
     where = str(CLAUDE_CONFIG)
     text = _read_text_file(CLAUDE_CONFIG, limit=64 * 1024 * 1024)
     if text is None:
-        return [(where, None)]
+        # Keep the unread user segment and continue: a valid project
+        # `.mcp.json` can still hold a literal key (CodeRabbit review r3).
+        return _project_mcp_segment(effective_cwd, [(where, None)])
     try:
         data = json.loads(text)
     except ValueError:
-        return [(where, None)]
+        return _project_mcp_segment(effective_cwd, [(where, None)])
     if not isinstance(data, dict):
-        return [(where, None)]
+        return _project_mcp_segment(effective_cwd, [(where, None)])
     scopes = [data]
     projects = data.get("projects")
     if isinstance(projects, dict):
@@ -1430,7 +1441,13 @@ def _config_credential_entries(cwd=None):
                     for name, value in env.items()
                     if isinstance(value, str)
                 )
-    segments: list = [(where, entries)]
+    return _project_mcp_segment(effective_cwd, [(where, entries)])
+
+
+def _project_mcp_segment(effective_cwd, segments):
+    """Append the project `.mcp.json` segment (CodeRabbit review r3: also
+    reached when the user config is unavailable, so a literal key in the
+    project scope is never swallowed by a skipped PASS)."""
     project_config = effective_cwd / PROJECT_MCP_CONFIG
     # Read in full (Opus delta review r3, MINOR 6): a truncated read would
     # report clean while an unread tail held a key.

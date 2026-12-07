@@ -154,6 +154,20 @@ describe('config-credentials', () => {
     expect(r.status).toBe(PASS);
   });
 
+  it('warns when a ${VAR:-default} default is credential-shaped', () => {
+    // CodeRabbit review r3 MAJOR: the default text goes through the same
+    // rules as a literal pair.
+    const value = '${API_KEY:-exa123456789012345678901234}';
+    const r = run('opencode.json', { DISPATCH_MODEL: value });
+    expect(r.status).toBe(WARN);
+  });
+
+  it('passes a ${VAR:-default} with a benign default', () => {
+    const value = '${API_KEY:-ollama}';
+    const r = run('opencode.json', { DISPATCH_MODEL: value });
+    expect(r.status).toBe(PASS);
+  });
+
   it('passes when there is no config', () => {
     expect(checkConfigCredentials(env()).status).toBe(PASS);
   });
