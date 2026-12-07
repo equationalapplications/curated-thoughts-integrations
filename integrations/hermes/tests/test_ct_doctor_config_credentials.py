@@ -264,7 +264,12 @@ class RedactionTests(CliTestCase):
                     _code, out, err = self.run_cli(*args)
                     self.assert_redacted(PLANTED, out + err)
                     self.assertIn(CHECK, out)
-                    self.assertIn(json.dumps(str(self.config))[1:-1], out)
+                    # The --json output escapes backslashes; the human text
+                    # does not — expect the path in the form that surface uses.
+                    if "--json" in args:
+                        self.assertIn(json.dumps(str(self.config))[1:-1], out)
+                    else:
+                        self.assertIn(str(self.config), out)
                     self.assertIn(key_name, out)
 
 

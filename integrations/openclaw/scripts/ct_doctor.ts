@@ -1125,7 +1125,9 @@ export function checkConfigCredentials(
   const where = openclawConfigPath(env);
   let cfg: unknown;
   try {
-    if (!statSync(where).isFile()) throw new Error('not a file');
+    // Read directly: a stat-then-read here is a TOCTOU race (CodeQL
+    // js/file-system-race); a missing/unreadable path throws and is
+    // handled identically by the catch below.
     cfg = parseJson5Lenient(readFileSync(where, 'utf8'));
   } catch {
     return _pass(name, `skipped: no readable config at ${where}`);

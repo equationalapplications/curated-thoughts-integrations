@@ -1162,9 +1162,10 @@ export function checkConfigCredentials(
   const where = opencodeConfigPath(env);
   let root: Record<string, unknown> | null = null;
   try {
-    if (lstatSync(where).isFile()) {
-      root = _parseGlobalConfigText(readFileSync(where, 'utf8')).root;
-    }
+    // Read directly: a lstat-then-read here is a TOCTOU race (CodeQL
+    // js/file-system-race); a missing/unreadable path throws and leaves
+    // root null, exactly like the not-a-file case did.
+    root = _parseGlobalConfigText(readFileSync(where, 'utf8')).root;
   } catch {
     root = null;
   }

@@ -945,7 +945,9 @@ export function checkConfigCredentials(
   const where = env.HERMES_CONFIG || expandHome('~/.hermes/config.yaml', env);
   let text: string;
   try {
-    if (!statSync(where).isFile()) throw new Error('not a file');
+    // Read directly: a stat-then-read here is a TOCTOU race (CodeQL
+    // js/file-system-race); a missing/unreadable path throws and is
+    // handled identically by the catch below.
     text = readFileSync(where, 'utf8');
   } catch {
     return _pass(name, `skipped: no readable config at ${where}`);
