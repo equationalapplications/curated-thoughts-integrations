@@ -923,9 +923,20 @@ _UUID_VALUE = re.compile(
 )
 
 
+_NAME_WORD_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_CREDENTIAL_WORD_SET = set(CREDENTIAL_WORDS)
+
+
 def _is_credential_name(name):
-    upper = name.upper()
-    return any(word in upper for word in CREDENTIAL_WORDS)
+    """Whole-word match on the name's delimiter/camelCase words.
+
+    Substring matching false-positives on DISPATCH (PAT), TOKENIZER,
+    AUTHOR, MONKEY, HOTKEY, COMPAT and SPATIAL (Opus delta review r1,
+    MAJOR 2, verified live); API_KEY, apiKey and AUTH_TOKEN still match.
+    """
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    words = {word.upper() for word in _NAME_WORD_SPLIT.split(spaced) if word}
+    return bool(words & _CREDENTIAL_WORD_SET)
 
 
 def _is_literal_credential(name, value):
@@ -950,34 +961,45 @@ def _is_literal_credential(name, value):
     )
 
 
-def check_config_credentials(brain_paths=None, env=None):
+def check_config_credentials(brain_paths=None, env=None, cwd=None):
     """No literal credential sits in the host config. WARN-only, read-only.
 
     Output names only the config path, server key and entry name: never any
     part of a value, nor its length. `brain_paths` and `env` are unused; they
-    keep the common check signature.
+    keep the common check signature. `cwd` narrows project-scope lookups
+    (claude-code's projects[<cwd>] and .mcp.json); other ports ignore it.
     """
-    where, entries = _config_credential_entries()
-    if entries is None:
+    segments = _config_credential_entries(cwd)
+    readable = []
+    found = []
+    for where, entries in segments:
+        if entries is None:
+            continue
+        readable.append(where)
+        labels = []
+        for server, name, value in entries:
+            if _is_literal_credential(name, value):
+                label = f"{name} (MCP server {server})" if server else name
+                if label not in labels:
+                    labels.append(label)
+        if labels:
+            found.append(f"literal credential in {where}: {', '.join(labels)}")
+    if not readable:
         return CheckResult(
             "config-credentials",
             PASS,
-            f"skipped: no readable config at {where}",
+            f"skipped: no readable config at {segments[0][0]}",
         )
-    found = []
-    for server, name, value in entries:
-        if _is_literal_credential(name, value):
-            label = f"{name} (MCP server {server})" if server else name
-            if label not in found:
-                found.append(label)
     if not found:
         return CheckResult(
-            "config-credentials", PASS, f"no literal credentials in {where}"
+            "config-credentials",
+            PASS,
+            "no literal credentials in " + "; ".join(readable),
         )
     return CheckResult(
         "config-credentials",
         WARN,
-        f"literal credential in {where}: {', '.join(found)}",
+        "; ".join(found),
         f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
         'config with the "${VAR}" placeholder form, and rotate the key, '
         "because it sat in plaintext.",
@@ -1301,27 +1323,31 @@ def _sidecar_env_route(cwd=None):
     return forwarded, set(), str(source)
 
 
-def _config_credential_entries():
-    """(where, [(server key, name, value)] | None when unreadable).
+def _config_credential_entries(cwd=None):
+    """Segments of (where, [(server key, name, value)] | None when unreadable).
 
-    Every mcpServers.*.env entry of .claude.json: user scope, plus local
-    scope (projects[<cwd>]). The read limit is raised because .claude.json
-    also holds session history and outgrows the default.
+    First segment: every mcpServers.*.env entry of .claude.json — user
+    scope plus local scope (projects[<cwd>]). Second: the project
+    `.mcp.json` beside the code, the scope most likely to be committed
+    with a literal key (Opus delta review r1, MINOR 3). The read limit is
+    raised because .claude.json also holds session history and outgrows
+    the default.
     """
+    effective_cwd = Path(cwd) if cwd else Path(os.getcwd())
     where = str(CLAUDE_CONFIG)
     text = _read_text_file(CLAUDE_CONFIG, limit=64 * 1024 * 1024)
     if text is None:
-        return where, None
+        return [(where, None)]
     try:
         data = json.loads(text)
     except ValueError:
-        return where, None
+        return [(where, None)]
     if not isinstance(data, dict):
-        return where, None
+        return [(where, None)]
     scopes = [data]
     projects = data.get("projects")
     if isinstance(projects, dict):
-        wanted = Path(os.getcwd()).resolve()
+        wanted = effective_cwd.resolve()
         scopes.extend(
             project
             for key, project in projects.items()
@@ -1340,7 +1366,28 @@ def _config_credential_entries():
                     for name, value in env.items()
                     if isinstance(value, str)
                 )
-    return where, entries
+    segments = [(where, entries)]
+    project_config = effective_cwd / PROJECT_MCP_CONFIG
+    project_text = _read_text_file(project_config)
+    if project_text is not None:
+        try:
+            pdata = json.loads(project_text)
+        except ValueError:
+            pdata = None
+        if isinstance(pdata, dict):
+            pentries = []
+            pservers = pdata.get("mcpServers")
+            if isinstance(pservers, dict):
+                for server, entry in pservers.items():
+                    penv = entry.get("env") if isinstance(entry, dict) else None
+                    if isinstance(penv, dict):
+                        pentries.extend(
+                            (server, name, value)
+                            for name, value in penv.items()
+                            if isinstance(value, str)
+                        )
+            segments.append((str(project_config), pentries))
+    return segments
 
 
 def _sidecar_env_fix(needs):
@@ -1708,7 +1755,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
-    results.append(check_config_credentials(brain_paths, env=merged))
+    results.append(check_config_credentials(brain_paths, env=merged, cwd=cwd))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged

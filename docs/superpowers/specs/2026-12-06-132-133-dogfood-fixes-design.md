@@ -64,7 +64,7 @@ Ports and config surfaces (verified on origin/main 831ed71):
 | Port | Doctor | Config surface |
 |---|---|---|
 | hermes | scripts/ct_doctor.py | HERMES_CONFIG yaml: `mcp_servers.<key>.env` entries + any `api_key` / credential-named scalar anywhere in the file |
-| claude-code | scripts/ct_doctor.py (mirror) | `~/.claude.json` (root `mcpServers.*.env` and `projects[<cwd>].mcpServers.*.env`; `CLAUDE_CONFIG_DIR` relocates both) |
+| claude-code | scripts/ct_doctor.py (mirror) | `~/.claude.json` (root `mcpServers.*.env` and `projects[<cwd>].mcpServers.*.env`; `CLAUDE_CONFIG_DIR` relocates both) + `<cwd>/.mcp.json` `mcpServers.*.env` (project scope, added per Opus delta review r1 MINOR 3 — the scope most likely to be committed with a literal key) |
 | docker-agent | scripts/ct_doctor.py (mirror) | `<config_dir>/hooks.d/50-curated-thoughts.yaml` scalar values + any env block (`$DOCKER_AGENT_CONFIG_DIR` else `$CAGENT_CONFIG_DIR` else `~/.config/cagent`; Docker Agent has no global MCP config — ct_doctor.py:891) |
 | deepseek | scripts/ct_doctor.ts | `~/.hermes/config.yaml` `mcp_servers:` block + credential-named scalars (same surface as hermes) |
 | openclaw | scripts/ct_doctor.ts | openclaw.json JSON5, `mcp.servers["curated-thoughts"]` env |
@@ -72,6 +72,17 @@ Ports and config surfaces (verified on origin/main 831ed71):
 
 Shared-script parity (tests/tools/test_shared_script_parity.py) must stay
 green; TS ports add per-port tests mirroring the Python cases.
+
+Scan scope per port follows the surface table above and is a
+config-ownership call made at spec time: hermes and deepseek scan their
+whole config because that file IS the plugin's own host surface; the
+claude-code doctor already parses `.claude.json` wholesale for
+registration, so the credentials check shares that scope; openclaw and
+opencode global configs are multi-tenant MCP registries whose
+registration checks already pin the `curated-thoughts` entry, and the
+credentials check follows that same pinned entry. Per-port comments must
+cite this table rather than a blanket principle (Opus delta review r1,
+MINOR 6).
 
 ### Detection rules (deterministic; review items 1-2 folded)
 
@@ -90,14 +101,23 @@ quotes, then:
   `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `xoxa-`, `AKIA`,
   `AIza`, `hf_`.
 - Token rule — fires ONLY when the entry's key NAME carries a
-  credential-bearing word: case-insensitive substring match on `KEY`,
-  `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `BEARER`,
-  `PAT`. The value must be 24+ characters drawn only from
+  credential-bearing word: the name is split into words on
+  non-alphanumeric separators and camelCase boundaries (`API_KEY`,
+  `apiKey`, `AUTH-TOKEN` all yield whole words), and the match is
+  whole-word equality (case-insensitive) against `KEY`, `TOKEN`,
+  `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `BEARER`, `PAT`.
+  Plain substring matching is rejected (Opus delta review r1, MAJOR 2 —
+  verified live): it false-positives on `DISPATCH` (contains `PAT`),
+  `TOKENIZER`, `AUTHOR`, `MONKEY`, `HOTKEY`, `COMPAT` and `SPATIAL`,
+  which is the same class of false positive the spec rejected for
+  `MODEL=claude-3-5-sonnet-20241022`. The value must be 24+ characters
+  drawn only from
   `[A-Za-z0-9_.=-]` (dot included so dotted/JWT-style tokens match) and
   contain both a letter and a digit, AND must not be a standard UUID
   (`8-4-4-4-12` hex). This scoping is required: `MODEL=claude-3-5-sonnet-20241022`
   (26 chars, letters + digits, key name MODEL) must not warn; a UUID in a
-  config must not warn.
+  config must not warn; `dispatch_model`, `tokenizer`, `author`,
+  `monkey` and `hotkey` keys must not warn.
 - Everything else is clean. No entropy scoring.
 
 ### Redaction rules (hard requirement)
@@ -109,9 +129,11 @@ the config file path, the env variable NAME, the affected MCP server key,
 and the remediation hint. The hint must say: move the value to the host env
 file, use the `"${VAR}"` placeholder form, and rotate the key, because it
 sat in plaintext. A length or fingerprint of the value is also forbidden.
-Tests must pin this: plant a fake secret, run the check, and assert that no
-substring of the fake secret (any 4-character window) appears in stdout or
-in the JSON.
+Tests must pin this on every port: plant a fake secret, run the check, and
+assert that no substring of the fake secret (any 4-character window)
+appears in stdout and in the JSON — including the human (non-JSON) output
+on the Python ports, where the CLI renders both (Opus delta review r1,
+MINOR 7).
 
 ### Exit-code parity (review item 3, verified on origin/main 831ed71)
 
@@ -213,11 +235,45 @@ update per that port's version_mirror pattern.
 - Add collision scans to the five sibling installers. Rejected: none has a
   scan today and copy-style installs have no shadow mechanism; recorded as a
   survey finding, not a code change.
+- Substring matching for the token rule's credential words. Rejected in the
+  Opus delta review (r1, MAJOR 2, verified live): whole-word matching on
+  separator/camelCase-delimited names keeps `API_KEY`/`AUTH_TOKEN` firing
+  while `dispatch_model`, `tokenizer`, `author`, `monkey`, `hotkey`,
+  `compat` and `spatial` stay clean.
 
 ## Alignment
 
 INTENT.md scope: integrations repo, doctor and installer are core surfaces;
-this PR adds no new product surface. Kurt's redaction and false-positive
+this PR adds no new product surface. Specifically it serves:
+
+- INTENT's dogfood-first rule — the lane exists because the 2026-12-06
+  dogfood install planted a literal credential in a config env block
+  (c1-verdict.md, finding 1); the check catches that exact shape.
+- INTENT's user-files-are-inviolable rule — the installer collision scan
+  warns and never moves, renames or deletes; the sha256 never-modify test
+  pins it.
+- INTENT's six-port parity rule — one check, one installer behavior, six
+  ports, enforced by the REGIONED byte-identity gate for the shared doctor
+  core and per-port mirrors for the rest.
+- INTENT's auditable-detection rule — deterministic rules only, no entropy
+  scoring; every rule above has positive and negative test cases.
+
+Kurt's redaction and false-positive
 rules from msgs 1579264024481235046, 1579265869161173023 and
 1579265875515547741 are honored verbatim in the Detection and Redaction
-sections. Merge is held for Kurt's word.
+sections (the token rule's whole-word amendment strengthens the
+false-positive rule; see Rejected alternatives). Merge is held for Kurt's
+word.
+
+## Implementation departures recorded (review r1)
+
+- OpenCode's remediation hint names `{env:VAR}` — OpenCode's native
+  env-reference form (brace form, no `$`), a deliberate departure from the
+  generic `${VAR}` hint text; its clean-placeholder set also accepts the
+  brace form. Owner-flagged and agreed in-lane (msg 1579264024481235046
+  thread, implementation report).
+- The installer collision scan never needs a `DEST_DIR` skip: `find`
+  walks `${HERMES_HOME}/skills` and `DEST_DIR`
+  (`${HERMES_HOME}/plugins/${PLUGIN_NAME}`) is never under it, so a
+  claimed skip branch there was dead code and was removed (Opus delta
+  review r1, MINOR 4); CHANGELOG wording corrected to match.

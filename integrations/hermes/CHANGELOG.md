@@ -16,8 +16,8 @@ format below is load-bearing: `## <version> — <date>`.
 
 - The installer's skill-collision check now runs in two passes: the
   top-level plugin-named paths, then a recursive search of the skills
-  directory that matches skills by their frontmatter `name:` and skips
-  the install destination (`DEST_DIR`). It still only warns (issue #133).
+  directory that matches skills by their frontmatter `name:` (any depth,
+  symlinked directories followed). It still only warns (issue #133).
 
 ## 0.14.0 — 2026-12-06
 

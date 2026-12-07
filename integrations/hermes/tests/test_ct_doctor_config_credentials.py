@@ -98,6 +98,19 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         ]
         self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
 
+    def test_benign_credential_word_names_stay_clean(self):
+        # Whole-word token rule (Opus delta review r1 MAJOR 2): names that
+        # merely CONTAIN a credential word must not fire.
+        body = "".join(
+            f'      {name}: "{TOKEN_FAKE}"\n'
+            for name in (
+                "DISPATCH_MODEL", "tokenizer", "author", "monkey",
+                "hotkey", "compat", "spatial",
+            )
+        )
+        self.write("mcp_servers:\n  model-hub:\n    env:\n" + body)
+        self.assertEqual(self.check().status, ct_doctor.PASS)
+
     def assert_warns(self, text, key_name, secret):
         self.write(text)
         result = self.check()

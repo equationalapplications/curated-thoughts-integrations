@@ -281,8 +281,8 @@ check_plugin_enablement() {
 # only when line 1 is exactly "---", and ends at the next "---".
 skill_frontmatter_name() {
   awk -v q="'" '
-    NR == 1 { if ($0 != "---") exit; next }
-    $0 == "---" { exit }
+    NR == 1 { sub(/\r$/, ""); if ($0 != "---") exit; next }
+    { line = $0; sub(/\r$/, "", line); if (line == "---") exit }
     /^name:/ {
       sub(/^name:/, "")
       gsub("^[[:space:]\"" q "]+|[[:space:]\"" q "]+$", "")
@@ -315,9 +315,6 @@ check_skill_collisions() {
   if [ -d "${HERMES_HOME}/skills" ]; then
     while IFS= read -r -d '' file; do
       path="${file%/SKILL.md}"
-      case "$path" in
-        "$DEST_DIR" | "$DEST_DIR"/*) continue ;;
-      esac
       case "$reported" in
         *$'\n'"$path"$'\n'*) continue ;;
       esac

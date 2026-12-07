@@ -898,9 +898,20 @@ _UUID_VALUE = re.compile(
 )
 
 
+_NAME_WORD_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_CREDENTIAL_WORD_SET = set(CREDENTIAL_WORDS)
+
+
 def _is_credential_name(name):
-    upper = name.upper()
-    return any(word in upper for word in CREDENTIAL_WORDS)
+    """Whole-word match on the name's delimiter/camelCase words.
+
+    Substring matching false-positives on DISPATCH (PAT), TOKENIZER,
+    AUTHOR, MONKEY, HOTKEY, COMPAT and SPATIAL (Opus delta review r1,
+    MAJOR 2, verified live); API_KEY, apiKey and AUTH_TOKEN still match.
+    """
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    words = {word.upper() for word in _NAME_WORD_SPLIT.split(spaced) if word}
+    return bool(words & _CREDENTIAL_WORD_SET)
 
 
 def _is_literal_credential(name, value):
@@ -925,34 +936,45 @@ def _is_literal_credential(name, value):
     )
 
 
-def check_config_credentials(brain_paths=None, env=None):
+def check_config_credentials(brain_paths=None, env=None, cwd=None):
     """No literal credential sits in the host config. WARN-only, read-only.
 
     Output names only the config path, server key and entry name: never any
     part of a value, nor its length. `brain_paths` and `env` are unused; they
-    keep the common check signature.
+    keep the common check signature. `cwd` narrows project-scope lookups
+    (claude-code's projects[<cwd>] and .mcp.json); other ports ignore it.
     """
-    where, entries = _config_credential_entries()
-    if entries is None:
+    segments = _config_credential_entries(cwd)
+    readable = []
+    found = []
+    for where, entries in segments:
+        if entries is None:
+            continue
+        readable.append(where)
+        labels = []
+        for server, name, value in entries:
+            if _is_literal_credential(name, value):
+                label = f"{name} (MCP server {server})" if server else name
+                if label not in labels:
+                    labels.append(label)
+        if labels:
+            found.append(f"literal credential in {where}: {', '.join(labels)}")
+    if not readable:
         return CheckResult(
             "config-credentials",
             PASS,
-            f"skipped: no readable config at {where}",
+            f"skipped: no readable config at {segments[0][0]}",
         )
-    found = []
-    for server, name, value in entries:
-        if _is_literal_credential(name, value):
-            label = f"{name} (MCP server {server})" if server else name
-            if label not in found:
-                found.append(label)
     if not found:
         return CheckResult(
-            "config-credentials", PASS, f"no literal credentials in {where}"
+            "config-credentials",
+            PASS,
+            "no literal credentials in " + "; ".join(readable),
         )
     return CheckResult(
         "config-credentials",
         WARN,
-        f"literal credential in {where}: {', '.join(found)}",
+        "; ".join(found),
         f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
         'config with the "${VAR}" placeholder form, and rotate the key, '
         "because it sat in plaintext.",
@@ -1052,22 +1074,23 @@ _YAML_SCALAR_PAIR = re.compile(
 )
 
 
-def _config_credential_entries():
-    """(where, [(None, name, value)] | None when unreadable).
+def _config_credential_entries(cwd=None):
+    """One segment: (where, [(None, name, value)] | None when unreadable).
 
-    Every `name: value` scalar of the drop-in, block or flow style. Text
-    scan; agent files are never read.
+    `cwd` is accepted for the shared core contract and unused: the drop-in
+    has no project scope. Every `name: value` scalar of the drop-in, block
+    or flow style. Text scan; agent files are never read.
     """
     text = _read_text_file(DROPIN_PATH)
     if text is None:
-        return str(DROPIN_PATH), None
+        return [(str(DROPIN_PATH), None)]
     entries = []
     for name, value in _YAML_SCALAR_PAIR.findall(text):
         value = value.strip()
         if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         entries.append((None, name, value))
-    return str(DROPIN_PATH), entries
+    return [(str(DROPIN_PATH), entries)]
 
 
 def _yaml_quote(value):
@@ -1441,7 +1464,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_embedding(brain_paths, env=merged))
     results.append(check_sidecar_env(brain_paths, env=merged, cwd=cwd))
     results.append(_check_registration(cwd=cwd))
-    results.append(check_config_credentials(brain_paths, env=merged))
+    results.append(check_config_credentials(brain_paths, env=merged, cwd=cwd))
     results.append(
         check_import_preflight(
             path=None if gated else path, brain_paths=brain_paths, env=merged

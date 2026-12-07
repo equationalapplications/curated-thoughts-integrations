@@ -821,9 +821,19 @@ const CLEAN_ENV_REF = /^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-[^}]*)?\
 const TOKEN_VALUE = /^[A-Za-z0-9_.=-]{24,}$/;
 const UUID_VALUE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
+const CREDENTIAL_WORD_SET = new Set(CREDENTIAL_WORDS);
+
 function _isCredentialName(name: string): boolean {
-  const upper = name.toUpperCase();
-  return CREDENTIAL_WORDS.some((word) => upper.includes(word));
+  // Whole-word match on the name's delimiter/camelCase words (spec
+  // amendment, Opus delta review r1 MAJOR 2): substring matching
+  // false-positives on DISPATCH (PAT), TOKENIZER, AUTHOR, MONKEY,
+  // HOTKEY, COMPAT and SPATIAL; API_KEY, apiKey, AUTH_TOKEN still match.
+  const spaced = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const words = spaced
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((word) => word.toUpperCase());
+  return words.some((word) => CREDENTIAL_WORD_SET.has(word));
 }
 
 /** True when `raw`, configured under `name`, looks like a literal key. */

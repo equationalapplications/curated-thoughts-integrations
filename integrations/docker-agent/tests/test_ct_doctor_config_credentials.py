@@ -18,6 +18,8 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 import ct_doctor  # noqa: E402
 
 PLANTED = "TESTFAKESECRET9f8e7d6c5b4a"
+# Fake body: mixed case + digits, 26 chars, letters + digits, not a UUID.
+BENIGN_VALUE = "Qz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5"
 
 
 def env_block(value):
@@ -50,12 +52,38 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         self.assertEqual(result.status, ct_doctor.PASS)
 
     def test_value_is_redacted(self):
-        output = repr(self.check(env_block(PLANTED)).as_dict())
+        result = self.check(env_block(PLANTED))
+        output = repr(result.as_dict())
         self.assertNotIn(PLANTED, output)
         # repr() of the dict escapes backslashes — compare the escaped form
         # so the assertion holds on Windows paths too.
         self.assertIn(repr(str(self.dropin))[1:-1], output)
         self.assertIn("OPENAI_API_KEY", output)
+        # Spec redaction rule: any 4-character window of the secret, in the
+        # JSON surface (repr of the result dict) and the human surface.
+        leaked = [
+            i for i in range(len(PLANTED) - 3) if PLANTED[i : i + 4] in output
+        ]
+        self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
+        human = f"{result.detail}\n{result.hint}"
+        leaked = [
+            i for i in range(len(PLANTED) - 3) if PLANTED[i : i + 4] in human
+        ]
+        self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
+
+    def test_benign_credential_word_names_stay_clean(self):
+        # Whole-word token rule (Opus delta review r1 MAJOR 2): names that
+        # merely CONTAIN a credential word must not fire.
+        body = "".join(
+            f'  {name}: "{BENIGN_VALUE}"\n'
+            for name in (
+                "DISPATCH_MODEL", "tokenizer", "author", "monkey",
+                "hotkey", "compat", "spatial",
+            )
+        )
+        self.assertEqual(
+            self.check("env:\n" + body).status, ct_doctor.PASS
+        )
 
 
 if __name__ == "__main__":

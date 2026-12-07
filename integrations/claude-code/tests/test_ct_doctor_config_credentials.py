@@ -19,6 +19,8 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 import ct_doctor  # noqa: E402
 
 PLANTED = "TESTFAKESECRET9f8e7d6c5b4a"
+# Fake body: mixed case + digits, 26 chars, letters + digits, not a UUID.
+BENIGN_VALUE = "Qz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5"
 
 
 def servers(value):
@@ -50,6 +52,62 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         result = self.check(servers("${OPENAI_API_KEY}"))
         self.assertEqual(result.status, ct_doctor.PASS)
 
+    def test_benign_credential_word_names_stay_clean(self):
+        # Whole-word token rule (Opus delta review r1 MAJOR 2): names that
+        # merely CONTAIN a credential word must not fire.
+        env = {
+            "DISPATCH_MODEL": BENIGN_VALUE,
+            "tokenizer": BENIGN_VALUE,
+            "author": BENIGN_VALUE,
+            "monkey": BENIGN_VALUE,
+            "hotkey": BENIGN_VALUE,
+            "compat": BENIGN_VALUE,
+            "spatial": BENIGN_VALUE,
+        }
+        result = self.check({"mcpServers": {"model-hub": {"env": env}}})
+        self.assertEqual(result.status, ct_doctor.PASS)
+
+    def test_compound_credential_names_still_warn(self):
+        # camelCase and separator boundaries still yield whole words.
+        env = {"apiKey": PLANTED, "AUTH-TOKEN": PLANTED}
+        result = self.check({"mcpServers": {"hub": {"env": env}}})
+        self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_project_mcp_json_is_scanned(self):
+        # Opus delta review r1 MINOR 3: <cwd>/.mcp.json project scope.
+        with tempfile.TemporaryDirectory(prefix="ct-cc-proj-") as proj:
+            mcp_json = Path(proj) / ".mcp.json"
+            mcp_json.write_text(json.dumps(servers(PLANTED)), encoding="utf-8")
+            self.config.write_text("{}", encoding="utf-8")
+            result = ct_doctor.check_config_credentials(cwd=proj)
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn(".mcp.json", result.detail)
+        output = repr(result.as_dict())
+        leaked = [
+            i for i in range(len(PLANTED) - 3) if PLANTED[i : i + 4] in output
+        ]
+        self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
+        human = f"{result.detail}\n{result.hint}"
+        leaked = [
+            i for i in range(len(PLANTED) - 3) if PLANTED[i : i + 4] in human
+        ]
+        self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
+
+    def test_cwd_narrows_project_scope(self):
+        # projects[<cwd>] must honour the cwd argument, not os.getcwd()
+        # (Opus delta review r1 MINOR 3).
+        proj = tempfile.mkdtemp(prefix="ct-cc-cwd-")
+        self.config.write_text(
+            json.dumps({"projects": {proj: servers(PLANTED)}}), encoding="utf-8"
+        )
+        self.assertEqual(
+            ct_doctor.check_config_credentials(cwd=proj).status, ct_doctor.WARN
+        )
+        other = tempfile.mkdtemp(prefix="ct-cc-other-")
+        self.assertEqual(
+            ct_doctor.check_config_credentials(cwd=other).status, ct_doctor.PASS
+        )
+
     def test_value_is_redacted(self):
         result = self.check(servers(PLANTED))
         output = repr(result.as_dict())
@@ -58,6 +116,17 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         # so the assertion holds on Windows paths too.
         self.assertIn(repr(str(self.config))[1:-1], output)
         self.assertIn("OPENAI_API_KEY", output)
+        # Spec redaction rule: any 4-character window of the secret, in the
+        # JSON surface (repr of the result dict) and the human surface.
+        leaked = [
+            i for i in range(len(PLANTED) - 3) if PLANTED[i : i + 4] in output
+        ]
+        self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
+        human = f"{result.detail}\n{result.hint}"
+        leaked = [
+            i for i in range(len(PLANTED) - 3) if PLANTED[i : i + 4] in human
+        ]
+        self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
 
 
 if __name__ == "__main__":

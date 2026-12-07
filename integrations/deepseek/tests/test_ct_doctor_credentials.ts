@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkConfigCredentials, PASS, WARN } from '../scripts/ct_doctor.js';
 
-const SECRET = 'TESTFAKESECRET9f8e7d6c5b4a';
+const SECRET = 'TESTFAKE9f8e7d6c5b4aZq7Wv';
 const SAMPLE_UUID = '123e4567-e89b-12d3-a456-426614174000';
 let dir: string;
 let config: string;
@@ -37,6 +37,28 @@ describe('config-credentials', () => {
     for (const s of [jsonPath, 'api_key', 'SERVICE_TOKEN (MCP server alpha)', 'OTHER_SECRET (MCP server beta)']) {
       expect(out).toContain(s);
     }
+    // Spec redaction rule: no 4-character window of the secret anywhere.
+    const leaked = Array.from({ length: SECRET.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(SECRET.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
+
+  it('stays clean on names that merely contain a credential word', () => {
+    // Whole-word token rule (Opus delta review r1 MAJOR 2).
+    const benign = 'Qz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5';
+    const body = ['DISPATCH_MODEL', 'tokenizer', 'author', 'monkey', 'hotkey', 'compat', 'spatial']
+      .map((n) => '      ' + n + ': "' + benign + '"')
+      .join('\n');
+    const r = run('mcp_servers:\n  model-hub:\n    env:\n' + body + '\n');
+    expect(r.status).toBe(PASS);
+  });
+
+  it('still warns on compound credential names', () => {
+    const r = run(
+      'mcp_servers:\n  hub:\n    env:\n'
+      + '      apiKey: "' + SECRET + '"\n      AUTH-TOKEN: "' + SECRET + '"\n',
+    );
+    expect(r.status).toBe(WARN);
   });
 
   it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {

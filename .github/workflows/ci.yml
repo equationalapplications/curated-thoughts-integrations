@@ -215,6 +215,13 @@ jobs:
         if: matrix.entry.id == 'hermes' && runner.os == 'Linux'
         run: bash tests/test_install_upgrade_hint.sh
 
+      - name: Installer collision-check test (#133)
+        # The whole #133 fix, including the "user files are never changed"
+        # sha256 contract, must run in CI — not only on the author's machine
+        # (Opus delta review r1, MAJOR 1).
+        if: matrix.entry.id == 'hermes' && runner.os == 'Linux'
+        run: bash tests/test_install_collision_check.sh
+
       - name: Doctor runs clean-room without crashing
         # No sidecar, no brain: every check must still resolve to a verdict and
         # the process must exit 1 (FAILs), never traceback.
