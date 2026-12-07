@@ -61,6 +61,21 @@ describe('config-credentials', () => {
     expect(r.status).toBe(WARN);
   });
 
+  it('withholds the name when it is part of the value', () => {
+    // CodeRabbit review r2: printing the name would leak a substring of
+    // the value; the label withholds it.
+    const value = 'SERVICE_TOKENQz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5';
+    const r = run(
+      'mcp_servers:\n  hub:\n    env:\n      SERVICE_TOKEN: "' + value + '"\n',
+    );
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain('SERVICE_TOKEN');
+    const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(value.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
+
   it('passes on placeholders (incl. ${env:VAR}), benign values and UUIDs', () => {
     const r = run(
       'mcp_servers:\n  alpha:\n    env:\n'

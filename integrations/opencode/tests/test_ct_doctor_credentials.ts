@@ -70,6 +70,48 @@ describe('config-credentials', () => {
     expect(r.status).toBe(WARN);
   });
 
+  it('withholds the name when it is part of the value', () => {
+    // CodeRabbit review r2: printing the name would leak a substring of
+    // the value; the label withholds it.
+    const value = 'SERVICE_TOKENQz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5';
+    const r = run('opencode.json', { SERVICE_TOKEN: value });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain('SERVICE_TOKEN');
+    const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(value.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
+
+  it('warns on a key that exists only in opencode.json when both globals exist', () => {
+    // CodeRabbit review r2: OpenCode deep-merges both global files; a key
+    // present only in opencode.json stays active and must be scanned.
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.json'),
+      JSON.stringify({ mcp: { 'curated-thoughts': { environment: { SERVICE_TOKEN: SECRET } } } }),
+    );
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.jsonc'),
+      JSON.stringify({ mcp: { 'curated-thoughts': { environment: { OTHER_TOKEN: '{env:OTHER_TOKEN}' } } } }),
+    );
+    const r = checkConfigCredentials(env());
+    expect(r.status).toBe(WARN);
+    expect(JSON.stringify(r)).toContain('SERVICE_TOKEN (MCP server curated-thoughts)');
+  });
+
+  it('prefers the jsonc value when the same key exists in both globals', () => {
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.json'),
+      JSON.stringify({ mcp: { 'curated-thoughts': { environment: { SERVICE_TOKEN: SECRET } } } }),
+    );
+    writeFileSync(
+      join(dir, 'opencode', 'opencode.jsonc'),
+      JSON.stringify({ mcp: { 'curated-thoughts': { environment: { SERVICE_TOKEN: '{env:SERVICE_TOKEN}' } } } }),
+    );
+    const r = checkConfigCredentials(env());
+    expect(r.status).toBe(PASS);
+  });
+
   it('ignores literals under third-party servers', () => {
     writeFileSync(
       join(dir, 'opencode', 'opencode.json'),

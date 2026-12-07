@@ -7,9 +7,9 @@ All notable changes to this integration. Versions follow SemVer; tags are
 
 ### Added
 
-- Doctor check `config-credentials`: warns when the host config holds a
-  literal credential. Reporting is redacted: it never shows any part of a
-  value (issue #132).
+- Doctor check `config-credentials`: warns when the hooks drop-in (not the
+  agent files, which are never read) holds a literal credential. Reporting
+  is redacted: it never shows any part of a value (issue #132).
 
 ## 0.4.2 — 2026-12-06
 

@@ -71,6 +71,32 @@ describe('config-credentials', () => {
     expect(r.status).toBe(WARN);
   });
 
+  it('withholds the name when it is part of the value', () => {
+    // CodeRabbit review r2: printing the name would leak a substring of
+    // the value; the label withholds it.
+    const value = 'SERVICE_TOKENQz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5';
+    const r = run({ SERVICE_TOKEN: value });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r);
+    expect(out).not.toContain('SERVICE_TOKEN');
+    const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(value.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
+
+  it('warns on an unquoted-key JSON5 config', () => {
+    // CodeRabbit review r2 MAJOR: unquoted keys are valid JSON5; the check
+    // must parse them instead of returning a skipped PASS.
+    writeFileSync(
+      config,
+      "{ mcp: { servers: { 'curated-thoughts': { env: {"
+      + ' SERVICE_TOKEN: "' + SECRET + '" } } } } }',
+    );
+    const r = checkConfigCredentials({ OPENCLAW_CONFIG_PATH: config });
+    expect(r.status).toBe(WARN);
+    expect(JSON.stringify(r)).toContain('SERVICE_TOKEN (MCP server curated-thoughts)');
+  });
+
   it('ignores literals under third-party servers', () => {
     writeFileSync(
       config,

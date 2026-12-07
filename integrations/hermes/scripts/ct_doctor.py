@@ -50,6 +50,9 @@ SIDECAR_NAME = ct_env.SIDECAR_NAME
 
 # >>> harness-specific: harness-config
 HARNESS_LABEL = "Hermes"
+# Native placeholder form this harness's config accepts (used in the
+# config-credentials remediation hint).
+_CREDENTIAL_PLACEHOLDER = "${VAR}"
 
 # Where the Hermes plugin registers the MCP server.
 # Ambient env enters here ONCE, at import, and that is deliberate (issue #29
@@ -173,7 +176,7 @@ def _tier_for_tool_count(count):
     return None
 
 
-def _read_text_file(path, limit=256 * 1024):
+def _read_text_file(path, limit: int | None = 256 * 1024):
     try:
         return Path(path).read_text(errors="replace")[:limit]
     except OSError:
@@ -926,7 +929,17 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
         labels = []
         for server, name, value in entries:
             if _is_literal_credential(name, value):
-                label = f"{name} (MCP server {server})" if server else name
+                if name.lower() in value.lower():
+                    # The name is part of the value: printing the name would
+                    # leak a substring of the secret (CodeRabbit review r2).
+                    label = (
+                        f"credential-like env var (name withheld, "
+                        f"MCP server {server})"
+                        if server
+                        else "credential-like env var (name withheld)"
+                    )
+                else:
+                    label = f"{name} (MCP server {server})" if server else name
                 if label not in labels:
                     labels.append(label)
         if labels:
@@ -948,8 +961,8 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
         WARN,
         "; ".join(found),
         f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
-        'config with the "${VAR}" placeholder form, and rotate the key, '
-        "because it sat in plaintext.",
+        f'config with the "{_CREDENTIAL_PLACEHOLDER}" placeholder form, and '
+        "rotate the key, because it sat in plaintext.",
     )
 
 
@@ -1544,11 +1557,13 @@ def _config_credential_entries(cwd=None):
     """One segment: (where, [(server key | None, name, value)] | None).
 
     `cwd` is accepted for the shared core contract and unused: hermes has
-    no project scope. Every mcp_servers.*.env entry (read with
+    has no project scope. Every mcp_servers.*.env entry (read with
     `_forwarded_env`), plus every other scalar whose key name carries a
-    credential word. String scan.
+    credential word. String scan; the file is read in full (CodeRabbit
+    review r2: a truncated read would report clean while unread tail held
+    a key).
     """
-    text = _read_text_file(HERMES_CONFIG)
+    text = _read_text_file(HERMES_CONFIG, limit=None)
     if text is None:
         return [(str(HERMES_CONFIG), None)]
     servers, others = {}, []

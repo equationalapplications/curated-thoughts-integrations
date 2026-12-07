@@ -111,6 +111,26 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         self.write("mcp_servers:\n  model-hub:\n    env:\n" + body)
         self.assertEqual(self.check().status, ct_doctor.PASS)
 
+    def test_name_substring_of_value_is_withheld(self):
+        # CodeRabbit review r2: printing the name would leak a substring
+        # of the value; the label withholds it on both output surfaces.
+        value = "SERVICE_TOKENQz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5"
+        self.write(f'mcp_servers:\n  alpha:\n    env:\n      SERVICE_TOKEN: "{value}"\n')
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the value leaked via the name")
+
+    def test_config_read_in_full(self):
+        # CodeRabbit review r2: a truncated read reported clean while the
+        # unread tail held a real key.
+        filler = "# " + ("x" * 300_000) + "\n"
+        self.write(
+            filler + f'mcp_servers:\n  alpha:\n    env:\n      api_key: "{TOKEN_FAKE}"\n'
+        )
+        self.assertEqual(self.check().status, ct_doctor.WARN)
+
     def assert_warns(self, text, key_name, secret):
         self.write(text)
         result = self.check()

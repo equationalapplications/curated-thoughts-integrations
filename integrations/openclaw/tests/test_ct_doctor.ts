@@ -167,10 +167,16 @@ describe('checkOpenclawRegistration', () => {
     expect(r.status).toBe(WARN);
   });
 
-  it('warns (never a false FAIL) on JSON5 it cannot parse', () => {
-    writeConfig('{ plugins: { entries: {} } }');
+  it('warns (never a false FAIL) on JSON it cannot parse', () => {
+    // Genuinely broken syntax (unbalanced braces). Bare unquoted keys now
+    // PARSE (CodeRabbit review r2 MAJOR) and no longer land here.
+    writeConfig('{ plugins: { entries: {}');
     const r = checkOpenclawRegistration({ ...process.env, HOME: tmpHome });
     expect(r.status).toBe(WARN);
+  });
+
+  it('parseJson5Lenient quotes unquoted object keys (JSON5 subset)', () => {
+    expect(parseJson5Lenient('{ a: 1, b: [true, 2], }')).toEqual({ a: 1, b: [true, 2] });
   });
 
   it('parseJson5Lenient keeps comment-like text inside strings', () => {

@@ -128,6 +128,16 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         ]
         self.assertEqual(leaked, [], "4-char window(s) of the secret leaked")
 
+    def test_name_substring_of_value_is_withheld(self):
+        # CodeRabbit review r2: printing the name would leak a substring
+        # of the value; the label withholds it on both output surfaces.
+        value = "SERVICE_TOKENQz7Wv3Xk9Jm2Rb8Nt4Yp6Hd1Lc5"
+        result = self.check({"mcpServers": {"hub": {"env": {"SERVICE_TOKEN": value}}}})
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the value leaked via the name")
+
 
 if __name__ == "__main__":
     unittest.main()

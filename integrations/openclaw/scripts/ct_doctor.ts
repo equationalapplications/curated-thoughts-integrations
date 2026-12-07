@@ -750,12 +750,19 @@ export function openclawConfigPath(env: NodeJS.ProcessEnv = process.env): string
 
 /**
  * Lenient JSON5 subset: strips // and /* *\/ comments (outside strings) and
- * trailing commas, then JSON.parse. Unquoted keys are not supported; such a
- * file degrades the check to WARN rather than a false FAIL.
+ * trailing commas, then JSON.parse. Unquoted object keys are quoted before
+ * the parse (JSON5 subset; CodeRabbit review r2 MAJOR) so a documented
+ * unquoted-key config parses instead of degrading the credential check to
+ * a skipped PASS. Identifiers are treated as keys only when they directly
+ * precede a colon, so bare literals (`true`) in arrays stay untouched.
  */
 export function parseJson5Lenient(text: string): unknown {
   let out = '';
   let inString: string | null = null;
+  // Last significant (non-whitespace) output character, used to detect
+  // unquoted-key positions: an identifier is a key candidate right after
+  // an object opening or a member separator.
+  let lastSig = '';
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     const next = text[i + 1];
@@ -766,6 +773,7 @@ export function parseJson5Lenient(text: string): unknown {
         i++;
       } else if (ch === inString) {
         inString = null;
+        lastSig = '"';
       }
       continue;
     }
@@ -788,6 +796,7 @@ export function parseJson5Lenient(text: string): unknown {
         out += body + '"';
         i = j;
         inString = null;
+        lastSig = '"';
       }
       continue;
     }
@@ -802,7 +811,23 @@ export function parseJson5Lenient(text: string): unknown {
       i++;
       continue;
     }
+    if (/[A-Za-z_$]/.test(ch) && (lastSig === '{' || lastSig === ',')) {
+      // Candidate JSON5 unquoted key: quote it only when a colon follows,
+      // so bare array literals like [true] parse untouched.
+      let j = i;
+      let key = '';
+      while (j < text.length && /[A-Za-z0-9_$]/.test(text[j])) key += text[j++];
+      let k = j;
+      while (k < text.length && /\s/.test(text[k])) k++;
+      if (text[k] === ':') {
+        out += `"${key}"`;
+        lastSig = '"';
+        i = j - 1;
+        continue;
+      }
+    }
     out += ch;
+    if (!/\s/.test(ch)) lastSig = ch;
   }
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
@@ -1158,7 +1183,13 @@ export function checkConfigCredentials(
   const vars = row?.env ?? {};
   for (const [entry, value] of Object.entries(vars)) {
     if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
-      found.push(`${entry} (MCP server curated-thoughts)`);
+      // Name embedded in the value: printing the name would leak part of
+      // the secret (CodeRabbit review r2).
+      if (value.toLowerCase().includes(entry.toLowerCase())) {
+        found.push(`credential-like env var (name withheld, MCP server curated-thoughts)`);
+      } else {
+        found.push(`${entry} (MCP server curated-thoughts)`);
+      }
     }
   }
   if (found.length === 0) return _pass(name, `no literal credentials in ${where}`);

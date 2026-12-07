@@ -313,8 +313,16 @@ check_skill_collisions() {
     fi
   done
   if [ -d "${HERMES_HOME}/skills" ]; then
+    dest_real="$(readlink -f -- "${DEST_DIR}" 2>/dev/null || printf '%s' "${DEST_DIR}")"
     while IFS= read -r -d '' file; do
       path="${file%/SKILL.md}"
+      # Exclude the destination by resolved path: a symlinked alias of
+      # DEST_DIR under skills/ must not read as a self-collision
+      # (CodeRabbit review r2). The original path is kept for reporting.
+      path_real="$(readlink -f -- "$path" 2>/dev/null || printf '%s' "$path")"
+      case "$path_real" in
+        "$dest_real" | "$dest_real"/*) continue ;;
+      esac
       case "$reported" in
         *$'\n'"$path"$'\n'*) continue ;;
       esac
@@ -323,7 +331,12 @@ check_skill_collisions() {
       if grep -qxF -- "$name" <<<"$shipped"; then
         found=1
         reported+="${path}"$'\n'
-        say "COLLISION (pre-existing, untouched): ${path}"
+        if [ "$name" != "${path##*/}" ]; then
+          say "COLLISION (pre-existing, untouched): ${path}"
+          say "  (declared frontmatter name: ${name})"
+        else
+          say "COLLISION (pre-existing, untouched): ${path}"
+        fi
       fi
     done < <(find -L "${HERMES_HOME}/skills" -name SKILL.md -type f -print0 2>/dev/null)
   fi
@@ -331,8 +344,10 @@ check_skill_collisions() {
     say "no pre-existing skills under ${HERMES_HOME}/skills collide — nothing to warn about."
   else
     warn "the plugin ships its own copies of these skills."
-    warn "Remove the loose copies manually (or keep them — this installer will"
-    warn "never move, rename, or delete user files)."
+    warn "Remove the loose copies manually (or rename the local skill's"
+    warn "frontmatter 'name:' — renaming only the directory does not resolve"
+    warn "a declared-name collision). If you keep them, this installer will"
+    warn "never move, rename, or delete user files."
   fi
 }
 

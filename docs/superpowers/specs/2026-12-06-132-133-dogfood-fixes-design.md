@@ -90,7 +90,7 @@ For each credential-bearing entry (config path + key name + value), strip
 quotes, then:
 
 - Clean (never warn) when the value: is empty; matches the placeholder form
-  `^$\\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\\}$` — `${VAR}`, the bash-default
+  `^\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}$` — `${VAR}`, the bash-default
   `${VAR:-default}`, and Hermes's `${env:VAR}` form (existing `_ENV_REF`
   accepts the `env:` prefix) all count as clean placeholder forms; is one of
   the benign tokens `ollama`, `none`, `local`, `true`, `false`, `unset`
@@ -126,8 +126,14 @@ Doctor output is read by agents and captured in logs. On a warn, the output
 MUST NOT contain any character, prefix, or substring of the suspected secret
 value — in human output and in `--json` output alike. The warn names only:
 the config file path, the env variable NAME, the affected MCP server key,
-and the remediation hint. The hint must say: move the value to the host env
-file, use the `"${VAR}"` placeholder form, and rotate the key, because it
+and the remediation hint. When the env variable NAME is itself a substring
+of the value (e.g. `SERVICE_TOKEN=SERVICE_TOKEN...`), printing the name
+would leak part of the secret, so the warn names the server and reports the
+variable as `credential-like env var (name withheld)` instead, on every
+port and in both output surfaces (CodeRabbit review r2). The hint must say:
+move the value to the host env file, use the port's own placeholder form —
+`"${VAR}"` on Hermes and Claude Code, `"${env.VAR}"` on Docker Agent,
+`"{env:VAR}"` on OpenCode — and rotate the key, because it
 sat in plaintext. A length or fingerprint of the value is also forbidden.
 Tests must pin this on every port: plant a fake secret, run the check, and
 assert that no substring of the fake secret (any 4-character window)

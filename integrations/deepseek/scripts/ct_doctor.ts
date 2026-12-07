@@ -965,7 +965,15 @@ export function checkConfigCredentials(
   const found = new Set<string>();
   for (const [server, entry, value] of _yamlCredentialEntries(text)) {
     if (_isLiteralCredential(entry, value)) {
-      found.add(server ? `${entry} (MCP server ${server})` : entry);
+      // Name embedded in the value: printing the name would leak part of
+      // the secret (CodeRabbit review r2).
+      if (value.toLowerCase().includes(entry.toLowerCase())) {
+        found.add(server
+          ? `credential-like env var (name withheld, MCP server ${server})`
+          : 'credential-like env var (name withheld)');
+      } else {
+        found.add(server ? `${entry} (MCP server ${server})` : entry);
+      }
     }
   }
   if (found.size === 0) return _pass(name, `no literal credentials in ${where}`);

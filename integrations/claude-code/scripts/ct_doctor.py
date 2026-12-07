@@ -53,6 +53,9 @@ SIDECAR_NAME = ct_env.SIDECAR_NAME
 
 # >>> harness-specific: harness-config
 HARNESS_LABEL = "Claude Code"
+# Native placeholder form this harness's config accepts (used in the
+# config-credentials remediation hint).
+_CREDENTIAL_PLACEHOLDER = "${VAR}"
 
 # Claude Code honors CLAUDE_CONFIG_DIR to relocate the *entire* config
 # directory (both ~/.claude.json and ~/.claude/settings.json follow it).
@@ -226,7 +229,7 @@ def _tier_for_tool_count(count):
     return None
 
 
-def _read_text_file(path, limit=256 * 1024):
+def _read_text_file(path, limit: int | None = 256 * 1024):
     try:
         return Path(path).read_text(errors="replace")[:limit]
     except OSError:
@@ -979,7 +982,17 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
         labels = []
         for server, name, value in entries:
             if _is_literal_credential(name, value):
-                label = f"{name} (MCP server {server})" if server else name
+                if name.lower() in value.lower():
+                    # The name is part of the value: printing the name would
+                    # leak a substring of the secret (CodeRabbit review r2).
+                    label = (
+                        f"credential-like env var (name withheld, "
+                        f"MCP server {server})"
+                        if server
+                        else "credential-like env var (name withheld)"
+                    )
+                else:
+                    label = f"{name} (MCP server {server})" if server else name
                 if label not in labels:
                     labels.append(label)
         if labels:
@@ -1001,8 +1014,8 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
         WARN,
         "; ".join(found),
         f"Move each value to {HARNESS_LABEL}'s env file, reference it in the "
-        'config with the "${VAR}" placeholder form, and rotate the key, '
-        "because it sat in plaintext.",
+        f'config with the "{_CREDENTIAL_PLACEHOLDER}" placeholder form, and '
+        "rotate the key, because it sat in plaintext.",
     )
 
 

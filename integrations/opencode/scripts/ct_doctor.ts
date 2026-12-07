@@ -35,7 +35,7 @@
 
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -1177,32 +1177,52 @@ export function checkConfigCredentials(
 ): CheckResult {
   const name = 'config-credentials';
   const where = opencodeConfigPath(env);
-  let root: Record<string, unknown> | null = null;
-  try {
-    // Read directly: a lstat-then-read here is a TOCTOU race (CodeQL
-    // js/file-system-race); a missing/unreadable path throws and leaves
-    // root null, exactly like the not-a-file case did.
-    root = _parseGlobalConfigText(readFileSync(where, 'utf8')).root;
-  } catch {
-    root = null;
+  // OpenCode deep-merges the global opencode.json and opencode.jsonc, the
+  // .jsonc taking precedence: a key present only in one file stays active.
+  // Evaluate each env key by its effective merged value (CodeRabbit
+  // review r2); the check reads both files, each optional.
+  const configDir = dirname(where);
+  const lowFirst = [
+    join(configDir, 'opencode.json'),
+    join(configDir, 'opencode.jsonc'),
+  ];
+  let effective: Record<string, unknown> = {};
+  const readable: string[] = [];
+  for (const f of lowFirst) {
+    let root: Record<string, unknown> | null = null;
+    try {
+      // Read directly: a stat-then-read here is a TOCTOU race (CodeQL
+      // js/file-system-race); a missing/unreadable path throws and leaves
+      // root null, exactly like the not-a-file case did.
+      root = _parseGlobalConfigText(readFileSync(f, 'utf8')).root;
+    } catch {
+      root = null;
+    }
+    if (root === null) continue;
+    readable.push(f);
+    const row = (_isPlainObject(root.mcp) ? root.mcp : {})[MCP_NAME];
+    const vars = _isPlainObject(row) ? row.environment : undefined;
+    if (_isPlainObject(vars)) effective = { ...effective, ...vars };
   }
-  if (root === null) return _pass(name, `skipped: no readable config at ${where}`);
+  if (readable.length === 0) {
+    return _pass(name, `skipped: no readable config at ${lowFirst.join(' or ')}`);
+  }
   const found: string[] = [];
-  // Spec pins this port's surface to the curated-thoughts MCP entry only.
-  const row = (_isPlainObject(root.mcp) ? root.mcp : {})[MCP_NAME];
-  // OpenCode's key for a local server's env block is `environment`.
-  const vars = _isPlainObject(row) ? row.environment : undefined;
-  if (_isPlainObject(vars)) {
-    for (const [entry, value] of Object.entries(vars)) {
-      if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
-        found.push(`${entry} (MCP server ${MCP_NAME})`);
-      }
+  for (const [entry, value] of Object.entries(effective)) {
+    if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
+      // Name embedded in the value: printing the name would leak part
+      // of the secret (CodeRabbit review r2).
+      found.push(value.toLowerCase().includes(entry.toLowerCase())
+        ? `credential-like env var (name withheld, MCP server ${MCP_NAME})`
+        : `${entry} (MCP server ${MCP_NAME})`);
     }
   }
-  if (found.length === 0) return _pass(name, `no literal credentials in ${where}`);
+  if (found.length === 0) {
+    return _pass(name, `no literal credentials in ${readable.join('; ')}`);
+  }
   return _warn(
     name,
-    `literal credential in ${where}: ${found.join(', ')}`,
+    `literal credential in ${readable.join(' and ')}: ${found.join(', ')}`,
     'Move each value to the environment OpenCode starts from, reference it in the '
       + 'config with the "{env:VAR}" placeholder form, and rotate the key, because '
       + 'it sat in plaintext.',

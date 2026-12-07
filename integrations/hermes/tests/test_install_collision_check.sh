@@ -117,4 +117,30 @@ manifest > "$TMP/after.sha"
   && ok "6: HERMES_HOME byte-identical before and after the check" \
   || bad "6: files under HERMES_HOME changed"
 
+# 7. A symlinked alias of the destination under skills/ does not read as a
+# self-collision: exclusion compares resolved paths (CodeRabbit review r2).
+H="$TMP/alias"
+run alias
+ln -s "$H/plugins/curated-thoughts/skills" "$H/skills/plugin-link"
+run alias
+if grep -qE 'COLLISION|plugin-link' "$TMP/alias.col"; then
+  bad "7: symlinked destination alias flagged as a collision"
+else
+  ok "7: symlinked destination alias does not self-collide"
+fi
+
+# 8. The warning names the declared frontmatter name when it differs from
+# the directory basename, plus a rename hint (CodeRabbit review r2).
+S="$TMP/declared/skills"
+skill "$S/devops/renamed-skill" curated-thoughts-ops
+run declared
+once declared "$S/devops/renamed-skill" \
+  "8: declared-name collision warns once"
+grep -qF -- "(declared frontmatter name: curated-thoughts-ops)" "$TMP/declared.col" \
+  && ok "8b: warning names the declared frontmatter name" \
+  || bad "8b: declared frontmatter name missing from the warning"
+grep -qi "rename" "$TMP/declared.col" \
+  && ok "8c: warning suggests renaming the frontmatter name" \
+  || bad "8c: rename hint missing from the warning"
+
 exit "$fail"
