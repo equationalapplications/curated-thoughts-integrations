@@ -226,6 +226,19 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         )
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_same_name_default_form_shows_the_name(self):
+        # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
+        # secret (the default text), not the whole reference — the variable
+        # name is not secret and must stay actionable.
+        result = self.check(
+            'env:\n  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-sk-env...4aQQ}\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        self.assertIn("OPENROUTER_API_KEY", surfaces)
+        self.assertNotIn("name withheld", surfaces)
+        self.assertNotIn("sk-env...4aQQ", surfaces)
+
     def test_quoted_yaml_escapes_are_decoded(self):
         # CodeRabbit review r4: detection and redaction compare the value
         # YAML means, not the raw escaped text.

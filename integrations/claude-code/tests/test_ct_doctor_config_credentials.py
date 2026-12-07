@@ -48,6 +48,21 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         result = self.check({"projects": {str(Path.cwd()): servers(PLANTED)}})
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_same_name_default_form_shows_the_name(self):
+        # T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
+        # secret (the default text), not the whole reference — the variable
+        # name is not secret and must stay actionable.
+        result = self.check(
+            {"mcpServers": {"curated-thoughts": {"env": {
+                "OPENROUTER_API_KEY": "${OPENROUTER_API_KEY:-sk-env...4aQQ}",
+            }}}}
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        self.assertIn("OPENROUTER_API_KEY", surfaces)
+        self.assertNotIn("name withheld", surfaces)
+        self.assertNotIn("sk-env...4aQQ", surfaces)
+
     def test_placeholder_is_clean(self):
         result = self.check(servers("${OPENAI_API_KEY}"))
         self.assertEqual(result.status, ct_doctor.PASS)
@@ -229,11 +244,24 @@ class ConfigCredentialsTestCase(unittest.TestCase):
 
     def test_oversized_user_config_is_not_read_wholesale(self):
         # CodeRabbit review r4 follow-up: the read limit must bound the
-        # read itself, not just slice after a full load. A file past the
-        # limit truncates and surfaces as unread, never a full load.
-        huge = {"mcpServers": {"hub": {"env": {"K": "v"}}}, "pad": "x" * (70 * 1024 * 1024)}
-        result = self.check(huge)
-        self.assertNotIn("x" * 4096, repr(result.as_dict()) + result.detail)
+        # read itself, not just slice after a full load. T4 3-3 review
+        # cycle 1, MINOR 4: the old fixture wrote ~70 MiB and could not
+        # fail (the result never carries file content). A small patched
+        # limit makes the unread surface reachable fast — past the limit
+        # the JSON parse sees truncated text, so the user config surfaces
+        # as unread while the project segment stays readable.
+        proj = Path(self.config.parent) / "proj"
+        proj.mkdir()
+        (proj / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"hub": {"env": {
+                "OPENAI_API_KEY": "${OPENAI_API_KEY}",
+            }}}}),
+            encoding="utf-8",
+        )
+        with mock.patch.object(ct_doctor, "_USER_CONFIG_READ_LIMIT", 1024):
+            result = ct_doctor.check_config_credentials(cwd=str(proj))
+        self.assertIn("(could not read:", result.detail)
+        self.assertNotIn("name withheld", result.detail)
 
 
 if __name__ == "__main__":

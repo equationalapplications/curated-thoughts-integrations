@@ -1265,7 +1265,11 @@ export function checkConfigCredentials(
   const hits: string[] = [];
   for (const [entry, value] of Object.entries(effective)) {
     if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
-      secretValues.push(value);
+      // The detected secret in a `${VAR:-default}` form is the default
+      // text; withholding on the whole reference would withhold names
+      // on the variable name's windows (T4 3-3 review cycle 1, MAJOR 1).
+      const ref = value.match(CLEAN_ENV_REF);
+      secretValues.push(ref && ref[2] ? ref[2] : value);
       hits.push(entry);
     }
   }

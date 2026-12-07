@@ -150,6 +150,24 @@ quotes, then:
   `monkey` and `hotkey` keys must not warn.
 - Everything else is clean. No entropy scoring.
 
+### Accepted detection gaps (T4 3-3 review cycle 1, MINORs 1-2)
+
+Recorded as accepted gaps with owner-visible rationale; closing any of them
+is a follow-up lane, not a mid-lane fold (detection-semantics change):
+
+- `Authorization: "Bearer <token>"` header values are not scanned — the
+  claude-code port reads only `env` blocks, and a value containing a space
+  fails both the prefix and token rules.
+- The token charset excludes `+` and `/`, so standard-base64 secrets (a
+  typical `AWS_SECRET_ACCESS_KEY`) do not match.
+- A value starting with `/` is treated as a path, so a path-shaped secret
+  stays clean.
+- The known-prefix rule has no minimum length: short values after a
+  credential-shaped prefix (`BACKEND: sk-learn`, `CACHE_NAME: hf_cache`)
+  warn. A length floor was considered and rejected mid-lane — it is a
+  detection-semantics change needing its own review round (false-negative
+  tradeoff); recorded here per the false-positive rule's spirit.
+
 ### Redaction rules (hard requirement)
 
 Doctor output is read by agents and captured in logs. On a warn, the output
@@ -296,19 +314,28 @@ update per that port's version_mirror pattern.
 ## Alignment
 
 INTENT.md scope: integrations repo, doctor and installer are core surfaces;
-this PR adds no new product surface. Specifically it serves:
+this PR adds no new product surface. Correction (T4 3-3 review cycle 1,
+MAJOR 2): this lane is doctor/installer hygiene and is NOT enumerated by
+INTENT.md's numbered rules — no numbered rule names doctor checks or the
+installer. What genuinely applies:
 
-- INTENT's dogfood-first rule — the lane exists because the 2026-12-06
-  dogfood install planted a literal credential in a config env block
-  (c1-verdict.md, finding 1); the check catches that exact shape.
-- INTENT's user-files-are-inviolable rule — the installer collision scan
-  warns and never moves, renames or deletes; the sha256 never-modify test
-  pins it.
-- INTENT's six-port parity rule — one check, one installer behavior, six
-  ports, enforced by the REGIONED byte-identity gate for the shared doctor
-  core and per-port mirrors for the rest.
-- INTENT's auditable-detection rule — deterministic rules only, no entropy
-  scoring; every rule above has positive and negative test cases.
+- Rule 7 ("Integrations never write to the brain, and only use CT's
+  commands"), read-only posture: the check is WARN-only and writes nothing;
+  the installer collision scan warns and never moves, renames or deletes —
+  the sha256 never-modify test pins it.
+- Rule 4 ("Failing quietly beats failing the session"): a malformed config
+  value must degrade one diagnostic, never abort the doctor run — the
+  escape-decode range guards and the guarded `Path.resolve()` exist for
+  exactly this rule.
+- The **Dogfood** principle (INTENT.md glossary, not a rule): the lane
+  exists because the 2026-12-06 dogfood install planted a literal
+  credential in a config env block (c1-verdict.md, finding 1); the check
+  catches that exact shape.
+- Six-port parity and deterministic detection are this lane's own
+  engineering requirements (owner-directed, msgs 1579264024481235046 and
+  1579270580178395227), enforced by the REGIONED byte-identity gate for the
+  shared doctor core and per-port mirrors for the rest — they are not
+  INTENT.md rules and are no longer cited as such.
 
 Kurt's redaction and false-positive
 rules from msgs 1579264024481235046, 1579265869161173023 and

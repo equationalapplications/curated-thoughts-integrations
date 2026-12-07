@@ -1120,7 +1120,13 @@ export function checkConfigCredentials(
   // review r4, MAJOR 1).
   const secretValues: string[] = [];
   for (const [, entry, value] of entries) {
-    if (_isLiteralCredential(entry, value)) secretValues.push(value);
+    if (_isLiteralCredential(entry, value)) {
+      // The detected secret in a `${VAR:-default}` form is the default
+      // text; withholding on the whole reference would withhold names
+      // on the variable name's windows (T4 3-3 review cycle 1, MAJOR 1).
+      const ref = value.match(CLEAN_ENV_REF);
+      secretValues.push(ref && ref[2] ? ref[2] : value);
+    }
   }
   const found = new Set<string>();
   for (const [server, entry, value] of entries) {

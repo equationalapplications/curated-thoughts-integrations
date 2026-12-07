@@ -285,7 +285,11 @@ skill_frontmatter_name() {
     { line = $0; sub(/\r$/, "", line); if (line == "---") exit }
     /^name:/ {
       sub(/^name:/, "")
-      gsub("^[[:space:]\"" q "]+|[[:space:]\"" q "]+$", "")
+      # A trailing YAML comment is not part of the name (T4 3-3 review
+      # cycle 1, MINOR 5): `name: x # mine` must match `x`, and a name
+      # that becomes empty after the strip still falls back below.
+      sub(/[[:space:]]+#.*$/, "")
+      gsub("^[[:space:]\"\" q \"]+|[[:space:]\"\" q \"]+$", "")
       print
       exit
     }
@@ -297,6 +301,9 @@ check_skill_collisions() {
   say "== Skill collision check =="
   local found=0 path file name
   local shipped="$PLUGIN_NAME" reported=$'\n'
+  # Pass 2 resolves real paths for the DEST_DIR exclusion; keep them
+  # function-local like the rest (T4 3-3 review cycle 1, MINOR 5).
+  local dest_real path_real
   # Pass 1: top-level paths named after the plugin.
   for path in "${HERMES_HOME}/skills/${PLUGIN_NAME}" "${HERMES_HOME}/skills/${PLUGIN_NAME}"-*; do
     if [ -e "$path" ]; then

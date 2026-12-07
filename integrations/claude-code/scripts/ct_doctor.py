@@ -235,7 +235,9 @@ def _read_text_file(path, limit: int | None = 256 * 1024):
             # Read at most `limit` characters — read_text() loaded the whole
             # file before slicing, so the limit bounded nothing (CodeRabbit
             # review r4 follow-up). A file over the limit truncates
-            # mid-content and surfaces as unreadable instead.
+            # mid-content; JSON consumers then surface it as unreadable,
+            # while text-YAML consumers scan only the truncated prefix
+            # (comment accuracy: T4 3-3 review cycle 1, MINOR 7).
             return fh.read(limit)
     except OSError:
         return None
@@ -1063,7 +1065,16 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
             continue
         for server, name, value in entries:
             if _is_literal_credential(name, value):
-                all_values.append(value)
+                # The detected secret in a `${VAR:-default}` form is the
+                # default text; withholding on the whole reference would
+                # withhold names/paths on the variable name's windows
+                # (T4 3-3 review cycle 1, MAJOR 1). `_ENV_REF` is the same
+                # matcher `_is_literal_credential` classified the value
+                # with, and a detected ref always has a default.
+                ref = _ENV_REF.match(value.strip())
+                all_values.append(
+                    ref.group(2) if ref and ref.group(2) else value
+                )
                 found_entries.setdefault(where, []).append((server, name, value))
     found = []
     for where, group in found_entries.items():
@@ -1433,6 +1444,24 @@ def _sidecar_env_route(cwd=None):
     return forwarded, set(), str(source)
 
 
+# .claude.json also holds session history and outgrows the default read
+# limit; the user scope reads it in full up to this bound (Opus delta
+# review r1, MINOR 3). A module constant so tests can shrink it instead of
+# writing a >64 MiB fixture (T4 3-3 review cycle 1, MINOR 4).
+_USER_CONFIG_READ_LIMIT = 64 * 1024 * 1024
+
+
+def _resolve_project_key(key):
+    """Resolved `projects` key for scope matching; an unresolvable key
+    keeps its raw text. Mirrors the user-scope lookup's OSError guard —
+    an unguarded resolve here would traceback the whole doctor run
+    (T4 3-3 review cycle 1, MINOR 6)."""
+    try:
+        return Path(key).resolve()
+    except OSError:
+        return Path(key)
+
+
 def _config_credential_entries(cwd=None):
     """Segments of (where, [(server key, name, value)] | None when unreadable).
 
@@ -1445,7 +1474,7 @@ def _config_credential_entries(cwd=None):
     """
     effective_cwd = Path(cwd) if cwd else Path(os.getcwd())
     where = str(CLAUDE_CONFIG)
-    text = _read_text_file(CLAUDE_CONFIG, limit=64 * 1024 * 1024)
+    text = _read_text_file(CLAUDE_CONFIG, limit=_USER_CONFIG_READ_LIMIT)
     if text is None:
         # Keep the unread user segment and continue: a valid project
         # `.mcp.json` can still hold a literal key (CodeRabbit review r3).
@@ -1459,11 +1488,15 @@ def _config_credential_entries(cwd=None):
     scopes = [data]
     projects = data.get("projects")
     if isinstance(projects, dict):
-        wanted = effective_cwd.resolve()
+        try:
+            wanted = effective_cwd.resolve()
+        except OSError:
+            wanted = effective_cwd
         scopes.extend(
             project
             for key, project in projects.items()
-            if isinstance(project, dict) and Path(key).resolve() == wanted
+            if isinstance(project, dict)
+            and _resolve_project_key(key) == wanted
         )
     entries = []
     for scope in scopes:

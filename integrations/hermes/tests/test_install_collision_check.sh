@@ -147,4 +147,13 @@ grep -qi "rename" "$TMP/declared.col" \
   && ok "8c: warning suggests renaming the frontmatter name" \
   || bad "8c: rename hint missing from the warning"
 
+# 9. A trailing YAML comment on the frontmatter name is not part of the
+# name (T4 3-3 review cycle 1, MINOR 5): `name: x # mine` still collides
+# with the shipped `x`, and the basename fallback is not needed.
+S="$TMP/comment/skills"
+skill "$S/devops/renamed-skill2" 'curated-thoughts-ops # mine'
+run comment
+once comment "$S/devops/renamed-skill2" \
+  "9: frontmatter name with trailing comment still collides"
+
 exit "$fail"

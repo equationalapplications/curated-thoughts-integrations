@@ -201,6 +201,19 @@ describe('config-credentials', () => {
     expect(r.status).toBe(WARN);
   });
 
+  it('shows the name for a same-name ${VAR:-default} form', () => {
+    // T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
+    // secret (the default text), not the whole reference.
+    const r = run(
+      'mcp_servers:\n  hub:\n    env:\n      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-sk-env...4aQQ}\n',
+    );
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '') + (r.hint || '');
+    expect(out).toContain('OPENROUTER_API_KEY');
+    expect(out).not.toContain('name withheld');
+    expect(out).not.toContain('sk-env...4aQQ');
+  });
+
   it('passes when there is no config', () => {
     expect(checkConfigCredentials({ HERMES_CONFIG: config }).status).toBe(PASS);
   });

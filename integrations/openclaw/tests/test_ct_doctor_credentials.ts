@@ -180,6 +180,17 @@ describe('config-credentials', () => {
     expect(r.status).toBe(PASS);
   });
 
+  it('shows the name for a same-name ${VAR:-default} form', () => {
+    // T4 3-3 review cycle 1, MAJOR 1: withholding keys on the DETECTED
+    // secret (the default text), not the whole reference.
+    const r = run({ OPENROUTER_API_KEY: '${OPENROUTER_API_KEY:-sk-env...4aQQ}' });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '') + (r.hint || '');
+    expect(out).toContain('OPENROUTER_API_KEY');
+    expect(out).not.toContain('name withheld');
+    expect(out).not.toContain('sk-env...4aQQ');
+  });
+
 
   it('withholds labels against any detected value', () => {
     // CodeRabbit review r4 MAJOR: one entry's name can embed a window of

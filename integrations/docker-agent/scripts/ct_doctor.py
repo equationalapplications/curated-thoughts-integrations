@@ -209,7 +209,9 @@ def _read_text_file(path, limit: int | None = 256 * 1024):
             # Read at most `limit` characters — read_text() loaded the whole
             # file before slicing, so the limit bounded nothing (CodeRabbit
             # review r4 follow-up). A file over the limit truncates
-            # mid-content and surfaces as unreadable instead.
+            # mid-content; JSON consumers then surface it as unreadable,
+            # while text-YAML consumers scan only the truncated prefix
+            # (comment accuracy: T4 3-3 review cycle 1, MINOR 7).
             return fh.read(limit)
     except OSError:
         return None
@@ -1037,7 +1039,16 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
             continue
         for server, name, value in entries:
             if _is_literal_credential(name, value):
-                all_values.append(value)
+                # The detected secret in a `${VAR:-default}` form is the
+                # default text; withholding on the whole reference would
+                # withhold names/paths on the variable name's windows
+                # (T4 3-3 review cycle 1, MAJOR 1). `_ENV_REF` is the same
+                # matcher `_is_literal_credential` classified the value
+                # with, and a detected ref always has a default.
+                ref = _ENV_REF.match(value.strip())
+                all_values.append(
+                    ref.group(2) if ref and ref.group(2) else value
+                )
                 found_entries.setdefault(where, []).append((server, name, value))
     found = []
     for where, group in found_entries.items():
