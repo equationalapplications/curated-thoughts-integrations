@@ -862,6 +862,12 @@ function _isLiteralCredential(name: string, raw: string): boolean {
   ) {
     return false;
   }
+  return _credentialValueShape(name, value);
+}
+
+/** Token-prefix or token-shaped value; the prefix needs no name, so
+ * block scalars can use this without a name filter (CodeRabbit review r4). */
+function _credentialValueShape(name: string, value: string): boolean {
   if (CREDENTIAL_SHAPES.some((shape) => value.startsWith(shape))) return true;
   return _isCredentialName(name)
     && TOKEN_VALUE.test(value)
@@ -873,7 +879,7 @@ function _isLiteralCredential(name: string, raw: string): boolean {
 /** [server key | null, entry name, value] */
 type CredentialEntry = [string | null, string, string];
 
-const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("[^"]*"|'[^']*'|[^,}#]*)`;
+const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("[^"]*"|'[^']*'|\\$\\{[^}]*\\}|[^,}#]*)`;
 
 function _yamlScalar(raw: string): string {
   const text = raw.trim();
@@ -975,7 +981,7 @@ function _blockScalarPairs(text: string): CredentialEntry[] {
             stripped,
           )
         : null;
-    if (m && _isCredentialName(m[1])) {
+    if (m) {
       const keyIndent = lines[i].length - lines[i].replace(/^ +/, '').length;
       const parts: string[] = [];
       let j = i + 1;
@@ -989,7 +995,12 @@ function _blockScalarPairs(text: string): CredentialEntry[] {
         parts.push(nxt.trim());
         j++;
       }
-      pairs.push([null, m[1], parts.join('\n')]);
+      const blockText = parts.join('\n');
+      if (_credentialValueShape(m[1], blockText)) {
+        // Credential-like name, or a known-prefix value under any
+        // name (CodeRabbit review r4).
+        pairs.push([null, m[1], blockText]);
+      }
       i = j;
       continue;
     }
@@ -1018,15 +1029,22 @@ function _textOverlapsValue(text: string, value: string): boolean {
 // env name and the server key are withheld when either overlaps a
 // 4-character window of the value (Opus delta review r3 MAJOR 1;
 // CodeRabbit review r2 covered the whole-name case).
+/** True if text overlaps ANY detected value (CodeRabbit review r4 MAJOR 1:
+ * one entry's name can embed a window of another entry's secret). */
+function _overlapsAny(text: string, values: string[]): boolean {
+  return values.some((v) => _textOverlapsValue(text, v));
+}
+
 function _credentialLabel(
   entry: string,
   value: string,
   server: string | null | undefined,
+  allValues: string[],
 ): string {
-  const base = _textOverlapsValue(entry, value)
+  const base = _overlapsAny(entry, allValues)
     ? 'credential-like env var (name withheld)'
     : entry;
-  return server && !_textOverlapsValue(server, value)
+  return server && !_overlapsAny(server, allValues)
     ? `${base} (MCP server ${server})`
     : base;
 }
@@ -1045,12 +1063,18 @@ export function checkConfigCredentials(
   } catch {
     return _pass(name, `skipped: no readable config at ${where}`);
   }
-  const found = new Set<string>();
+  const entries = _yamlCredentialEntries(text);
+  // Two passes: collect every detected value first, then build labels —
+  // labels are withheld on overlap with ANY detected value (CodeRabbit
+  // review r4, MAJOR 1).
   const secretValues: string[] = [];
-  for (const [server, entry, value] of _yamlCredentialEntries(text)) {
+  for (const [, entry, value] of entries) {
+    if (_isLiteralCredential(entry, value)) secretValues.push(value);
+  }
+  const found = new Set<string>();
+  for (const [server, entry, value] of entries) {
     if (_isLiteralCredential(entry, value)) {
-      secretValues.push(value);
-      found.add(_credentialLabel(entry, value, server));
+      found.add(_credentialLabel(entry, value, server, secretValues));
     }
   }
   if (found.size === 0) return _pass(name, `no literal credentials in ${where}`);

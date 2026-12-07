@@ -209,6 +209,19 @@ class ConfigCredentialsTestCase(unittest.TestCase):
             result = ct_doctor.check_config_credentials(cwd=proj)
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_label_is_withheld_against_any_detected_value(self):
+        # CodeRabbit review r4 MAJOR: one entry's name can embed a window
+        # of another entry's secret; every output field is checked against
+        # ALL detected values.
+        result = self.check(
+            {"mcpServers": {"hub": {"env": {"API_KEY": "TOKEN_AXT9f8e7d6c5b4a12345678", "TOKEN_A": "ghp_ZYXWVUTSRQPONMLKJIHG"}}}}
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        for value in ("TOKEN_AXT9f8e7d6c5b4a12345678", "ghp_ZYXWVUTSRQPONMLKJIHG"):
+            leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+            self.assertEqual(leaked, [], f"window(s) of {value[:6]}... leaked")
+
 
 if __name__ == "__main__":
     unittest.main()

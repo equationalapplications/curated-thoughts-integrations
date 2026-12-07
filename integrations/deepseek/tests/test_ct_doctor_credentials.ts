@@ -103,12 +103,12 @@ describe('config-credentials', () => {
   it('warns when a ${VAR:-default} default is credential-shaped', () => {
     // CodeRabbit review r3 MAJOR: the default text goes through the same
     // rules as a literal pair.
-    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: "${API_KEY:-exa123456789012345678901234}}"\n');
+    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: "${API_KEY:-exa123456789012345678901234}"\n');
     expect(r.status).toBe(WARN);
   });
 
   it('passes a ${VAR:-default} with a benign default', () => {
-    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: "${API_KEY:-ollama}}"\n');
+    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: "${API_KEY:-ollama}"\n');
     expect(r.status).toBe(PASS);
   });
 
@@ -116,6 +116,32 @@ describe('config-credentials', () => {
     // CodeRabbit review r3: `api_key: |-` keeps the literal on the
     // following lines; the single-line scan only sees the indicator.
     const r = run('providers:\n  openrouter:\n    api_key: |-\n      exa123456789012345678901234\n');
+    expect(r.status).toBe(WARN);
+  });
+
+
+  it('withholds labels against any detected value', () => {
+    // CodeRabbit review r4 MAJOR: one entry's name can embed a window of
+    // another entry's secret.
+    const r = run('mcp_servers:\n  hub:\n    env:\n      API_KEY: \"TOKEN_AXT9f8e7d6c5b4a12345678\"\n      TOKEN_A: \"ghp_ZYXWVUTSRQPONMLKJIHG\"\n');
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '');
+    for (const value of ['TOKEN_AXT9f8e7d6c5b4a12345678', 'ghp_ZYXWVUTSRQPONMLKJIHG']) {
+      const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+        .filter((i) => out.includes(value.slice(i, i + 4)));
+      expect(leaked).toEqual([]);
+    }
+  });
+
+  it('scans an unquoted ${{VAR:-default}} reference whole', () => {
+    // CodeRabbit review r4: the plain-value scan stopped at the closing
+    // brace and truncated ${{VAR:-...}}.
+    const r = run('mcp_servers:\n  hub:\n    env:\n      DISPATCH_MODEL: ${VAR:-sk-unquoted9f8e7d6c5b4aQQ}\n');
+    expect(r.status).toBe(WARN);
+  });
+
+  it('scans a block scalar with a known prefix under any name', () => {
+    const r = run('mcp_servers:\n  hub:\n    env:\n      CUSTOM: |-\n        sk-or-v1-blockprefix9f8e7d6c5b4a\n');
     expect(r.status).toBe(WARN);
   });
 

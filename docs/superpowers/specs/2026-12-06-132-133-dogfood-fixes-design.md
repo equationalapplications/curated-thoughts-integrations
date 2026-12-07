@@ -105,6 +105,16 @@ quotes, then:
   value starts with a known key shape: `sk-or-`, `sk-`, `sk-ant-`, `ghp_`,
   `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `xoxa-`, `AKIA`,
   `AIza`, `hf_`.
+- YAML scalar extraction (text-YAML ports: hermes, docker-agent,
+  deepseek): block scalars (`|`, `|-`, `|+`, `>`, `>-`, ...) are collected
+  when the key name is credential-like OR the block text is a
+  known-prefix/token-shaped value under any name (CodeRabbit review r3
+  MAJOR for the name case, r4 for the prefix case) — `CUSTOM: |-` carrying
+  `sk-...` fires like its inline equivalent, and the block text feeds the
+  same value rules and is never printed. Unquoted `${VAR...}` scalars are
+  kept whole: the plain-value alternative stops at the closing brace,
+  which truncated the reference and hid a credential-shaped `:-default`
+  (CodeRabbit review r4); quoted and unquoted defaults are both tested.
 - Token rule — fires ONLY when the entry's key NAME carries a
   credential-bearing word: the name is split into words on
   non-alphanumeric separators and camelCase boundaries (`API_KEY`,
@@ -159,7 +169,11 @@ Tests must pin this on every port: plant a fake secret, run the check, and
 assert that no substring of the fake secret (any 4-character window)
 appears in stdout and in the JSON — including the human (non-JSON) output
 on the Python ports, where the CLI renders both (Opus delta review r1,
-MINOR 7). Scope of the window scan (CodeRabbit review r3, MINOR): it
+MINOR 7). Every output field is checked against EVERY detected value, not
+just the field's own entry: one entry's name can embed a window of another
+entry's secret (CodeRabbit review r4, MAJOR). This applies to labels, the
+server key, the config path, and unread-config paths alike. Scope of the
+window scan (CodeRabbit review r3, MINOR): it
 covers every value-derived output field — labels, detail lines, JSON
 values. The static remediation hint is fixed boilerplate identical for
 every finding and carries no secret-derived content; the scan includes it

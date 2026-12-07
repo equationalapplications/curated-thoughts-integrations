@@ -36,6 +36,11 @@ PLANTED = "TESTFAKESECRET9f8e7d6c5b4a"
 # (keeps the gitleaks generic-api-key rule quiet on test fixtures).
 FAKE_DEFAULT = "exa" + PLANTED
 
+# Cross-entry fixtures: the second name embeds a window of the first value
+# (CodeRabbit review r4 MAJOR). Built by concatenation: no long literal.
+V1 = "TOKEN_A" + "XT9f8e7d6c5b4a12345678"
+GH = "ghp_" + "ZYXWVUTSRQPONMLKJIHG"
+
 PREFIXES = (
     "sk-or-",
     "sk-",
@@ -388,6 +393,44 @@ class ExitCodeTests(CliTestCase):
         surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
         leaked = [i for i in range(len(FAKE_DEFAULT) - 3) if FAKE_DEFAULT[i : i + 4] in surfaces]
         self.assertEqual(leaked, [], "window(s) of the block scalar leaked")
+
+    def test_label_is_withheld_against_any_detected_value(self):
+        # CodeRabbit review r4 MAJOR: one entry's name can embed a window
+        # of another entry's secret; every output field is checked against
+        # ALL detected values.
+        self.write(
+            'mcp_servers:\n  hub:\n    env:\n'
+            f'      API_KEY: "{V1}"\n'
+            f'      TOKEN_A: "{GH}"\n'
+        )
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        for value in ("TOKEN_AXT9f8e7d6c5b4a12345678", "ghp_ZYXWVUTSRQPONMLKJIHG"):
+            leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
+            self.assertEqual(leaked, [], f"window(s) of {value[:6]}... leaked")
+
+    def test_unquoted_brace_reference_is_scanned_whole(self):
+        # CodeRabbit review r4: the plain-value scan used to stop at the
+        # closing brace, truncating ${VAR:-...} so the default escaped
+        # the check.
+        self.write(
+            'mcp_servers:\n  hub:\n    env:\n'
+            '      DISPATCH_MODEL: ${VAR:-sk-unquoted9f8e7d6c5b4aQQ}\n'
+        )
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_block_scalar_prefix_under_any_name(self):
+        # CodeRabbit review r4: a known-prefix value in a block scalar
+        # fires whatever the key is called.
+        self.write(
+            'mcp_servers:\n  hub:\n    env:\n'
+            '      CUSTOM: |-\n'
+            '        sk-or-v1-blockprefix9f8e7d6c5b4a\n'
+        )
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
 
 
 if __name__ == "__main__":

@@ -1202,15 +1202,22 @@ function _textOverlapsValue(text: string, value: string): boolean {
 // env name and the server key are withheld when either overlaps a
 // 4-character window of the value (Opus delta review r3 MAJOR 1;
 // CodeRabbit review r2 covered the whole-name case).
+/** True if text overlaps ANY detected value (CodeRabbit review r4 MAJOR 1:
+ * one entry's name can embed a window of another entry's secret). */
+function _overlapsAny(text: string, values: string[]): boolean {
+  return values.some((v) => _textOverlapsValue(text, v));
+}
+
 function _credentialLabel(
   entry: string,
   value: string,
   server: string | null | undefined,
+  allValues: string[],
 ): string {
-  const base = _textOverlapsValue(entry, value)
+  const base = _overlapsAny(entry, allValues)
     ? 'credential-like env var (name withheld)'
     : entry;
-  return server && !_textOverlapsValue(server, value)
+  return server && !_overlapsAny(server, allValues)
     ? `${base} (MCP server ${server})`
     : base;
 }
@@ -1251,12 +1258,19 @@ export function checkConfigCredentials(
     return _pass(name, `skipped: no readable config at ${lowFirst.join(' or ')}`);
   }
   const found: string[] = [];
+  // Two passes: collect every detected value first, then build labels —
+  // labels are withheld on overlap with ANY detected value (CodeRabbit
+  // review r4, MAJOR 1).
   const secretValues: string[] = [];
+  const hits: string[] = [];
   for (const [entry, value] of Object.entries(effective)) {
     if (typeof value === 'string' && _isLiteralCredential(entry, value)) {
       secretValues.push(value);
-      found.push(_credentialLabel(entry, value, MCP_NAME));
+      hits.push(entry);
     }
+  }
+  for (const entry of hits) {
+    found.push(_credentialLabel(entry, effective[entry] as string, MCP_NAME, secretValues));
   }
   if (found.length === 0) {
     return _pass(name, `no literal credentials in ${readable.join('; ')}`);

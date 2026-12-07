@@ -168,6 +168,21 @@ describe('config-credentials', () => {
     expect(r.status).toBe(PASS);
   });
 
+
+  it('withholds labels against any detected value', () => {
+    // CodeRabbit review r4 MAJOR: one entry's name can embed a window of
+    // another entry's secret.
+    const vars = { API_KEY: 'TOKEN_AXT9f8e7d6c5b4a12345678', TOKEN_A: 'ghp_ZYXWVUTSRQPONMLKJIHG' };
+    const r = run('opencode.json', { ...vars });
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '');
+    for (const value of ['TOKEN_AXT9f8e7d6c5b4a12345678', 'ghp_ZYXWVUTSRQPONMLKJIHG']) {
+      const leaked = Array.from({ length: value.length - 3 }, (_, i) => i)
+        .filter((i) => out.includes(value.slice(i, i + 4)));
+      expect(leaked).toEqual([]);
+    }
+  });
+
   it('passes when there is no config', () => {
     expect(checkConfigCredentials(env()).status).toBe(PASS);
   });

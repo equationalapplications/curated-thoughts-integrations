@@ -973,6 +973,17 @@ def _is_literal_credential(name, value):
         or value.startswith(("/", "~"))
     ):
         return False
+    return _credential_value_shape(name, value)
+
+
+def _credential_value_shape(name, value):
+    """Token-prefix or token-shaped value test; prefix needs no name.
+
+    Known prefixes (sk-, ghp_, ...) qualify whatever the key is called,
+    so block scalars can use this without a name filter (CodeRabbit
+    review r4). The text-YAML ports call this for block-scalar bodies;
+    claude-code keeps it for parity of the shared core.
+    """
     if value.startswith(CREDENTIAL_SHAPES):
         return True
     return bool(
@@ -1000,18 +1011,29 @@ def _text_overlaps_value(text, value):
     return any(low[i : i + 4] in text.lower() for i in range(len(low) - 3))
 
 
-def _credential_label(name, value, server):
-    """Output label for one found entry that leaks no part of the value.
+def _overlaps_any(text, values):
+    """True if text overlaps ANY detected credential value.
+
+    Output fields are checked against every detected value, not just the
+    entry's own: one entry's name can embed a window of another entry's
+    secret (CodeRabbit review r4, MAJOR 1).
+    """
+    return any(_text_overlaps_value(text, value) for value in values)
+
+
+def _credential_label(name, value, server, all_values):
+    """Output label for one found entry that leaks no part of any value.
 
     The env name and the server key are withheld when either overlaps a
-    4-character window of the value (Opus delta review r3, MAJOR 1;
-    CodeRabbit review r2 covered the whole-name case).
+    4-character window of any detected value (Opus delta review r3,
+    MAJOR 1; CodeRabbit review r4, MAJOR 1: all values, not just this
+    entry's own).
     """
-    if _text_overlaps_value(name, value):
+    if _overlaps_any(name, all_values):
         base = "credential-like env var (name withheld)"
     else:
         base = name
-    if server and not _text_overlaps_value(server, value):
+    if server and not _overlaps_any(server, all_values):
         return f"{base} (MCP server {server})"
     return base
 
@@ -1025,30 +1047,40 @@ def check_config_credentials(brain_paths=None, env=None, cwd=None):
     (claude-code's projects[<cwd>] and .mcp.json); other ports ignore it.
     """
     segments = _config_credential_entries(cwd)
-    readable = []
-    found = []
+    readable = [where for where, entries in segments if entries is not None]
+    # Two passes: collect every detected value first, then build output —
+    # labels and paths are withheld on overlap with ANY detected value
+    # (CodeRabbit review r4, MAJOR 1).
+    all_values = []
+    found_entries = {}
     for where, entries in segments:
         if entries is None:
             continue
-        readable.append(where)
-        labels = []
-        secret_values = []
         for server, name, value in entries:
             if _is_literal_credential(name, value):
-                secret_values.append(value)
-                label = _credential_label(name, value, server)
-                if label not in labels:
-                    labels.append(label)
-        if labels:
-            shown = where
-            for value in secret_values:
-                if _text_overlaps_value(where, value):
-                    # The path is output too; withhold it when it overlaps
-                    # a window of the value (Opus delta review r3, MAJOR 1).
-                    shown = "<path withheld>"
-                    break
-            found.append(f"literal credential in {shown}: {', '.join(labels)}")
-    unread = [where for where, entries in segments if entries is None]
+                all_values.append(value)
+                found_entries.setdefault(where, []).append((server, name, value))
+    found = []
+    for where, group in found_entries.items():
+        labels = []
+        for server, name, value in group:
+            label = _credential_label(name, value, server, all_values)
+            if label not in labels:
+                labels.append(label)
+        shown = where
+        if _overlaps_any(where, all_values):
+            # The path is output too; withhold it when it overlaps a
+            # window of any detected value (Opus delta review r3, MAJOR 1).
+            shown = "<path withheld>"
+        found.append(f"literal credential in {shown}: {', '.join(labels)}")
+    unread = []
+    for where, entries in segments:
+        if entries is None:
+            shown = "<path withheld>" if _overlaps_any(where, all_values) else where
+            # Unread paths are output too; the same all-values withholding
+            # applies (CodeRabbit review r4, MINOR).
+            if shown not in unread:
+                unread.append(shown)
     if not readable:
         return CheckResult(
             "config-credentials",
