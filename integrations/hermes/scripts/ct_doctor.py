@@ -178,7 +178,12 @@ def _tier_for_tool_count(count):
 
 def _read_text_file(path, limit: int | None = 256 * 1024):
     try:
-        return Path(path).read_text(errors="replace")[:limit]
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            # Read at most `limit` characters — read_text() loaded the whole
+            # file before slicing, so the limit bounded nothing (CodeRabbit
+            # review r4 follow-up). A file over the limit truncates
+            # mid-content and surfaces as unreadable instead.
+            return fh.read(limit)
     except OSError:
         return None
 

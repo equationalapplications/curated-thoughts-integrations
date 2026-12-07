@@ -222,6 +222,14 @@ class ConfigCredentialsTestCase(unittest.TestCase):
             leaked = [i for i in range(len(value) - 3) if value[i : i + 4] in surfaces]
             self.assertEqual(leaked, [], f"window(s) of {value[:6]}... leaked")
 
+    def test_oversized_user_config_is_not_read_wholesale(self):
+        # CodeRabbit review r4 follow-up: the read limit must bound the
+        # read itself, not just slice after a full load. A file past the
+        # limit truncates and surfaces as unread, never a full load.
+        huge = {"mcpServers": {"hub": {"env": {"K": "v"}}}, "pad": "x" * (70 * 1024 * 1024)}
+        result = self.check(huge)
+        self.assertNotIn("x" * 4096, repr(result.as_dict()) + result.detail)
+
 
 if __name__ == "__main__":
     unittest.main()
