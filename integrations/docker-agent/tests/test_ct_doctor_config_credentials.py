@@ -201,6 +201,39 @@ class ConfigCredentialsTestCase(unittest.TestCase):
         )
         self.assertEqual(result.status, ct_doctor.WARN)
 
+    def test_block_scalar_reference_default_is_evaluated(self):
+        # CodeRabbit review r4: a ${{VAR:-default}} inside a block scalar
+        # goes through the same classifier as an inline value.
+        result = self.check(
+            'env:\n'
+            '  API_KEY: |-\n'
+            '    ${VAR:-sk-blockref9f8e7d6c5b4aQQ}\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_env_dot_reference_default_is_evaluated(self):
+        # CodeRabbit review r4: the docker placeholder form ${{env.VAR}} —
+        # with or without a default — is a reference like ${{{
+        # env:VAR}}}, so a secret default fires and a bare ref stays clean.
+        result = self.check(
+            'dispatch_model: ${env.OPENROUTER_API_KEY:-sk-envdot9f8e7d6c5b4aQQ}\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+
+    def test_quoted_yaml_escapes_are_decoded(self):
+        # CodeRabbit review r4: detection and redaction compare the value
+        # YAML means, not the raw escaped text.
+        result = self.check(
+            'env:\n'
+            '  API_KEY: "AAAA\\x54OKENBBBBCCDD11112222"\n'
+            '  token_x: "ghp_ZYXWVUTSRQPONMLKJIHG"\n'
+        )
+        self.assertEqual(result.status, ct_doctor.WARN)
+        surfaces = repr(result.as_dict()) + f"\n{result.detail}\n{result.hint}"
+        decoded = "AAAATOKENBBBBCCDD11112222"
+        leaked = [i for i in range(len(decoded) - 3) if decoded[i : i + 4] in surfaces]
+        self.assertEqual(leaked, [], "window(s) of the decoded value leaked")
+
 
 if __name__ == "__main__":
     unittest.main()

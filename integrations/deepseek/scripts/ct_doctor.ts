@@ -881,11 +881,52 @@ type CredentialEntry = [string | null, string, string];
 
 const YAML_PAIR = `['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\\s*:\\s*("[^"]*"|'[^']*'|\\$\\{[^}]*\\}|[^,}#]*)`;
 
+
+const YAML_ESCAPES = new Map<string, string>([
+  ['0', String.fromCharCode(0)],
+  ['a', String.fromCharCode(7)],
+  ['b', String.fromCharCode(8)],
+  ['t', '\t'],
+  ['n', '\n'],
+  ['v', String.fromCharCode(11)],
+  ['f', String.fromCharCode(12)],
+  ['r', '\r'],
+  ['e', String.fromCharCode(27)],
+  [' ', ' '],
+  ['"', '"'],
+  ['/', '/'],
+  ['\\', String.fromCharCode(92)],
+  ['N', String.fromCharCode(0x85)],
+  ['_', String.fromCharCode(0xa0)],
+  ['L', String.fromCharCode(0x2028)],
+  ['P', String.fromCharCode(0x2029)],
+]);
+
+/** Decode YAML double-quoted escapes: the checked value (and the
+ * redaction-overlap comparison) must be the value YAML actually means —
+ * `\x54OKEN` evaded the token-shaped detector and poisoned the overlap
+ * text (CodeRabbit review r4). Unknown escapes stay raw. */
+function _decodeYamlDoubleQuoted(inner: string): string {
+  return inner.replace(
+    /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[\s\S])/g,
+    (m: string, g1: string) => {
+      const c = g1[0];
+      if (c === 'x' || c === 'u' || c === 'U') {
+        return String.fromCodePoint(parseInt(g1.slice(1), 16));
+      }
+      return YAML_ESCAPES.get(c) ?? m;
+    },
+  );
+}
+
 function _yamlScalar(raw: string): string {
   const text = raw.trim();
   const quoted = text.length >= 2 && (text[0] === '"' || text[0] === "'")
     && text[text.length - 1] === text[0];
-  return quoted ? text.slice(1, -1) : text;
+  if (!quoted) return text;
+  const inner = text.slice(1, -1);
+  if (text[0] === "'") return inner.replace(/''/g, "'");
+  return _decodeYamlDoubleQuoted(inner);
 }
 
 function _flowPairs(text: string): [string, string][] {
@@ -996,7 +1037,7 @@ function _blockScalarPairs(text: string): CredentialEntry[] {
         j++;
       }
       const blockText = parts.join('\n');
-      if (_credentialValueShape(m[1], blockText)) {
+      if (_isLiteralCredential(m[1], blockText)) {
         // Credential-like name, or a known-prefix value under any
         // name (CodeRabbit review r4).
         pairs.push([null, m[1], blockText]);

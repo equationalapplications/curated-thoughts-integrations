@@ -145,6 +145,28 @@ describe('config-credentials', () => {
     expect(r.status).toBe(WARN);
   });
 
+
+  it('evaluates a reference default inside a block scalar', () => {
+    // CodeRabbit review r4: block text goes through the full classifier.
+    const r = run('mcp_servers:\n  hub:\n    env:\n      API_KEY: |-\n        ${VAR:-sk-blockref9f8e7d6c5b4aQQ}\n');
+    expect(r.status).toBe(WARN);
+  });
+
+  it('decodes YAML escapes before detection and redaction', () => {
+    // CodeRabbit review r4: \x54OKEN is TOKEN once decoded.
+    const r = run(
+      'mcp_servers:\n  hub:\n    env:\n'
+      + '      API_KEY: "AAAA\\x54OKENBBBBCCDD11112222"\n'
+      + '      TOKEN_X: "ghp_ZYXWVUTSRQPONMLKJIHG"\n',
+    );
+    expect(r.status).toBe(WARN);
+    const out = JSON.stringify(r) + (r.detail || '');
+    const decoded = 'AAAATOKENBBBBCCDD11112222';
+    const leaked = Array.from({ length: decoded.length - 3 }, (_, i) => i)
+      .filter((i) => out.includes(decoded.slice(i, i + 4)));
+    expect(leaked).toEqual([]);
+  });
+
   it('passes when there is no config', () => {
     expect(checkConfigCredentials({ HERMES_CONFIG: config }).status).toBe(PASS);
   });

@@ -760,7 +760,7 @@ def _is_set(env, name):
     return isinstance(value, str) and bool(value.strip())
 
 
-_ENV_REF = re.compile(r"^\$\{(?:env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$")
+_ENV_REF = re.compile(r"^\$\{(?:env[.:])?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::-([^}]*))?\}$")
 
 
 def _path_forward_ok(need, forwarded):
@@ -1183,6 +1183,45 @@ _YAML_SCALAR_PAIR = re.compile(
 )
 
 
+_YAML_ESCAPE_MAP = {
+    "0": "\0", "a": "\a", "b": "\b", "t": "\t", "n": "\n",
+    "v": "\v", "f": "\f", "r": "\r", "e": "\x1b", " ": " ",
+    '"': '"', "/": "/", "\\": "\\", "N": "\u0085", "_": "\u00a0",
+    "L": "\u2028", "P": "\u2029",
+}
+
+
+def _decode_yaml_double_quoted(inner):
+    """Decode YAML double-quoted escapes.
+
+    The checked value (and the redaction-overlap comparison) must be
+    the value YAML actually means: `\x54OKEN` in a quoted scalar evaded
+    the token-shaped detector and poisoned the overlap text (CodeRabbit
+    review r4). Unknown escapes stay raw.
+    """
+    out = []
+    i = 0
+    while i < len(inner):
+        ch = inner[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        m = re.match(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)", inner[i:], re.S)
+        if not m:
+            out.append(ch)
+            i += 1
+            continue
+        esc = m.group(1)
+        if esc[0] in "xuU":
+            out.append(chr(int(esc[1:], 16)))
+        else:
+            out.append(_YAML_ESCAPE_MAP.get(esc, m.group(0)))
+        i += 1 + len(esc)
+    return "".join(out)
+
+
+
 def _config_credential_entries(cwd=None):
     """One segment: (where, [(None, name, value)] | None when unreadable).
 
@@ -1199,7 +1238,11 @@ def _config_credential_entries(cwd=None):
     for name, value in _YAML_SCALAR_PAIR.findall(text):
         value = value.strip()
         if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
+            inner = value[1:-1]
+            if value[0] == "'":
+                value = inner.replace("''", "'")
+            else:
+                value = _decode_yaml_double_quoted(inner)
         entries.append((None, name, value))
     entries.extend(_block_scalar_pairs(text))
     return [(str(DROPIN_PATH), entries)]
@@ -1241,7 +1284,7 @@ def _block_scalar_pairs(text):
                 parts.append(nxt.strip())
                 j += 1
             block_text = "\n".join(parts)
-            if _credential_value_shape(m.group(1), block_text):
+            if _is_literal_credential(m.group(1), block_text):
                 # Credential-like name, or a known-prefix value under any
                 # name (CodeRabbit review r4).
                 pairs.append((None, m.group(1), block_text))

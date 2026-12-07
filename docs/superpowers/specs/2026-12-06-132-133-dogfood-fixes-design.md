@@ -106,15 +106,21 @@ quotes, then:
   `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `xoxa-`, `AKIA`,
   `AIza`, `hf_`.
 - YAML scalar extraction (text-YAML ports: hermes, docker-agent,
-  deepseek): block scalars (`|`, `|-`, `|+`, `>`, `>-`, ...) are collected
-  when the key name is credential-like OR the block text is a
-  known-prefix/token-shaped value under any name (CodeRabbit review r3
-  MAJOR for the name case, r4 for the prefix case) — `CUSTOM: |-` carrying
-  `sk-...` fires like its inline equivalent, and the block text feeds the
-  same value rules and is never printed. Unquoted `${VAR...}` scalars are
-  kept whole: the plain-value alternative stops at the closing brace,
+  deepseek): block scalars (`|`, `|-`, `|+`, `>`, `>-`, ...) go through the
+  FULL credential classifier on their joined text — the key name can
+  contribute the credential word (token rule), a known prefix fires under
+  any name (shape rule), and `${VAR:-default}` references inside the block
+  are evaluated like inline values (CodeRabbit review r3 MAJOR for the
+  name case, r4 for the prefix and default cases). The block text feeds
+  the same value rules and is never printed. Unquoted `${VAR...}` scalars
+  are kept whole: the plain-value alternative stops at the closing brace,
   which truncated the reference and hid a credential-shaped `:-default`
   (CodeRabbit review r4); quoted and unquoted defaults are both tested.
+  The docker-agent placeholder form `${env.VAR}` (and its `:-default`
+  variant) is accepted by the shared reference matcher alongside Hermes's
+  `${env:VAR}` (CodeRabbit review r4). Quoted YAML scalars have their
+  escapes decoded (`\x54` etc.) before detection and redaction so the
+  value compared is the value YAML means (CodeRabbit review r4).
 - Token rule — fires ONLY when the entry's key NAME carries a
   credential-bearing word: the name is split into words on
   non-alphanumeric separators and camelCase boundaries (`API_KEY`,
