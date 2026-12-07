@@ -1213,7 +1213,14 @@ def _decode_yaml_double_quoted(inner):
             i += 1
             continue
         esc = m.group(1)
-        if esc[0] in "xuU":
+        # Only the complete hex forms decode; a lone \x/\u/\U (as in a
+        # Windows path segment like \Users) stays raw — int("") would
+        # crash here on real-world quoted paths (Windows CI, fold-7).
+        if (
+            (esc[0] == "x" and len(esc) == 3)
+            or (esc[0] == "u" and len(esc) == 5)
+            or (esc[0] == "U" and len(esc) == 9)
+        ):
             out.append(chr(int(esc[1:], 16)))
         else:
             out.append(_YAML_ESCAPE_MAP.get(esc, m.group(0)))

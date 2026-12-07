@@ -911,7 +911,13 @@ function _decodeYamlDoubleQuoted(inner: string): string {
     /\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[\s\S])/g,
     (m: string, g1: string) => {
       const c = g1[0];
-      if (c === 'x' || c === 'u' || c === 'U') {
+      // Only complete hex forms decode; a lone \x/\u/\U (Windows path
+      // segments) stays raw instead of parseInt('') crashing.
+      if (
+        (c === 'x' && g1.length === 3)
+        || (c === 'u' && g1.length === 5)
+        || (c === 'U' && g1.length === 9)
+      ) {
         return String.fromCodePoint(parseInt(g1.slice(1), 16));
       }
       return YAML_ESCAPES.get(c) ?? m;
