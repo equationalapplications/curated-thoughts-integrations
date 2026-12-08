@@ -258,11 +258,12 @@ class ManifestNameTests(_Base):
         # the detail must survive a UTF-8 encode (no UnicodeEncodeError at
         # print time) and the name must not become phantom drift.
         # T3 resume nit: filesystems requiring valid UTF-8 names (macOS
-        # APFS) reject \xff with EILSEQ — skip there rather than fail.
-        raw = os.fsdecode(b"bad\xffname")
+        # APFS) reject \xff with EILSEQ, and on Windows os.fsdecode itself
+        # raises UnicodeDecodeError (surrogatepass) — guard BOTH.
         mpath = self.pdir / "files.manifest"
         self.pdir.mkdir(parents=True, exist_ok=True)
         try:
+            raw = os.fsdecode(b"bad\xffname")
             _put(self.pdir, raw)
         except (OSError, UnicodeDecodeError):
             self.skipTest("filesystem rejects non-UTF-8 filenames "
