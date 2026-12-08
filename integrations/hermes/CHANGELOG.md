@@ -4,6 +4,28 @@ All notable changes to `integrations/hermes/` are recorded here. This file is
 the source of the GitHub Release body for every `hermes-v*` tag, so the heading
 format below is load-bearing: `## <version> — <date>`.
 
+## 0.16.0 — 2026-12-08
+
+### Added
+
+- Installer shipped-set prune: `install.sh` now derives the shipped file set
+  from its source (git-tracked files when the source repo tracks the plugin;
+  cache-filtered walk otherwise), removes files under the plugin dir that
+  are no longer shipped, and records the installed generation in
+  `files.manifest`. Fixes upgrade drift — files removed from the release
+  no longer survive re-installs (issue #134) — and clone installs no longer
+  copy gitignored caches. Symlinks at shipped names inside the destination
+  are unlinked before the copy; an empty or untrustworthy shipped set skips
+  the prune with a warning.
+- Doctor check `install-drift` (WARN-only, 13th check): compares the
+  installed plugin tree against `files.manifest` and warns on extra or
+  missing files with a re-install hint. Installs made before 0.16.0 have no
+  manifest and warn once with the same hint. Only runtime bytecode
+  (`__pycache__`, `*.pyc`, `*.pyo`) is ignored; the manifest itself is
+  never self-reported. The check resolves the plugin directory under
+  `HERMES_HOME` (never the source checkout) and passes silently on
+  machines with no plugin installed (issue #134).
+
 ## 0.15.0 — 2026-12-06
 
 ### Added
