@@ -153,7 +153,7 @@ sha_cmd() {
     shasum -a 256 "$@"
   fi
 }
-snap() { (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha_cmd "$f"; done); }
+snap() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' f; do sha_cmd "$f"; done); }
 before="$(snap "$TMP/out8")"
 run links "$TMP/s8"
 check "8: outside targets unchanged" test "$(snap "$TMP/out8")" = "$before"
@@ -185,8 +185,8 @@ done
 printf 'stale\n' > "$H9/plugins/curated-thoughts/stale"
 ln -s "$H9/skills" "$H9/plugins/curated-thoughts/alias"
 outside() {
-  (cd "$H9" && find . -path ./plugins/curated-thoughts -prune -o -type f -print |
-    LC_ALL=C sort | while IFS= read -r f; do sha_cmd "$f"; done)
+  (cd "$H9" && find . -path ./plugins/curated-thoughts -prune -o -type f -print0 |
+    LC_ALL=C sort -z | while IFS= read -r -d '' f; do sha_cmd "$f"; done)
 }
 before="$(outside)"
 run outside "$TMP/s9"

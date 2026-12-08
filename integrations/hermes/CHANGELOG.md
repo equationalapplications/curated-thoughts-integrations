@@ -21,9 +21,10 @@ format below is load-bearing: `## <version> — <date>`.
   names inside the destination are unlinked before the copy; a symlinked
   plugin dir is refused when it overlaps the source (via its resolved
   target or its logical path) and replaced by a real directory otherwise.
-  A source whose `plugin.yaml` is missing or not a regular file (e.g. a
-  symlink) is refused outright, and a shipped set the installer cannot
-  vouch for skips the prune with a warning and writes no manifest.
+  A source whose `plugin.yaml` is missing or not a regular file is refused
+  outright, and a git listing that comes back without `plugin.yaml` — a
+  broken or faked git, defence in depth — falls back to the cache-filtered
+  walk so no unvouched set is ever recorded as a manifest.
   Installing from a checkout installs only git-tracked files — stage new
   files (`git add`) before re-installing.
 - Doctor check `install-drift` (WARN-only, 13th check): compares the

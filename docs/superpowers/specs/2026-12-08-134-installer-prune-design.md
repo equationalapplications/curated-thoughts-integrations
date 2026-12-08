@@ -152,8 +152,10 @@ gains a **mirror prune** driven by the shipped set `S`:
      walk path with a one-line `say` note. The installer never hard-fails
      because drift detection degraded. The same walk fallback covers a git
      listing that comes back WITHOUT `plugin.yaml` (T4 Fable r1 MINOR 2):
-     the installer announces it and walks, so a partial/empty set can never
-     be recorded as a manifest.
+     defence in depth only — the regular-file refusal and the git leg's
+     `-f` filter mean this is reachable solely through a broken or faked
+     git listing (test 11's empty stub). The installer announces it and
+     walks, so a partial/empty set can never be recorded as a manifest.
    - **Existence filter (owner pin 1b, 2026-12-08 msg 1579706932321591357):**
      `S` = (`git ls-files` output) ∩ (files actually present in
      `SCRIPT_SRC`). `git ls-files` reads the INDEX: a working-tree `rm`

@@ -251,12 +251,17 @@ class ManifestNameTests(_Base):
         # to "replace" fails this) and the isprintable() formatter escape —
         # the detail must survive a UTF-8 encode (no UnicodeEncodeError at
         # print time) and the name must not become phantom drift.
+        # T3 resume nit: filesystems requiring valid UTF-8 names (macOS
+        # APFS) reject \xff with EILSEQ — skip there rather than fail.
         raw = os.fsdecode(b"bad\xffname")
         mpath = self.pdir / "files.manifest"
         self.pdir.mkdir(parents=True, exist_ok=True)
+        try:
+            _put(self.pdir, raw)
+        except OSError:
+            self.skipTest("filesystem rejects non-UTF-8 filenames (e.g. APFS)")
         with open(mpath, "wb") as fh:
             fh.write(b"# cti-shipped-manifest 0.16.0\nbad\xffname\n")
-        _put(self.pdir, raw)
         result = self.check()
         self.assertEqual(result.status, ct_doctor.PASS)
         _output(result).encode("utf-8")
@@ -265,9 +270,17 @@ class ManifestNameTests(_Base):
         # T4 delta r3 MINOR 1: the same name in the manifest but ABSENT on
         # disk lands in "missing:" — with errors="surrogateescape" it used
         # to carry a lone surrogate past _has_control and crash the
-        # human-format print.
+        # human-format print. T3 resume nit: skipped on filesystems that
+        # reject non-UTF-8 names (APFS).
         mpath = self.pdir / "files.manifest"
         self.pdir.mkdir(parents=True, exist_ok=True)
+        try:
+            # FS probe ONLY: the \xff name must stay ABSENT for the missing
+            # branch, so the probe file is removed immediately after.
+            _put(self.pdir, os.fsdecode(b"bad\xffname"))
+            os.remove(self.pdir / os.fsdecode(b"bad\xffname"))
+        except OSError:
+            self.skipTest("filesystem rejects non-UTF-8 filenames (e.g. APFS)")
         with open(mpath, "wb") as fh:
             fh.write(b"# cti-shipped-manifest 0.16.0\nbad\xffname\n")
         result = self.check()
@@ -277,10 +290,14 @@ class ManifestNameTests(_Base):
         self.assertIn("missing", out)
 
     def test_unreadable_manifest_is_not_a_false_green(self):
-        # T4 delta r3 MINOR 4: text is None covers any OSError — an
-        # UNREADABLE manifest (EACCES) must warn, not pass.
+        # T4 delta r3 MINOR 4; T3 resume MINOR 1: made files.manifest a
+        # DIRECTORY instead of chmod 000 — root ignores mode bits, and a
+        # root-run CI container would read the manifest fine and PASS. open()
+        # on a directory raises IsADirectoryError (an OSError), lexists is
+        # true, so the read-None-but-exists branch is exercised root-proof.
         self.install(manifest=True)
-        os.chmod(self.pdir / "files.manifest", 0o000)
+        os.remove(self.pdir / "files.manifest")
+        os.mkdir(self.pdir / "files.manifest")
         result = self.check()
         self.assertEqual(result.status, ct_doctor.WARN)
         self.assertIn("no usable shipped-file manifest", _output(result))

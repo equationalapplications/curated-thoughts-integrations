@@ -323,7 +323,7 @@ install_plugin_files() {
   # install, a stale one on upgrade) and no honest manifest. Refuse before
   # touching anything.
   if [ ! -f "$SCRIPT_SRC/plugin.yaml" ] || [ -L "$SCRIPT_SRC/plugin.yaml" ]; then
-    warn "source has no regular plugin.yaml (missing or a symlink): ${SCRIPT_SRC} — refusing to install"
+    warn "source has no regular plugin.yaml (missing or not a regular file): ${SCRIPT_SRC} — refusing to install"
     return 1
   fi
   # Overlap guard: resolve both paths and refuse to run when either contains
@@ -425,11 +425,15 @@ install_plugin_files() {
     case "$SHIPPED" in
       *$'\n'plugin.yaml$'\n'*) ;;
       *)
-        # T4 Fable r1 MINOR 2: git ran but the set lacks plugin.yaml (e.g.
-        # the file is deleted from the working tree) — recording that as a
-        # manifest would make the doctor flag every installed file as
-        # "extra", and re-running the installer would reproduce the same
-        # state. Fall back to the walk, same as a failing git leg.
+        # T4 Fable r1 MINOR 2, reworded per T3 resume MINOR 2 (defence in
+        # depth): the regular-file refusal above already covers a deleted
+        # working-tree plugin.yaml, and the git leg only adds files that
+        # pass -f — so this branch is reachable only through a BROKEN or
+        # FAKED git listing (test 11 "empty" stubs exactly that). Recording
+        # a partial/empty set as a manifest would make the doctor flag
+        # every installed file as "extra", and re-running the installer
+        # would reproduce the same state. Fall back to the walk, same as a
+        # failing git leg.
         say "note: git file list did not include plugin.yaml; walking the source tree"
         SHIPPED=$'\n'
         shipped_from_walk
