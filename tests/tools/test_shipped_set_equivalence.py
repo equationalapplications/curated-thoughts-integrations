@@ -15,14 +15,50 @@ import ct_ci_package  # noqa: E402
 
 
 @unittest.skipIf(os.name == "nt", "install.sh needs a POSIX shell")
+@unittest.skipUnless(shutil.which("git"), "git is required to build the fixtures")
 class TestShippedSetEquivalence(unittest.TestCase):
     def test_install_manifest_matches_packaged_files(self):
         self._run_install_and_compare(make_git_repo=False)
 
     def test_git_checkout_install_matches_packaged_files(self):
-        # T3 review r1 MINOR 4 (owner pin 1a): the GIT path must agree with
-        # the tarball set too — a clone install takes `git ls-files`.
+        # Owner pin 1a, git leg: a CLONE install's manifest (git ls-files
+        # after the installer's own filtering) equals the packaged set. The
+        # fixture equals the tarball by construction, so the real-repo
+        # divergence check lives in
+        # test_real_repo_tracked_set_matches_packaged_files.
         self._run_install_and_compare(make_git_repo=True)
+
+    def test_real_repo_tracked_set_matches_packaged_files(self):
+        # Owner pin 1a, the divergence pin 1a is actually about: a file
+        # TRACKED in the real repo that integration.yaml's package rules
+        # would drop from the tarball (or vice versa) breaks clone/tarball
+        # equivalence; the fixture-based tests cannot see it.
+        dirty = subprocess.run(
+            ["git", "-C", str(REPO), "status", "--porcelain",
+             "--", "integrations/hermes"],
+            capture_output=True, text=True, check=True,
+        )
+        if dirty.stdout.strip():
+            self.skipTest(
+                "dirty checkout; equivalence is defined against a clean tree")
+        packages = {
+            ident: (directory, data.get("package") or {})
+            for ident, directory, data in ct_ci_manifest.discover_manifests(REPO)
+        }
+        source, package = packages["hermes"]
+        expected = {rel for _, rel in ct_ci_package._selected_files(source, package)}
+        out = subprocess.run(
+            ["git", "-C", str(REPO), "ls-files", "--", "integrations/hermes"],
+            capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+        prefix = "integrations/hermes/"
+        actual = {
+            line[len(prefix):] for line in out
+            if line.startswith(prefix)
+            and not ct_ci_package._is_tool_cache(Path(line[len(prefix):]).parts)
+        }
+        self.assertIn("plugin.yaml", expected)
+        self.assertEqual(actual, expected)
 
     def _run_install_and_compare(self, make_git_repo):
         with tempfile.TemporaryDirectory() as tmp:
@@ -40,24 +76,30 @@ class TestShippedSetEquivalence(unittest.TestCase):
             if make_git_repo:
                 # Turn the extracted tree into a real checkout (tracked files,
                 # working tree clean) so the installer takes the git path.
+                # Git config is fully isolated (T3 delta r1 MINOR 3): a global
+                # core.excludesFile could leave a shipped file untracked and
+                # fail this test only on one machine; hooks (gitleaks) would
+                # reject the fake-key fixtures outright.
+                git_env = dict(os.environ)
+                git_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+                git_env["GIT_CONFIG_NOSYSTEM"] = "1"
                 repo_root = tmp / "checkout"
                 (repo_root / "integrations").mkdir(parents=True)
                 shutil.move(str(pristine / "integrations" / "hermes"),
                             str(repo_root / "integrations" / "hermes"))
                 shutil.rmtree(pristine)
                 subprocess.run(
-                    ["git", "-C", str(repo_root), "init", "-q"], check=True)
+                    ["git", "-C", str(repo_root), "init", "-q"],
+                    env=git_env, check=True)
                 subprocess.run(
-                    ["git", "-C", str(repo_root), "add", "-A"], check=True)
+                    ["git", "-C", str(repo_root), "add", "-A"],
+                    env=git_env, check=True)
                 subprocess.run(
                     ["git", "-C", str(repo_root),
-                     # The global gitleaks pre-commit hook rejects the fixture
-                     # tree: it ships literal fake-key shapes for the doctor
-                     # redaction tests. Hooks are irrelevant to this fixture.
-                     "-c", "core.hooksPath=/dev/null",
                      "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                      "-c", "commit.gpgsign=false",
-                     "commit", "-qm", "fixture"], check=True)
+                     "commit", "-qm", "fixture"],
+                    env=git_env, check=True)
 
             packages = {
                 ident: (directory, data.get("package") or {})

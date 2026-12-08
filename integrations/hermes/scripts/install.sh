@@ -261,16 +261,34 @@ install_plugin_files() {
     # First install: DEST_DIR does not exist yet — guard via its parent so a
     # checkout-inside-source layout (e.g. HERMES_HOME=./.hermes) is refused
     # before mkdir/copy, not half-way through them (T3 review r1 MINOR 2).
-    __dest_parent_real="$(cd "$(dirname "$DEST_DIR")" 2>/dev/null && pwd -P)" || __dest_parent_real=""
+    # Walk up to the nearest EXISTING ancestor (a fresh HERMES_HOME has no
+    # plugins/ yet) and re-append the missing segments (T3 delta r1 MINOR 2),
+    # and compare against the FULL destination path (parent + basename) — a
+    # source elsewhere under plugins/ is valid (T3 delta r1 MINOR 1).
+    __dest_parent_real=""
+    __rest=""
+    __probe="$(dirname "$DEST_DIR")"
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
+             21 22 23 24 25 26 27 28 29 30 31 32; do
+      if __p="$(cd "$__probe" 2>/dev/null && pwd -P)"; then
+        __dest_parent_real="$__p"
+        break
+      fi
+      # ${var##*/} instead of basename: the no-git PATH (case 10) does not
+      # carry basename, and set -e would abort the installer on it.
+      __rest="/${__probe##*/}$__rest"
+      __probe="$(dirname "$__probe")"
+    done
     if [ -n "$__dest_parent_real" ]; then
+      __dest_virtual="$__dest_parent_real$__rest/${DEST_DIR##*/}"
       case "$__src_real/" in
-        "$__dest_parent_real"/*)
-          warn "source (${__src_real}) is inside the destination (${DEST_DIR}) — refusing to install"
+        "$__dest_virtual"/*)
+          warn "source (${__src_real}) is inside the destination (${__dest_virtual}) — refusing to install"
           return 1 ;;
       esac
-      case "$__dest_parent_real/" in
+      case "$__dest_virtual/" in
         "$__src_real"/*)
-          warn "destination (${DEST_DIR}) is inside the source (${__src_real}) — refusing to install"
+          warn "destination (${__dest_virtual}) is inside the source (${__src_real}) — refusing to install"
           return 1 ;;
       esac
     fi
@@ -297,9 +315,10 @@ install_plugin_files() {
     warn "(the symlink target and its contents are left untouched)"
     rm -f "${DEST_DIR}/hooks"
   fi
-  # cp writes through a destination symlink that has a shipped name, and
-  # each unlink is announced (T1.5 review r1, MINOR 2). This runs BEFORE the
-  # copy: afterwards the prune would only report what cp already overwrote.
+  # cp -R follows a destination symlink whose name matches a shipped entry
+  # and writes through it, and the prune afterwards would only report what
+  # the copy already overwrote — so every link is unlinked here, BEFORE the
+  # copy, and each unlink is announced (T1.5 review r1, MINOR 2).
   find "$DEST_DIR" -type l -print0 | while IFS= read -r -d '' __l; do
     say "removing symlink (replaced by the shipped entry): ${__l#"$DEST_DIR"/}"
     rm -f "$__l"

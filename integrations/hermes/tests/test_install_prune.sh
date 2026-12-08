@@ -249,4 +249,25 @@ check "12b: refusal is explained" grep -qF "refusing to install" "$OUT"
 check "12b: destination contents untouched" test -f "$DEST/stale"
 check "12b: source untouched" test -f "$s12b/plugin.yaml"
 
+# 13: first-install overlap guard, delta r1 m1/m2: a fresh HERMES_HOME
+# inside the source is refused (plugins/ does not exist yet — the walk-up
+# ancestor resolution must still catch it); a source elsewhere under
+# plugins/ is VALID and installs fine (parent+basename matching, not parent/*).
+s13="$TMP/checkout-13"; make_src "$s13"
+H13="$s13/.hermes"
+OUT="$TMP/13.txt"
+HOME="$TMP" HERMES_HOME="$H13" "$BASH_BIN" "$s13/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "13: fresh HERMES_HOME inside the source is refused" test "$rc" -ne 0
+check "13: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "13: source untouched (no plugins/ created)" absent "$H13/plugins"
+
+s13b="$TMP/plugins-src/cti-src/integrations/hermes"; make_src "$s13b"
+H="$TMP/home-13b"
+OUT="$TMP/13b.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s13b/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "13b: a source elsewhere under plugins/ installs fine" test "$rc" -eq 0
+check "13b: manifest written" test -f "$H/plugins/curated-thoughts/files.manifest"
+
 exit "$fail"
