@@ -93,6 +93,49 @@ The post-install reload + verify block from #136 runs unchanged after the
 prune, so an upgrade that removes stale skills ends with the same
 "reload and prove liveness" step the stale files would otherwise poison.
 
+### First upgrade from pre-0.16.0 (no prior manifest) — sequencing
+
+Part A needs no prior manifest: the shipped set `S` is derived from
+`SCRIPT_SRC` fresh at every install, so the FIRST 0.16.0 upgrade prunes
+against `S` directly and writes the first `files.manifest` at the end. Part B
+only consults the manifest, so the order that matters is installer-then-
+doctor — which is already the taught order (tutorial step 5: install, then
+`ct_doctor.py check`). The observable first-upgrade sequence on a drifted
+machine: doctor before upgrade → new `install-drift` WARN (pre-manifest
+install); run installer → stale files pruned, manifest recorded; doctor
+after → PASS. The WARN is a waypoint in the taught flow, never a dead end.
+
+### Runtime-state audit of DEST_DIR (why pruning is safe)
+
+The prune assumes DEST_DIR holds only shipped plugin files plus bytecode
+caches. Verified against origin/main e3823cf:
+
+- `ct_doctor.py` performs NO file writes into the plugin dir — its only
+  `open(..., "w/a")`-mode usage in the shipped script is none (the sole
+  `open()` target is a read of `/proc/stat`). The #136 registration-evidence
+  ledger lives at `~/.hermes/cache/ct-plugin-evidence/registrations.jsonl` —
+  under the Hermes home cache dir, OUTSIDE the plugin dir.
+- `install.sh` writes into `DEST_DIR` only via the copy itself (plus the
+  prune of named build junk); nothing else in the script targets it.
+- `hooks/session-start.py` uses `Path(__file__)` only to LOCATE `scripts/`
+  for imports — a read path, never a write target.
+- The plugin's runtime state otherwise lives outside the plugin dir by
+  design: session ledgers are in-context `<!-- ct-fact:... -->` markers,
+  brain writes go to CT (rule 7), and the sidecar owns the brain paths.
+- The one runtime-generated thing that DOES appear inside the plugin dir is
+  Python bytecode (`__pycache__/`, `*.pyc`) — already handled: it is in the
+  prune's closed cache filter and ignored on both sides of the Part B diff.
+- Corroboration from the field: the cti-dogfood-install-2026-12-06 receipts
+  found ONLY vendor files in the drifted dir (old-generation `references/`,
+  a dev script, a `.bak`) — no user or runtime state, exactly the shape this
+  audit predicts.
+
+The implementation still pins all of this in tests: the inherited byte-
+identity contract (fake HERMES_HOME outside DEST_DIR unchanged) and new
+cases asserting `__pycache__` regen neither breaks the prune nor trips the
+doctor.
+
+
 ### Part B — doctor check `install-drift` (WARN-only, hermes port)
 
 New WARN-only doctor check comparing the installed plugin dir against the
@@ -146,10 +189,30 @@ sibling py ports.
   new doctor check). Files: `integration.yaml`, mirror `plugin.yaml`,
   `CHANGELOG.md` (new `## 0.16.0 — 2026-12-08` section below the intro),
   `scripts/install.sh`, `scripts/ct_doctor.py`, tests.
-- `integrations/claude-code`: 0.11.0 → **0.11.1** (patch: empty region
-  markers in shipped `ct_doctor.py`).
-- `integrations/docker-agent`: 0.5.0 → **0.5.1** (patch: same).
-- `python3 tools/ct_ci.py readme` regenerated + `readme --check` green.
+- `integrations/claude-code`: 0.11.0 → **0.11.1** and
+  `integrations/docker-agent`: 0.5.0 → **0.5.1** — **patch, not minor,
+  carrier-only bumps** (exact precedent: claude-code 0.10.1 / docker-agent
+  0.4.2 in the #136 lane, whose CHANGELOG entries read "Carrier-only bump:
+  the shared `ct_doctor.py` gained the Hermes upgrade-liveness check in
+  harness-specific regions; this port's copy carries the empty regions (no
+  behavior change here)"). Bump level tracks the PORT's user-visible
+  behavior: on claude-code and docker-agent the `install-drift` check is
+  NOT active — their `ct_doctor.py` copies carry only the empty
+  `install-drift` region markers (the parity gate's requirement that all py
+  copies be byte-identical OUTSIDE regions and carry identical region
+  positions). No new check in their EXPECTED_CHECKS, no new output, no new
+  exit behavior — nothing user-facing changes, hence patch. A minor bump
+  would misstate the release as carrying a new capability those users don't
+  get.
+- **Why openclaw/opencode (TS) are out of scope entirely:** they do not
+  ship `ct_doctor.py` at all — their doctors are `ct_doctor.ts` mirrors
+  with their own check lists, not covered by the py parity gate
+  (test_shared_script_parity.py gates only the py trio). Neither port has
+  an installer or a plugin-owned destination directory (sibling-port
+  survey), so there is no drift surface to check and no region obligation.
+  Their shipped files don't change in this lane → no bump at all (the
+  policy gate requires bumps only where shipped files changed).
+  `python3 tools/ct_ci.py readme` regenerated + `readme --check` green.
 - Policy gate `python3 tools/ct_ci.py policy --base origin/main` run locally
   before push — it fails the PR until every port whose shipped files changed
   carries its bump (the two patch ports exist precisely for this gate).
