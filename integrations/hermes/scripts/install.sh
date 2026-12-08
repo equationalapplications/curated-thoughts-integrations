@@ -27,6 +27,10 @@
 
 set -euo pipefail
 
+# CDPATH makes a plain `cd dir` PRINT the directory, which would corrupt
+# command substitutions that resolve paths via cd+pwd (T3 delta r4 nit).
+unset CDPATH
+
 PLUGIN_NAME="curated-thoughts"
 SIDECAR_CMD="${HERMES_CT_SIDECAR:-curated-thoughts-mcp}"
 # Honor a pre-set HERMES_HOME (profile-scoped installs) and fall back to
@@ -284,7 +288,7 @@ install_plugin_files() {
       __probe="$__next"
     done
     if [ -z "$__dest_parent_real" ]; then
-      warn "cannot resolve any existing ancestor of ${DEST_DIR} — refusing to install without drift checks"
+      warn "cannot resolve any existing ancestor of ${DEST_DIR} — cannot verify source/destination overlap; refusing to install"
       return 1
     fi
     if [ -n "$__rest" ]; then
@@ -304,19 +308,19 @@ install_plugin_files() {
         esac
       done
     fi
-    if [ -n "$__dest_parent_real" ]; then
-      __dest_virtual="$__dest_parent_real$__rest/${DEST_DIR##*/}"
-      case "$__src_real/" in
-        "$__dest_virtual"/*)
-          warn "source (${__src_real}) is inside the destination (${__dest_virtual}) — refusing to install"
-          return 1 ;;
-      esac
-      case "$__dest_virtual/" in
-        "$__src_real"/*)
-          warn "destination (${__dest_virtual}) is inside the source (${__src_real}) — refusing to install"
-          return 1 ;;
-      esac
-    fi
+    # __dest_parent_real is guaranteed non-empty here (the walk refuses when
+    # nothing resolves), so the containment checks run unconditionally.
+    __dest_virtual="$__dest_parent_real$__rest/${DEST_DIR##*/}"
+    case "$__src_real/" in
+      "$__dest_virtual"/*)
+        warn "source (${__src_real}) is inside the destination (${__dest_virtual}) — refusing to install"
+        return 1 ;;
+    esac
+    case "$__dest_virtual/" in
+      "$__src_real"/*)
+        warn "destination (${__dest_virtual}) is inside the source (${__src_real}) — refusing to install"
+        return 1 ;;
+    esac
   fi
   # A symlinked destination would aim the prune at someone else's directory.
   if [ -L "$DEST_DIR" ]; then

@@ -33,14 +33,30 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # TRACKED in the real repo that integration.yaml's package rules
         # would drop from the tarball (or vice versa) breaks clone/tarball
         # equivalence; the fixture-based tests cannot see it.
-        dirty = subprocess.run(
+        prefix = "integrations/hermes/"
+        st = subprocess.run(
             ["git", "-C", str(REPO), "status", "--porcelain",
              "--", "integrations/hermes"],
             capture_output=True, text=True, check=True,
         )
-        if dirty.stdout.strip():
+        # Bytecode caches created by running the tests are untracked but are
+        # never clean-tree-relevant: they are filtered on BOTH sides
+        # (T3 delta r4 MAJOR 1 — the check must not skip on a tree where
+        # Python has run). Any other change means the tree cannot vouch for
+        # the tracked set and the test skips.
+        dirty = []
+        for line in st.stdout.splitlines():
+            path = line[3:].strip().strip('"').rstrip("/")
+            rel = path.removeprefix(prefix)
+            parts = Path(rel).parts
+            if ct_ci_package._is_tool_cache(parts + ("x",)) or \
+                    ct_ci_package._is_tool_cache(parts):
+                continue
+            dirty.append(path)
+        if dirty:
             self.skipTest(
-                "dirty checkout; equivalence is defined against a clean tree")
+                f"dirty checkout (non-cache changes): {dirty[:3]}; equivalence "
+                "is defined against a clean tree")
         packages = {
             ident: (directory, data.get("package") or {})
             for ident, directory, data in ct_ci_manifest.discover_manifests(REPO)
@@ -61,19 +77,32 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # A gitignored non-cache file (a local .env, .venv/, build/) is in
         # rglob but not tracked — equivalence is defined against a tree whose
         # ignored entries are all caches; skip on anything else (delta r2
-        # item 2) rather than fail on machines that "look clean".
-        ignored = subprocess.run(
+        # item 2) rather than fail on machines that "look clean". Entries are
+        # parsed with -z (no C-style quoting, T3 delta r4 MINOR 4), and a
+        # COLLAPSED ignored directory entry ("!! …/__pycache__/") is tested as
+        # a parent so cache dirs count as caches and never trigger the skip
+        # (T3 delta r4 MAJOR 1).
+        ignored_raw = subprocess.run(
             ["git", "-C", str(REPO), "status", "--porcelain", "--ignored",
-             "--", "integrations/hermes"],
+             "-z", "--", "integrations/hermes"],
             capture_output=True, text=True, check=True,
-        ).stdout.splitlines()
-        for line in ignored:
-            if not line.startswith("!! "):
+        ).stdout
+        for entry in ignored_raw.split("\0"):
+            if not entry.startswith("!! "):
                 continue
-            rel = line[3:].strip().rstrip("/").removeprefix(prefix)
-            if rel and not ct_ci_package._is_tool_cache(Path(rel).parts):
+            rel = entry[3:].strip()
+            is_dir = rel.endswith("/")
+            rel = rel.rstrip("/").removeprefix(prefix)
+            if not rel:
+                continue
+            parts = Path(rel).parts
+            if is_dir:
+                cache = ct_ci_package._is_tool_cache(parts + ("x",))
+            else:
+                cache = ct_ci_package._is_tool_cache(parts)
+            if not cache:
                 self.skipTest(
-                    f"gitignored non-cache file present: {rel}; equivalence "
+                    f"gitignored non-cache entry present: {rel}; equivalence "
                     "is defined against a tree whose ignored entries are all caches")
 
         tracked_rules_applied = {
@@ -83,6 +112,13 @@ class TestShippedSetEquivalence(unittest.TestCase):
         rglob_set = {rel for _, rel in ct_ci_package._selected_files(source, package)}
         self.assertIn("plugin.yaml", rglob_set)
         self.assertEqual(tracked_rules_applied, rglob_set)
+        # KNOWN GAP (T3 delta r4 MINOR 2, documented in docs/
+        # spec-hermes-plugin-v0.md §6): the installer's git leg filters with
+        # the closed cache list only — it does NOT apply package.exclude — so
+        # a tracked path merely containing a cache-ish substring (e.g.
+        # foo.pyconfig) ships from a checkout but not from the tarball. Keep
+        # such names out of tracked files; the fixture legs cover the
+        # installer's actual filtering.
 
     def _run_install_and_compare(self, make_git_repo):
         with tempfile.TemporaryDirectory() as tmp:
