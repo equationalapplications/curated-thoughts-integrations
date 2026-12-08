@@ -163,10 +163,10 @@ Exit code 0 = all PASS, 1 = any FAIL, 2 = WARNs only (CI-usable).
   ships every tracked non-cache file. Today the `package.exclude` rules only
   drop caches — which the checkout leg also drops — so the two legs agree;
   the shipped-set equivalence test fails if include/exclude rules ever drop
-  a tracked non-cache file. When the `CI` environment variable is set, that
-  test FAILS on a dirty tree or a local gitignored non-cache file;
-  otherwise (local runs) it skips on those. It enforces the agreement only
-  on a clean checkout — CI.
+  a tracked non-cache file. When `CI` is set to a truthy value (anything
+  but empty, `0` or `false`), that test FAILS on a dirty tree or a local
+  gitignored non-cache file; otherwise (local runs) it skips on those.
+  Agreement is therefore enforced only in CI, on a clean checkout.
   When installing from a checkout, stage (`git add`) any NEW file you want
   to keep — only tracked files are considered shipped.
 - Prunes build junk and stale Claude Code-era manifests (`plugin.json`,

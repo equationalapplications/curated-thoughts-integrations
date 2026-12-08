@@ -34,26 +34,24 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # would drop from the tarball (or vice versa) breaks clone/tarball
         # equivalence; the fixture-based tests cannot see it.
         prefix = "integrations/hermes/"
-        # In CI the enforcement must not silently degrade to a skip: fail on
-        # a dirty or ignored non-cache tree instead (T3 delta r7 MINOR 1).
-        # Locally, skip. Entries are -z fields: paths are exact, no quoting,
-        # so use line[3:] verbatim (T3 delta r7 MINOR 2).
         st = subprocess.run(
             ["git", "-C", str(REPO), "status", "--porcelain", "-z",
              "--", "integrations/hermes"],
             capture_output=True, text=True, check=True,
         )
-        # When CI is set the guards FAIL on a dirty or non-cache-ignored
-        # tree; otherwise they skip (T3 delta r7 MINOR 1, tightened per
-        # delta r8 MINOR 2: CI=false/0 must not enable enforcement).
+        # When CI is set to a truthy value (anything but empty, "0" or
+        # "false") the guards FAIL on a dirty or non-cache-ignored tree;
+        # otherwise they skip (T3 delta r7 MINOR 1, tightened per delta r8
+        # MINOR 2).
         enforce = os.environ.get("CI", "").lower() not in ("", "0", "false")
         # Bytecode caches created by running the tests are untracked but are
         # never clean-tree-relevant: they are filtered on BOTH sides
         # (T3 delta r4 MAJOR 1 — the check must not skip on a tree where
         # Python has run). Entries are -z fields: paths are exact, no
-        # quoting, so use entry[3:]/line[3:] verbatim (T3 delta r7 MINOR 2). Any other change means the tree cannot vouch for
-        # the tracked set and the test skips. Parsed with -z (delta r5 n1);
-        # a rename's second NUL field (the old path) is consumed and skipped.
+        # quoting, so use entry[3:]/line[3:] verbatim (T3 delta r7 MINOR 2).
+        # Any other change means the tree cannot vouch for the tracked set
+        # and the test skips; a rename's second NUL field (the old path) is
+        # consumed and skipped.
         dirty = []
         entries = [e for e in st.stdout.split("\0") if e]
         i = 0
