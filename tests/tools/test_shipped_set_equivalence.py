@@ -43,16 +43,26 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # never clean-tree-relevant: they are filtered on BOTH sides
         # (T3 delta r4 MAJOR 1 — the check must not skip on a tree where
         # Python has run). Any other change means the tree cannot vouch for
-        # the tracked set and the test skips.
+        # the tracked set and the test skips. Parsed with -z (delta r5 n1);
+        # a rename's second NUL field (the old path) is consumed and skipped.
         dirty = []
-        for line in st.stdout.splitlines():
-            path = line[3:].strip().strip('"').rstrip("/")
-            rel = path.removeprefix(prefix)
+        entries = [e for e in st.stdout.split("\0") if e]
+        i = 0
+        while i < len(entries):
+            line = entries[i]
+            code, path = line[:2], line[3:].strip()
+            is_dir = path.endswith("/")
+            rel = path.rstrip("/").removeprefix(prefix)
             parts = Path(rel).parts
-            if ct_ci_package._is_tool_cache(parts + ("x",)) or \
-                    ct_ci_package._is_tool_cache(parts):
-                continue
-            dirty.append(path)
+            if is_dir:
+                cache = ct_ci_package._is_tool_cache(parts + ("x",))
+            else:
+                cache = ct_ci_package._is_tool_cache(parts)
+            if not cache:
+                dirty.append(path)
+            if "R" in code or "C" in code:
+                i += 1  # consume the rename's old-path field
+            i += 1
         if dirty:
             self.skipTest(
                 f"dirty checkout (non-cache changes): {dirty[:3]}; equivalence "
@@ -112,13 +122,18 @@ class TestShippedSetEquivalence(unittest.TestCase):
         rglob_set = {rel for _, rel in ct_ci_package._selected_files(source, package)}
         self.assertIn("plugin.yaml", rglob_set)
         self.assertEqual(tracked_rules_applied, rglob_set)
-        # KNOWN GAP (T3 delta r4 MINOR 2, documented in docs/
-        # spec-hermes-plugin-v0.md §6): the installer's git leg filters with
-        # the closed cache list only — it does NOT apply package.exclude — so
-        # a tracked path merely containing a cache-ish substring (e.g.
-        # foo.pyconfig) ships from a checkout but not from the tarball. Keep
-        # such names out of tracked files; the fixture legs cover the
-        # installer's actual filtering.
+        # INVARIANT (T3 delta r5 M2): package.exclude must never drop a
+        # tracked non-cache file — the checkout leg (closed cache list only)
+        # and the tarball leg (rules) would silently diverge. See
+        # docs/spec-hermes-plugin-v0.md §6.
+        tracked_cache_filtered = {
+            rel for rel in tracked
+            if not ct_ci_package._is_tool_cache(Path(rel).parts)
+        }
+        self.assertEqual(
+            tracked_cache_filtered, tracked_rules_applied,
+            "a package.exclude rule dropped a tracked non-cache file — "
+            "checkout and tarball installs would diverge (see §6)")
 
     def _run_install_and_compare(self, make_git_repo):
         with tempfile.TemporaryDirectory() as tmp:
