@@ -51,13 +51,70 @@ already shipped; this lane is the original merge-copy pruning scope, which
   in place" by design (`say "refreshing plugin files (existing extra files
   are left in place)"`), with only the four named prunes.
 - The shipped-set definition already exists in the repo — the release
-  pipeline's `_selected_files` (tools/ct_ci_package.py:44-76, `CACHE_DIR_NAMES`
-  / `CACHE_SUFFIXES` closed lists) — but nothing consumes it at install time.
+  pipeline's `_selected_files` (tools/ct_ci_package.py:60-77, built on the
+  `CACHE_DIR_NAMES` / `CACHE_SUFFIXES` closed lists at :50-51) — but nothing
+  consumes it at install time.
 - For a git checkout, the tracked-file set (`git ls-files`) is exactly what
   the hermes release tarball contains: hermes `integration.yaml` `package:`
   is `include: ["**"]` with only cache exclusions, and hermes ships no built
   gitignored artifacts (python port; the vendored `lib/ct-wisdom-core` build
   is a node-port-only step in release.yml).
+
+## Amendment log (T3 Opus plan review r1, 2026-12-08, $0.88, verdict
+## REQUEST CHANGES — 1 BLOCKER / 4 MAJOR / 5 MINOR, all verified against
+## source and folded)
+
+- **B1 (blocker):** the git-path gate below now requires the repo to
+  actually TRACK the plugin (`git ls-files --error-unmatch plugin.yaml`),
+  not merely be inside a work tree — `rev-parse --is-inside-work-tree`
+  succeeds under ANY enclosing repo (tarball unpacked in `~/src/` of
+  another repo; `$HOME` under dotfiles git), where `ls-files` returns
+  nothing and an empty `S` would prune the entire freshly-copied plugin.
+  Plus a hard guard: `S` empty or missing `plugin.yaml` → skip the prune,
+  `warn`. Bash test case added (tarball-style source nested in an unrelated
+  `git init` dir: every file must land).
+- **M1:** the single-new-region placement was wrong — `registry-liveness-run`
+  sits INSIDE `run_checks()` (ct_doctor.py:2199-2201), so a region placed
+  after it would nest the function. Corrected: `check_install_drift` def
+  goes inside the EXISTING hermes-only `registration-check` region; the run
+  line goes in a NEW `install-drift` run region directly after
+  `registry-liveness-run` (REGIONED tuple gains `"install-drift"` LAST —
+  the parity test checks region ORDER, test_shared_script_parity.py:213-221).
+  Owner note: an alternative (run line inside the existing
+  `registry-liveness-run` region) needs NO REGIONED change, NO sibling-port
+  edits and NO carrier bumps — flagged to the owner; default remains the
+  spec'd two-region shape pending the ruling.
+- **M2:** symlink unlink moves BEFORE the copy — `cp -R` follows a DEST
+  symlink whose name matches a shipped file/dir (`DEST/skills`,
+  `DEST/plugin.yaml`) and writes through it before the prune could unlink
+  it; the existing `hooks/` guard generalizes to
+  `find "$DEST_DIR" -type l -exec rm -f {} +` pre-copy. Bash test now
+  plants symlinks at SHIPPED names.
+- **M3:** the equivalence test now drives the REAL installer: pristine tree
+  built with `git archive HEAD integrations/hermes | tar -x`, expected set
+  from `_selected_files(tmp, package)` (package loaded via `ct_ci_manifest`,
+  `tools/` on `sys.path` per test_ct_ci_discover.py:10), actual from the
+  `files.manifest` a real `install.sh` run produces — not a Python
+  re-implementation of the bash logic. Git-path cases (incl. deleted
+  working-tree file) live in a separate synthetic temp repo.
+- **M4:** install.sh contains NO version parsing today (the plan's
+  "existing sed/awk parsing" claim was wrong; `version_mirror` is CI
+  tooling). Specified: minimal `awk -F': *' '/^version:/{print $2; exit}'`
+  on the copied `plugin.yaml`, quotes stripped, version omitted from the
+  header on parse failure.
+- **m1:** matrix includes `macos-latest` (bash 3.2: no `declare -A`, no
+  `mapfile`; `comm -z` is GNU-only) — the S/prune set operations are pinned
+  portable: sorted NUL lists + `sort -z` + while-read merge, or delegation
+  to `python3 -I` (install.sh already probes python3).
+- **m2:** under `set -euo pipefail` a failing `git` in a pipeline aborts the
+  installer — the git path gets explicit `|| fallback` handling; test with
+  `git` absent from PATH.
+- **m4:** stale line pins corrected (`CACHE_DIR_NAMES`/`CACHE_SUFFIXES` at
+  ct_ci_package.py:50-51, `_selected_files` at 60-77; registry-liveness
+  resolution at ct_doctor.py:1363-1368).
+- **m5:** the full-run exit test narrowed to `exit_code_for` semantics plus
+  a `run_checks` stub (a full `check` run would need sidecar/MCP/brain
+  stubs).
 
 ## Proposed change
 
@@ -67,10 +124,16 @@ After the merge-copy and the existing four prunes, `install_plugin_files`
 gains a **mirror prune** driven by the shipped set `S`:
 
 1. **Derive `S` from the source:**
-   - If `SCRIPT_SRC` is a git work tree (`git -C "$SCRIPT_SRC" rev-parse
-     --is-inside-work-tree` succeeds): `S` = `git -C "$SCRIPT_SRC" ls-files`
-     (tracked files only — this is the tarball set, and it excludes ALL
-     gitignored junk, the exact issue-2 class).
+   - **Git-path gate (B1 fix):** the git path is taken ONLY when the
+     enclosing repo actually tracks the plugin:
+     `git -C "$SCRIPT_SRC" ls-files --error-unmatch plugin.yaml >/dev/null
+     2>&1`. (`rev-parse --is-inside-work-tree` alone succeeds under ANY
+     enclosing repo — a tarball unpacked inside another repo, or `$HOME`
+     under dotfiles git — where `ls-files` yields nothing and an empty `S`
+     would delete the entire freshly-copied plugin.) If so:
+     `S` = (`git -C "$SCRIPT_SRC" ls-files` output) ∩ (files actually
+     present in `SCRIPT_SRC`) — this is the tarball set, and it excludes ALL
+     gitignored junk, the exact issue-2 class.
    - Otherwise (release-tarball extract, no `.git`): `S` = recursive walk of
      `SCRIPT_SRC` minus the closed cache filter mirrored from
      `ct_ci_package.py` (`__pycache__`, `.ruff_cache`, `.pytest_cache`,
@@ -93,6 +156,15 @@ gains a **mirror prune** driven by the shipped set `S`:
      by a test (test plan item 15).
 2. **Prune:** any file or directory under `DEST_DIR` not in `S` is removed;
    directories that lose their last entry are removed too. Hard safety rules:
+   - **Empty-`S` hard guard (B1):** if `S` is empty or does not contain
+     `plugin.yaml`, SKIP the prune entirely with a `warn` (never delete on a
+     derivation the installer cannot vouch for).
+   - **Symlinks unlinked BEFORE the copy (M2):** `cp -R` follows a DEST
+     symlink whose name matches a shipped file or directory (`DEST/skills`,
+     `DEST/plugin.yaml`) and writes through it — generalize the existing
+     `hooks/` guard: `find "$DEST_DIR" -type l -exec rm -f {} +` before
+     `cp -R` (unlinks links only, never targets). The prune additionally
+     never follows or traverses a symlink.
    - The prune operates ONLY inside `DEST_DIR` (plugin-owned; the existing
      prunes already establish this contract).
    - Never follow a symlink during the prune: a symlink entry inside
@@ -199,10 +271,19 @@ manifest:
 
 Placement in the parity layout (ground truth from origin/main e3823cf):
 
-- The check function and its run-wiring live in a NEW harness-specific region
-  `install-drift` in hermes `ct_doctor.py` (precedent: `check_registry_liveness`
-  + its `registry-liveness-run` wiring line sit inside hermes-only regions;
-  claude-code and docker-agent carry the same region markers empty).
+- The check function's def lives INSIDE the EXISTING hermes-only
+  `registration-check` region of hermes `ct_doctor.py` (that is where the
+  precedent actually puts `check_registry_liveness`, def at 1354 within
+  regions 1077-1832); its run line lives in a NEW `install-drift` RUN region
+  placed directly after `registry-liveness-run` (which sits inside
+  `run_checks()` — a region placed after it can hold only the run line, not
+  a def, or the function would nest). claude-code and docker-agent carry the
+  same new region markers empty. `REGIONED` gains `"install-drift"` LAST —
+  the parity test asserts region ORDER (test_shared_script_parity.py:213-221).
+  Owner question outstanding: the run line could instead go inside the
+  existing `registry-liveness-run` region, which would need NO REGIONED
+  change, NO sibling edits, NO carrier bumps — flagged to the owner; the
+  spec'd two-region shape is the default until ruled.
 - claude-code and docker-agent `ct_doctor.py` gain the same
   `# >>> harness-specific: install-drift` / `# <<<` markers at the same
   positions, with empty bodies.
@@ -285,10 +366,12 @@ each case runs the real `install.sh` against a fake `HERMES_HOME`):
 6. Existence filter (owner pin 1b): source clone containing a tracked file
    deleted from the working tree (`rm` without `git rm`) → the file lands in
    neither DEST nor files.manifest — no phantom manifest line.
-7. Byte-identity contract (inherited from the #133 lane): sha256 manifest of
-   the fake HERMES_HOME OUTSIDE DEST_DIR is identical before/after — the
-   prune never escapes the plugin dir. Includes a DEST symlink case: a
-   symlink inside DEST pointing outside is unlinked, its target untouched.
+7. Byte-identity + symlink (item 7, M2-hardened): sha256 manifest of
+   everything in the fake HERMES_HOME OUTSIDE DEST_DIR is identical
+   before/after — the prune never escapes the plugin dir. Symlink cases
+   plant links at SHIPPED names (`DEST/skills` → outside dir,
+   `DEST/plugin.yaml` → outside file): both unlinked before the copy, the
+   shipped real files installed in their place, targets untouched.
 
 Doctor tests (extend `integrations/hermes/tests/test_ct_doctor.py` + new
 `test_ct_doctor_install_drift.py`):
@@ -306,23 +389,40 @@ Doctor tests (extend `integrations/hermes/tests/test_ct_doctor.py` + new
     INSTALLED plugin dir under `HERMES_HOME`, never the checkout; on an
     uninstalled machine (no plugin dir) the check is a no-op PASS note —
     no WARN, no FAIL.
-13. Exit contract: WARN + 0 FAIL = exit 2; clean = 0; `--json` shape lists
+13. Exit contract (m5-narrowed): unit-test `exit_code_for` semantics (WARN
+    + 0 FAIL → 2, clean → 0) plus a `run_checks` stub — NOT a full `check`
+    run (that would need sidecar/MCP/brain stubs); `--json` shape lists
     the check with WARN status and no file contents anywhere in output.
 14. Count pins: hermes `EXPECTED_CHECKS` = 13 with `install-drift` last;
     claude-code unchanged; docker-agent's own assertion still true.
 
-Shipped-set equivalence (owner pin 1a):
+Shipped-set equivalence (owner pin 1a, M3-corrected — drives the REAL
+installer, not a re-implementation):
 
-15. New `tests/tools/test_shipped_set_equivalence.py`: for a pristine
-    checkout of `integrations/hermes`, the installer's `S` derivation
-    (`git ls-files` ∩ existing files, cache-filtered) equals the path set of
-    `ct_ci_package.py::_selected_files(directory, package)` exactly.
+15. New `tests/tools/test_shipped_set_equivalence.py`: build a pristine
+    tree with `git archive HEAD integrations/hermes | tar -x -C tmp`
+    (no `.git` → exercises the walk path), compute expected =
+    `_selected_files(tmp, package)` (package loaded via `ct_ci_manifest`,
+    `tools/` on `sys.path` per test_ct_discover precedent), run the REAL
+    `install.sh` against that source with a fake `HERMES_HOME`, and assert
+    the produced `files.manifest` body equals the expected set exactly.
 
 Parity gate:
 
 16. `tests/tools/test_shared_script_parity.py` green with `install-drift`
-    added to `REGIONED`; empty markers in claude-code/docker-agent at the
-    same positions as hermes's region.
+    added to `REGIONED` (LAST in the tuple — order is asserted); empty
+    markers in claude-code/docker-agent at the same positions as hermes's
+    region.
+
+T3 r1 additions (amendment log items):
+
+17. B1 case: tarball-style source (no `.git`, clean) nested INSIDE an
+    unrelated `git init` directory → installer takes the walk path (git
+    gate fails: plugin not tracked there), every file lands, nothing
+    pruned.
+18. m2 case: `git` absent from PATH (PATH stripped) → installer falls back
+    to the walk with the `say` note and completes successfully; no
+    `set -e` abort.
 
 Local gates before push: per-port scoped suites for the three py ports +
 `ct_ci.py readme --check` + `ct_ci.py policy --base origin/main` + bash
