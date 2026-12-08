@@ -1477,6 +1477,48 @@ def check_registry_liveness(env=None, plugin_dir=None, linux=None):
                        "is not enabled; the hermes-registration check owns enablement")
 
 
+def check_install_drift(env=None, plugin_dir=None):
+    """(13) the installed plugin tree matches the installer's shipped manifest.
+
+    Spec: #134 Part B. WARN-only and read-only. `plugin_dir` is a test seam;
+    there is deliberately no `__file__` fallback, so a run from a source
+    checkout still assesses the installed plugin. Only paths are reported.
+    """
+    nm = "install-drift"
+    home = _resolved_home((env or {}).get("HERMES_HOME"))
+    pdir = Path(plugin_dir) if plugin_dir else home / "plugins" / PLUGIN_NAME
+    if not pdir.is_dir():
+        return CheckResult(nm, PASS, "plugin not installed — install-drift not applicable")
+    text = _read_text_file(pdir / "files.manifest", limit=None)
+    if text is None or not text.startswith("# cti-shipped-manifest"):
+        return CheckResult(
+            nm, WARN, "no shipped-file manifest in the installed plugin",
+            "install predates drift detection; re-run install.sh to record the "
+            "shipped-file manifest")
+    expected = {line.strip() for line in text.splitlines()[1:] if line.strip()}
+    on_disk = set()
+    for root, dirs, files in os.walk(pdir):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        # os.walk lists a symlinked directory but never descends into it.
+        links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+        for name in files + links:
+            if not name.endswith((".pyc", ".pyo")):
+                on_disk.add((Path(root) / name).relative_to(pdir).as_posix())
+    on_disk.discard("files.manifest")
+    drift = [
+        f"{label}: " + ", ".join(
+            repr(p) if _has_control(p) else p for p in sorted(paths))
+        for label, paths in (("extra", on_disk - expected),
+                             ("missing", expected - on_disk))
+        if paths
+    ]
+    if drift:
+        return CheckResult(
+            nm, WARN, "; ".join(drift),
+            "re-run install.sh to restore the shipped file set")
+    return CheckResult(nm, PASS, f"{len(expected)} shipped files match the manifest")
+
+
 def check_hermes_registration():
     """(7) curated-thoughts registered under mcp_servers, and the plugin
     enabled under plugins. String scan — no yaml dependency."""
@@ -2198,6 +2240,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_version_compat(None if gated else path, tool_count=tool_count, gated=gated))
 # >>> harness-specific: registry-liveness-run
     results.append(check_registry_liveness(env=merged))
+    results.append(check_install_drift(env=merged))
 # <<< harness-specific: registry-liveness-run
     return results
 

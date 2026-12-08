@@ -237,7 +237,7 @@ jobs:
           import json
           d = json.load(open('out.json'))
           names = [c['name'] for c in d['checks']]
-          assert names == ['sidecar-binary', 'sidecar-identity', 'sidecar-mcp', 'brain-dir', 'vault', 'embedding-backend', 'sidecar-env', 'hermes-registration', 'config-credentials', 'import-preflight', 'version-compat', 'registry-liveness'], names
+          assert names == ['sidecar-binary', 'sidecar-identity', 'sidecar-mcp', 'brain-dir', 'vault', 'embedding-backend', 'sidecar-env', 'hermes-registration', 'config-credentials', 'import-preflight', 'version-compat', 'registry-liveness', 'install-drift'], names
           assert d['exit_code'] == 1, d['exit_code']
           print('checks:', ', '.join(names))
           "
