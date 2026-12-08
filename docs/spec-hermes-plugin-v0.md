@@ -163,11 +163,12 @@ Exit code 0 = all PASS, 1 = any FAIL, 2 = WARNs only (CI-usable).
   ships every tracked non-cache file. Today the `package.exclude` rules only
   drop caches — which the checkout leg also drops — so the two legs agree;
   the shipped-set equivalence test fails if include/exclude rules ever drop
-  a tracked non-cache file. That test enforces the agreement only on a clean
-  checkout (CI); locally it skips on dirty trees or local gitignored files
-  rather than failing on them. When
-  installing from a checkout, stage (`git add`) any NEW file you want to
-  keep — only tracked files are considered shipped.
+  a tracked non-cache file. When the `CI` environment variable is set, that
+  test FAILS on a dirty tree or a local gitignored non-cache file;
+  otherwise (local runs) it skips on those. It enforces the agreement only
+  on a clean checkout — CI.
+  When installing from a checkout, stage (`git add`) any NEW file you want
+  to keep — only tracked files are considered shipped.
 - Prunes build junk and stale Claude Code-era manifests (`plugin.json`,
   `hooks/hooks.json`) left by pre-0.2 installs — Hermes never read them;
   a stale copy at the destination masks the real `plugin.yaml`.
