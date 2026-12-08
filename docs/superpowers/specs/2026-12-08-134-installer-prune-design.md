@@ -1,10 +1,11 @@
 # Design: #134 — installer shipped-set prune + doctor install-drift check
 
-Status: Reviewed (conditional approve, Kurt 2026-12-08, msg 1579706932321591357;
-three owner pins folded — shipped-set equivalence + existence filter, manifest
-self-exclusion + bytecode-only Part B ignore, HERMES_HOME plugin-dir
-resolution + uninstalled-machine no-op). Implementation plan next; merge held
-for owner word.
+Status: Reviewed — conditional approve (Kurt 2026-12-08, msg 1579706932321591357;
+three owner pins folded at 27f98b9). T3 Opus plan review r1 folded (1B/4M/5m,
+$0.88, at 0272792). **Option B ruled** (Kurt 2026-12-08, msg 1579711447880044606):
+run line inside the existing `registry-liveness-run` region — no REGIONED
+change, no sibling-port edits, no carrier bumps; **hermes 0.16.0 only**.
+Implementation in progress; merge held for owner word.
 Date: 2026-12-08
 Lane: kanban `t_f278b019` (board `curated-thoughts`, CTI session, thread 1576279384430481560)
 Issues: closes #134
@@ -115,6 +116,11 @@ already shipped; this lane is the original merge-copy pruning scope, which
 - **m5:** the full-run exit test narrowed to `exit_code_for` semantics plus
   a `run_checks` stub (a full `check` run would need sidecar/MCP/brain
   stubs).
+- **Owner ruling — Option B (msg 1579711447880044606):** run line inside
+  the existing `registry-liveness-run` region; no `REGIONED` change, no
+  sibling-port edits, no carrier bumps — **hermes 0.16.0 is the only bump
+  in this lane**. Plan Tasks 3 and the CC/DA parts of Task 7 dropped;
+  parity suite runs as a regression guard only.
 
 ## Proposed change
 
@@ -274,24 +280,21 @@ Placement in the parity layout (ground truth from origin/main e3823cf):
 - The check function's def lives INSIDE the EXISTING hermes-only
   `registration-check` region of hermes `ct_doctor.py` (that is where the
   precedent actually puts `check_registry_liveness`, def at 1354 within
-  regions 1077-1832); its run line lives in a NEW `install-drift` RUN region
-  placed directly after `registry-liveness-run` (which sits inside
-  `run_checks()` — a region placed after it can hold only the run line, not
-  a def, or the function would nest). claude-code and docker-agent carry the
-  same new region markers empty. `REGIONED` gains `"install-drift"` LAST —
-  the parity test asserts region ORDER (test_shared_script_parity.py:213-221).
-  Owner question outstanding: the run line could instead go inside the
-  existing `registry-liveness-run` region, which would need NO REGIONED
-  change, NO sibling edits, NO carrier bumps — flagged to the owner; the
-  spec'd two-region shape is the default until ruled.
-- claude-code and docker-agent `ct_doctor.py` gain the same
-  `# >>> harness-specific: install-drift` / `# <<<` markers at the same
-  positions, with empty bodies.
-- `tests/tools/test_shared_script_parity.py` `REGIONED` allowlist gains
-  `"install-drift"` for `ct_doctor.py` (the #133 lane's explicit-allowlist
-  step; no second constants-parsing test).
-- TS ports: no change. The plugin-dir installer does not exist outside hermes
-  (sibling-port survey below), so there is no TS surface to mirror.
+  regions 1077-1832). Its run line goes INSIDE the EXISTING
+  `registry-liveness-run` region (which sits inside `run_checks()` — the
+  only kind of content that region can hold), appended after the existing
+  registry-liveness run line.
+  **Option B ruled by the owner (msg 1579711447880044606):** NO new region,
+  NO `REGIONED` allowlist change, NO claude-code/docker-agent edits, NO
+  carrier bumps — hermes `ct_doctor.py` is the only doctor file that
+  changes, and it is not parity-gated against siblings for region-set
+  changes because regions are normalized away; hermes-only content inside
+  existing hermes-only regions keeps every other port's shipped files
+  byte-identical. The `registry-liveness-run` region now carries two run
+  lines; its name stays (renaming would touch all three ports for no
+  behavioral gain — noted in the PR description as accepted cosmetic debt).
+- claude-code and docker-agent `ct_doctor.py`: UNTOUCHED in this lane (no
+  empty markers, no bumps).
 
 ### Sibling-port survey (required by Kurt, recorded here)
 
@@ -300,9 +303,9 @@ Re-verified at e3823cf: only `integrations/hermes` ships an installer
 #133 collision scan was shipped hermes-only for the same reason). claude-code
 and docker-agent have no installer and no plugin-owned destination directory —
 a drift check has no surface to guard. deepseek/openclaw/opencode (TS ports)
-have neither installer nor doctor parity obligation with py ports. Zero
-sibling-port work in this lane beyond the empty parity regions on the two
-sibling py ports.
+have neither installer nor doctor parity obligation with py ports. With
+Option B ruled, sibling-port work in this lane is ZERO — not even carrier
+bumps: their shipped files are byte-identical before and after.
 
 ### Version bumps and files
 
@@ -310,33 +313,23 @@ sibling py ports.
   new doctor check). Files: `integration.yaml`, mirror `plugin.yaml`,
   `CHANGELOG.md` (new `## 0.16.0 — 2026-12-08` section below the intro),
   `scripts/install.sh`, `scripts/ct_doctor.py`, tests.
-- `integrations/claude-code`: 0.11.0 → **0.11.1** and
-  `integrations/docker-agent`: 0.5.0 → **0.5.1** — **patch, not minor,
-  carrier-only bumps** (exact precedent: claude-code 0.10.1 / docker-agent
-  0.4.2 in the #136 lane, whose CHANGELOG entries read "Carrier-only bump:
-  the shared `ct_doctor.py` gained the Hermes upgrade-liveness check in
-  harness-specific regions; this port's copy carries the empty regions (no
-  behavior change here)"). Bump level tracks the PORT's user-visible
-  behavior: on claude-code and docker-agent the `install-drift` check is
-  NOT active — their `ct_doctor.py` copies carry only the empty
-  `install-drift` region markers (the parity gate's requirement that all py
-  copies be byte-identical OUTSIDE regions and carry identical region
-  positions). No new check in their EXPECTED_CHECKS, no new output, no new
-  exit behavior — nothing user-facing changes, hence patch. A minor bump
-  would misstate the release as carrying a new capability those users don't
-  get.
-- **Why openclaw/opencode (TS) are out of scope entirely:** they do not
-  ship `ct_doctor.py` at all — their doctors are `ct_doctor.ts` mirrors
-  with their own check lists, not covered by the py parity gate
-  (test_shared_script_parity.py gates only the py trio). Neither port has
-  an installer or a plugin-owned destination directory (sibling-port
-  survey), so there is no drift surface to check and no region obligation.
-  Their shipped files don't change in this lane → no bump at all (the
-  policy gate requires bumps only where shipped files changed).
-  `python3 tools/ct_ci.py readme` regenerated + `readme --check` green.
+- **claude-code, docker-agent: NO bump (Option B).** Their shipped files are
+  byte-identical before and after this lane — no region markers, no
+  REGIONED change, no carrier bumps. The earlier carrier-bump rationale
+  (0.10.1/0.4.2 precedent) applied to the two-region design; it is moot
+  under Option B.
+- deepseek/openclaw/opencode (TS): no change, no bump (no installer, no
+  doctor surface).
+- `python3 tools/ct_ci.py readme` regenerated + `readme --check` green.
 - Policy gate `python3 tools/ct_ci.py policy --base origin/main` run locally
-  before push — it fails the PR until every port whose shipped files changed
-  carries its bump (the two patch ports exist precisely for this gate).
+  before push — hermes is the only port whose shipped files change, so it
+  is the only bump the gate demands.
+- EXPECTED_CHECKS: hermes tuple gains `"install-drift"` (12 → 13);
+  claude-code tuple unchanged; docker-agent's test asserts counts in its own
+  form (no `EXPECTED_CHECKS` tuple on origin/main) — sweep it during
+  implementation and keep its count assertion true. Sweep for check-count and
+  check-name pins in BOTH assertion and prose forms across the test tree and
+  `.github/` before adding the name (lane-start checklist).
 - EXPECTED_CHECKS: hermes tuple gains `"install-drift"` (12 → 13);
   claude-code tuple unchanged; docker-agent's test asserts counts in its own
   form (no `EXPECTED_CHECKS` tuple on origin/main) — sweep it during
@@ -407,12 +400,14 @@ installer, not a re-implementation):
     `install.sh` against that source with a fake `HERMES_HOME`, and assert
     the produced `files.manifest` body equals the expected set exactly.
 
-Parity gate:
+Parity gate (Option B: regression-only):
 
-16. `tests/tools/test_shared_script_parity.py` green with `install-drift`
-    added to `REGIONED` (LAST in the tuple — order is asserted); empty
-    markers in claude-code/docker-agent at the same positions as hermes's
-    region.
+16. `tests/tools/test_shared_script_parity.py` runs UNCHANGED and green —
+    no `REGIONED` edit, no sibling markers (Option B keeps the region SET
+    identical; hermes-only content lives inside existing hermes-only
+    regions, which normalization strips before the byte-identity
+    comparison). Any parity failure during implementation means content
+    leaked outside a region — fix the placement, never weaken the gate.
 
 T3 r1 additions (amendment log items):
 

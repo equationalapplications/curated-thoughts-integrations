@@ -34,11 +34,12 @@ gate command run for real and its output read. **Merge held for Kurt.**
   `registry-liveness-run` is INSIDE `run_checks()`'s body — it can hold only
   the run line. The function DEF must live inside the existing hermes-only
   `registration-check` region (where the registry-liveness precedent's def
-  already lives). Two regions total: def in `registration-check` (existing),
-  run line in new `install-drift`. OPEN OWNER QUESTION: run line inside the
-  existing `registry-liveness-run` region instead → no REGIONED change, no
-  sibling edits, no carrier bumps, Tasks 3 + 7 shrink. Default until ruled:
-  two-region shape as spec'd.
+  already lives). **OWNER RULING — Option B (msg 1579711447880044606):** the
+  run line goes INSIDE the existing `registry-liveness-run` region (appended
+  after the registry-liveness run line). NO new region, NO `REGIONED` edit,
+  NO claude-code/docker-agent edits, NO carrier bumps — hermes 0.16.0 is
+  the only bump. Old Task 3 is DROPPED; parity suite runs unchanged as a
+  regression guard in Task 8.
 
 ## Task 1 — RED: doctor tests for `install-drift` (hermes port)
 
@@ -76,12 +77,10 @@ In `integrations/hermes/scripts/ct_doctor.py`:
   existing `registration-check` region (module-level once regions are
   normalized — Task 1's tests import it directly), near the
   `check_registry_liveness` def it mirrors (r1 M1).
-- Run line `results.append(check_install_drift(env=merged))` goes in a NEW
-  region `install-drift` placed directly after `registry-liveness-run`
-  inside `run_checks()` (two-region shape; if the owner rules for the
-  single-existing-region option, the run line goes inside
-  `registry-liveness-run` and Task 3 + the Task 7 carrier bumps are
-  dropped).
+- Run line `results.append(check_install_drift(env=merged))` goes INSIDE the
+  existing `registry-liveness-run` region, appended after the existing
+  registry-liveness run line (Option B, owner-ruled msg 1579711447880044606
+  — no new region, no REGIONED change, no sibling edits, no carrier bumps).
 - Resolution per Step 0: `home/plugins/PLUGIN_NAME` (via
   `_resolved_home(env HERMES_HOME)`), existence-checked, NO `__file__`
   fallback; missing dir → PASS note, no WARN/FAIL.
@@ -97,24 +96,12 @@ In `integrations/hermes/scripts/ct_doctor.py`:
 Gate: Task 1 tests GREEN; hermes full suite
 `python3 -m unittest discover -s tests` (from integrations/hermes) green.
 
-## Task 3 — Python mirrors + parity (claude-code, docker-agent)
+## Task 3 — DROPPED (Option B, owner-ruled msg 1579711447880044606)
 
-(Dropped entirely if the owner rules for the single-region option.)
-
-- Add the SAME `# >>> harness-specific: install-drift` / `# <<<` markers at
-  the same relative positions (directly after each port's
-  `registry-liveness-run` region) in BOTH sibling `ct_doctor.py` copies,
-  with EMPTY bodies. Byte-identical region markers across all three ports.
-- `tests/tools/test_shared_script_parity.py`: add `"install-drift"` to the
-  `REGIONED` allowlist for `ct_doctor.py`, LAST in the tuple (order is
-  asserted at :213-221).
-- claude-code EXPECTED_CHECKS tuple unchanged; docker-agent's count
-  assertion re-run and kept true (locate its assertion form during this
-  task and pin the finding in the PR description).
-
-Gates: `python3 -m pytest tests/tools/test_shared_script_parity.py` green;
-`python3 -m unittest discover -s tests` for claude-code and docker-agent
-green.
+No claude-code/docker-agent edits, no REGIONED change, no carrier bumps.
+The parity suite runs UNCHANGED as a regression guard in Task 8 — any
+failure there means hermes-only content leaked outside a hermes-only
+region; fix the placement, never weaken the gate.
 
 ## Task 4 — RED: bash installer prune tests (hermes port)
 
@@ -218,21 +205,15 @@ Task 4 bash suite against synthetic temp repos.)
 Gate: green on this machine (a real git checkout). Note in the PR: CI runs
 from a git checkout, so `git archive HEAD` matches the packaged content.
 
-## Task 7 — versions, changelogs, generated artifacts
+## Task 7 — versions, changelogs, generated artifacts (hermes ONLY, Option B)
 
-(If the owner rules for the single-region option, claude-code and
-docker-agent are NOT touched in this lane at all and this task shrinks to
-hermes only.)
+claude-code and docker-agent are NOT touched in this lane (no carrier
+bumps under Option B).
 
 - hermes: `integration.yaml` + `plugin.yaml` 0.15.0 → 0.16.0; CHANGELOG new
   `## 0.16.0 — 2026-12-08` section (installer shipped-set prune +
   files.manifest; doctor `install-drift` WARN-only check; bytecode-only
   ignore; HERMES_HOME resolution), below the intro, above `## 0.15.0`.
-- claude-code: 0.11.0 → 0.11.1; docker-agent: 0.5.0 → 0.5.1; both
-  CHANGELOGs: "Carrier-only bump: the shared `ct_doctor.py` gained the
-  Hermes install-drift check in harness-specific regions; this port's copy
-  carries the empty regions (no behavior change here)" — wording mirroring
-  the 0.10.1/0.4.2 precedent.
 - `python3 tools/ct_ci.py readme` regenerate; `readme --check` green.
 
 Gate: `python3 tools/ct_ci.py policy --base origin/main` green (this FAILS
