@@ -66,8 +66,10 @@ items 8-13), building a fake `HERMES_HOME` with
    NOT a full `check` run; `--json` lists the check with WARN and no file
    contents in any output.
 
-Gate: `python3 -m pytest integrations/hermes/tests/test_ct_doctor_install_drift.py`
-must FAIL (check missing) — capture the red output.
+Gate: `python3 -m unittest discover -s integrations/hermes/tests -p
+"test_ct_doctor_install_drift.py"` must FAIL (check missing) — capture the
+red output. (Unittest form, not pytest: the repo's suite is unittest and
+pytest is not installed in the controller venv; same discovery semantics.)
 
 ## Task 2 — GREEN: hermes `install-drift` check + wiring
 
