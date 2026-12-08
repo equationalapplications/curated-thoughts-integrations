@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Issue #134: install.sh mirrors the shipped set into the plugin dir (prunes
+# everything else) and records it in files.manifest.
+#
+# install.sh derives its source from its own location, so every case copies the
+# real installer into a small synthetic source tree and runs it from there.
+set -u
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+HERMES_SRC="${ROOT}/integrations/hermes"
+BASH_BIN="$(command -v bash)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fail=0
+ok()  { echo "PASS: $*"; }
+bad() { echo "FAIL: $*"; fail=1; }
+check() { local d="$1"; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+# The caller's environment must not redirect any installer write or git call.
+unset CT_INSTALL_EDIT HERMES_CONFIG CURATED_BRAIN_DIR CURATED_BRAIN_DB CURATED_BRAIN_CONFIG
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+SHIPPED='__init__.py
+plugin.yaml
+scripts/ct_env.py
+scripts/install.sh
+skills/x/SKILL.md
+skills/x/references/with space.md'
+
+make_src() {
+  mkdir -p "$1/scripts" "$1/skills/x/references"
+  cp "$HERMES_SRC/scripts/install.sh" "$HERMES_SRC/scripts/ct_env.py" "$1/scripts/"
+  printf 'name: curated-thoughts\nversion: "9.8.7"\n' > "$1/plugin.yaml"
+  printf 'x = 1\n' > "$1/__init__.py"
+  printf -- '---\nname: x\n---\n' > "$1/skills/x/SKILL.md"
+  printf 'ref\n' > "$1/skills/x/references/with space.md"
+}
+
+g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+commit_all() { g -C "$1" init -q && g -C "$1" add -A && g -C "$1" commit -qm fixture >/dev/null 2>&1; }
+
+add_junk() {
+  mkdir -p "$1/.ruff_cache" "$1/__pycache__" "$1/scripts/.pytest_cache"
+  printf 'j\n' > "$1/.ruff_cache/c"
+  printf 'j\n' > "$1/__pycache__/m.cpython.pyc"
+  printf 'j\n' > "$1/scripts/stray.pyc"
+  printf 'j\n' > "$1/scripts/.pytest_cache/v"
+}
+
+# run <label> <source>: install into $TMP/<label>; sets H, DEST, OUT.
+run() {
+  H="$TMP/$1"; DEST="$H/plugins/curated-thoughts"; OUT="$TMP/$1.txt"
+  HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$2/scripts/install.sh" > "$OUT" 2>&1 \
+    || bad "$1: installer exited non-zero"
+}
+
+tree() { (cd "$1" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort); }
+# The installed tree is exactly the shipped files plus files.manifest.
+exact_tree() {
+  [ "$(tree "$DEST" | grep -vxF files.manifest)" = "$SHIPPED" ] && [ -f "$DEST/files.manifest" ]
+}
+body() { sed 1d "$DEST/files.manifest"; }
+
+# 1. Drifted-destination upgrade.
+make_src "$TMP/s1"
+D="$TMP/drift/plugins/curated-thoughts"
+mkdir -p "$D/skills/x/references" "$D/skills/gone/references" "$D/scripts"
+for f in skills/x/references/old.md skills/gone/references/old.md \
+  scripts/ct_wisdom_dev.py ct_wisdom.py.bak-20261018 scripts/removed_check.py; do
+  printf 'stale\n' > "$D/$f"
+done
+run drift "$TMP/s1"
+check "1: drifted upgrade leaves exactly the shipped files" exact_tree
+check "1: emptied parent directories are removed" absent "$DEST/skills/gone"
+
+# 2. Clone install: untracked and gitignored junk never lands.
+make_src "$TMP/s2"
+printf 'scratch.txt\n.ruff_cache/\n__pycache__/\n*.pyc\n' > "$TMP/s2/.gitignore"
+commit_all "$TMP/s2"
+add_junk "$TMP/s2"
+printf 'j\n' > "$TMP/s2/scratch.txt"
+run clone "$TMP/s2"
+want="$(printf '.gitignore\n%s\n' "$SHIPPED" | LC_ALL=C sort)"
+check "2: clone install lands tracked files only" \
+  test "$(tree "$DEST" | grep -vxF files.manifest)" = "$want"
+
+# 3. Tarball-style source.
+make_src "$TMP/s3"
+run tarball "$TMP/s3"
+check "3: plain source lands everything" exact_tree
+
+# 4. Tarball nested in an unrelated repository.
+mkdir -p "$TMP/outer"
+printf 'o\n' > "$TMP/outer/readme"
+commit_all "$TMP/outer"
+make_src "$TMP/outer/unpacked"
+run nested "$TMP/outer/unpacked"
+check "4: source inside an unrelated repo lands everything" exact_tree
+
+# 5. Tracked but locally modified.
+make_src "$TMP/s5"
+commit_all "$TMP/s5"
+printf 'x = 2  # local edit\n' > "$TMP/s5/__init__.py"
+run modified "$TMP/s5"
+check "5: working-tree bytes are installed" cmp -s "$TMP/s5/__init__.py" "$DEST/__init__.py"
+check "5: modified file is listed" grep -qxF __init__.py "$DEST/files.manifest"
+
+# 6. Manifest shape.
+make_src "$TMP/s6"
+add_junk "$TMP/s6"
+run shape "$TMP/s6"
+check "6: header carries the plugin.yaml version" \
+  test "$(head -n 1 "$DEST/files.manifest" 2>/dev/null)" = "# cti-shipped-manifest 9.8.7"
+check "6: body is the sorted shipped set, caches excluded" test "$(body 2>/dev/null)" = "$SHIPPED"
+check "6: body matches the installed tree" exact_tree
+if [ -f "$DEST/files.manifest" ] && ! grep -q $'\r' "$DEST/files.manifest"; then
+  ok "6: LF endings"
+else
+  bad "6: LF endings"
+fi
+make_src "$TMP/s6b"
+printf 'name: curated-thoughts\n' > "$TMP/s6b/plugin.yaml"
+run noversion "$TMP/s6b"
+check "6b: unparsable version gives a header without one" \
+  test "$(head -n 1 "$DEST/files.manifest" 2>/dev/null)" = "# cti-shipped-manifest"
+
+# 7. Tracked file deleted from the working tree without `git rm`.
+make_src "$TMP/s7"
+commit_all "$TMP/s7"
+rm "$TMP/s7/__init__.py"
+run deleted "$TMP/s7"
+check "7: deleted file absent from DEST" absent "$DEST/__init__.py"
+if [ -f "$DEST/files.manifest" ] && ! grep -qxF __init__.py "$DEST/files.manifest"; then
+  ok "7: deleted file absent from files.manifest"
+else
+  bad "7: deleted file absent from files.manifest"
+fi
+
+# 8. Symlinks at shipped names.
+make_src "$TMP/s8"
+D="$TMP/links/plugins/curated-thoughts"
+mkdir -p "$D" "$TMP/out8/dir"
+printf 'mine\n' > "$TMP/out8/dir/keep"
+printf 'mine\n' > "$TMP/out8/file"
+ln -s "$TMP/out8/dir" "$D/skills"
+ln -s "$TMP/out8/file" "$D/plugin.yaml"
+snap() { (cd "$1" && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k 2); }
+before="$(snap "$TMP/out8")"
+run links "$TMP/s8"
+check "8: outside targets unchanged" test "$(snap "$TMP/out8")" = "$before"
+if [ ! -L "$DEST/skills" ] && [ ! -L "$DEST/plugin.yaml" ] && exact_tree; then
+  ok "8: links replaced by real shipped entries"
+else
+  bad "8: links replaced by real shipped entries"
+fi
+# 8b. DEST_DIR itself a symlink: the target directory is never pruned.
+mkdir -p "$TMP/linkdest/plugins" "$TMP/out8b"
+printf 'mine\n' > "$TMP/out8b/keep"
+ln -s "$TMP/out8b" "$TMP/linkdest/plugins/curated-thoughts"
+before="$(snap "$TMP/out8b")"
+run linkdest "$TMP/s8"
+check "8b: symlinked destination's target unchanged" test "$(snap "$TMP/out8b")" = "$before"
+if [ ! -L "$DEST" ] && exact_tree; then
+  ok "8b: destination is a real directory"
+else
+  bad "8b: destination is a real directory"
+fi
+
+# 9. Nothing outside DEST_DIR changes.
+make_src "$TMP/s9"
+H9="$TMP/outside"
+mkdir -p "$H9/skills/mine" "$H9/plugins/other" "$H9/plugins/curated-thoughts"
+for f in config.yaml skills/mine/SKILL.md plugins/other/plugin.yaml; do
+  printf 'keep %s\n' "$f" > "$H9/$f"
+done
+printf 'stale\n' > "$H9/plugins/curated-thoughts/stale"
+ln -s "$H9/skills" "$H9/plugins/curated-thoughts/alias"
+outside() {
+  (cd "$H9" && find . -path ./plugins/curated-thoughts -prune -o -type f -exec sha256sum {} + |
+    LC_ALL=C sort -k 2)
+}
+before="$(outside)"
+run outside "$TMP/s9"
+check "9: files outside DEST_DIR are byte-identical" test "$(outside)" = "$before"
+check "9: stale entries inside DEST_DIR are gone" exact_tree
+
+# 10. No git on PATH: walk fallback.
+make_src "$TMP/s10"
+commit_all "$TMP/s10"
+add_junk "$TMP/s10"
+mkdir -p "$TMP/nogit"
+for t in awk cat chmod cp dirname find grep mkdir mktemp mv python3 readlink rm rmdir sed sort tr; do
+  ln -s "$(command -v "$t")" "$TMP/nogit/$t"
+done
+oldpath="$PATH"
+PATH="$TMP/nogit"
+command -v git >/dev/null 2>&1 && bad "10: git still reachable; scenario not exercised"
+run nogit "$TMP/s10"
+PATH="$oldpath"
+# .git is not a shipped path on either leg.
+check "10: walk fallback installs the shipped files only" exact_tree
+check "10: fallback is announced" grep -qF 'walking the source tree' "$OUT"
+
+# 11. git passes the gate but lists nothing, or fails to list.
+make_src "$TMP/s11"
+for mode in empty broken; do
+  mkdir -p "$TMP/git-$mode" "$TMP/$mode/plugins/curated-thoughts"
+  rc=0
+  [ "$mode" = broken ] && rc=128
+  printf '#!%s\ncase "$*" in *--error-unmatch*) exit 0 ;; esac\nexit %s\n' \
+    "$BASH_BIN" "$rc" > "$TMP/git-$mode/git"
+  chmod +x "$TMP/git-$mode/git"
+  printf 'stale\n' > "$TMP/$mode/plugins/curated-thoughts/stale"
+  PATH="$TMP/git-$mode:$oldpath"
+  run "$mode" "$TMP/s11"
+  PATH="$oldpath"
+  if [ "$mode" = empty ]; then
+    check "11: empty shipped set skips the prune" test -f "$DEST/stale"
+    check "11: empty shipped set warns" grep -qF 'prune skipped' "$OUT"
+    check "11: shipped files survive" test -f "$DEST/plugin.yaml"
+  else
+    check "11b: failing git ls-files falls back to the walk" exact_tree
+  fi
+done
+
+exit "$fail"
