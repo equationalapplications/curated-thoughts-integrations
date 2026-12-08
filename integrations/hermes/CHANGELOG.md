@@ -16,7 +16,8 @@ format below is load-bearing: `## <version> — <date>`.
   no longer survive re-installs (issue #134) — and clone installs no longer
   copy gitignored caches. Symlinks at shipped names inside the destination
   are unlinked before the copy; an empty or untrustworthy shipped set skips
-  the prune with a warning.
+  the prune with a warning. Installing from a checkout installs only
+  git-tracked files — stage new files (`git add`) before re-installing.
 - Doctor check `install-drift` (WARN-only, 13th check): compares the
   installed plugin tree against `files.manifest` and warns on extra or
   missing files with a re-install hint. Installs made before 0.16.0 have no

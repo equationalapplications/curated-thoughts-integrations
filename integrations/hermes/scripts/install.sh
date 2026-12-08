@@ -213,7 +213,7 @@ prune_unshipped() {
 write_manifest() {
   local version tmp rel
   version="$(awk -F': *' '/^version:/{print $2; exit}' "${DEST_DIR}/plugin.yaml" 2>/dev/null |
-    tr -d "\"' \r")" || version=""
+    sed 's/[#].*$//' | tr -d "\"' \r")" || version=""
   tmp="$(mktemp "${DEST_DIR}/.files.manifest.XXXXXX")"
   {
     printf '# cti-shipped-manifest%s\n' "${version:+ $version}"
@@ -243,7 +243,10 @@ install_plugin_files() {
   }
   if [ -d "$DEST_DIR" ]; then
     __dest_real="$(cd "$DEST_DIR" && pwd -P)" || __dest_real=""
-    [ -n "$__dest_real" ] || return 1
+    if [ -z "$__dest_real" ]; then
+      warn "destination exists but cannot be resolved: ${DEST_DIR}"
+      return 1
+    fi
     case "$__src_real/" in
       "$__dest_real"/*)
         warn "source (${__src_real}) is inside the destination (${__dest_real}) — refusing to install"
@@ -254,6 +257,23 @@ install_plugin_files() {
         warn "destination (${__dest_real}) is inside the source (${__src_real}) — refusing to install"
         return 1 ;;
     esac
+  else
+    # First install: DEST_DIR does not exist yet — guard via its parent so a
+    # checkout-inside-source layout (e.g. HERMES_HOME=./.hermes) is refused
+    # before mkdir/copy, not half-way through them (T3 review r1 MINOR 2).
+    __dest_parent_real="$(cd "$(dirname "$DEST_DIR")" 2>/dev/null && pwd -P)" || __dest_parent_real=""
+    if [ -n "$__dest_parent_real" ]; then
+      case "$__src_real/" in
+        "$__dest_parent_real"/*)
+          warn "source (${__src_real}) is inside the destination (${DEST_DIR}) — refusing to install"
+          return 1 ;;
+      esac
+      case "$__dest_parent_real/" in
+        "$__src_real"/*)
+          warn "destination (${DEST_DIR}) is inside the source (${__src_real}) — refusing to install"
+          return 1 ;;
+      esac
+    fi
   fi
   # A symlinked destination would aim the prune at someone else's directory.
   if [ -L "$DEST_DIR" ]; then
@@ -277,20 +297,22 @@ install_plugin_files() {
     warn "(the symlink target and its contents are left untouched)"
     rm -f "${DEST_DIR}/hooks"
   fi
-  # cp writes through a destination symlink that has a shipped name, so
-  # unlink every link first (links only, never their targets).
-  # Unlink any symlink inside the destination BEFORE the copy: cp -R would
-  # follow a link whose name matches a shipped file/dir and write through it.
-  # Each unlink is announced (T1.5 review r1, MINOR 2).
+  # cp writes through a destination symlink that has a shipped name, and
+  # each unlink is announced (T1.5 review r1, MINOR 2). This runs BEFORE the
+  # copy: afterwards the prune would only report what cp already overwrote.
   find "$DEST_DIR" -type l -print0 | while IFS= read -r -d '' __l; do
     say "removing symlink (replaced by the shipped entry): ${__l#"$DEST_DIR"/}"
     rm -f "$__l"
   done
   # Merge-copy: overwrites plugin-owned files; the mirror prune follows.
   cp -R "${SCRIPT_SRC}/." "${DEST_DIR}/"
-  # Prune build junk that may exist in a source checkout (plugin-owned dir,
-  # so pruning here never touches user files).
-  find "${DEST_DIR}" \( -name '__pycache__' -o -name '.git' \) -type d \
+  # Prune build junk and dev caches that may exist in a source checkout
+  # (plugin-owned dir, so pruning here never touches user files). Dev caches
+  # are removed silently: the cache filter already excludes them from the
+  # shipped set, so announcing each as "not shipped" is pure noise
+  # (T3 review r1 nit).
+  find "${DEST_DIR}" \( -name '__pycache__' -o -name '.git' \
+    -o -name '.ruff_cache' -o -name '.pytest_cache' -o -name '.mypy_cache' \) -type d \
     -prune -exec rm -rf {} + 2>/dev/null
   # Prune Claude Code-era manifests left by pre-0.2 installs. Hermes never
   # read them (the native shape is plugin.yaml + register(ctx)), and a stale

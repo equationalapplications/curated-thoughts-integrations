@@ -99,9 +99,14 @@ class InstallShTestCase(unittest.TestCase):
         return sorted(str(p.relative_to(self.dest)) for p in self.dest.rglob("*"))
 
     def source_paths(self) -> list[str]:
-        return subprocess.check_output(
-            ["git", "-C", str(PLUGIN_SRC), "ls-files"], text=True
-        ).splitlines()
+        # Outside a git checkout ls-files fails; the installer would take the
+        # walk fallback there, so an empty list is the honest expectation.
+        try:
+            return subprocess.check_output(
+                ["git", "-C", str(PLUGIN_SRC), "ls-files"], text=True
+            ).splitlines()
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return []
 
 
 @unittest.skipIf(IS_WINDOWS, BASH_SKIP)
