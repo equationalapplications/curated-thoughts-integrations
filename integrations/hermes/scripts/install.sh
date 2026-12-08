@@ -262,14 +262,15 @@ install_plugin_files() {
     # checkout-inside-source layout (e.g. HERMES_HOME=./.hermes) is refused
     # before mkdir/copy, not half-way through them (T3 review r1 MINOR 2).
     # Walk up to the nearest EXISTING ancestor (a fresh HERMES_HOME has no
-    # plugins/ yet) and re-append the missing segments (T3 delta r1 MINOR 2),
+    # plugins/ yet) and re-append the missing segments (T3 review r1 MINOR 2),
     # and compare against the FULL destination path (parent + basename) — a
     # source elsewhere under plugins/ is valid (T3 delta r1 MINOR 1).
     __dest_parent_real=""
     __rest=""
     __probe="$(dirname "$DEST_DIR")"
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
-             21 22 23 24 25 26 27 28 29 30 31 32; do
+    # '/' always resolves, so the walk terminates; no fixed cap to silently
+    # skip the guard past (T3 delta r2 nit).
+    while [ "$__probe" != "/" ]; do
       if __p="$(cd "$__probe" 2>/dev/null && pwd -P)"; then
         __dest_parent_real="$__p"
         break
@@ -279,6 +280,23 @@ install_plugin_files() {
       __rest="/${__probe##*/}$__rest"
       __probe="$(dirname "$__probe")"
     done
+    if [ -n "$__rest" ]; then
+      # Missing segments keep literal '.'/'..' that were never normalised —
+      # __dest_virtual would then fail to prefix-match the real path and the
+      # guard would be bypassed (T3 delta r2 MINOR 3). Refuse instead.
+      __scan="${__rest#/}"
+      while [ -n "$__scan" ]; do
+        case "$__scan" in
+          */*) __seg="${__scan%%/*}"; __scan="${__scan#*/}" ;;
+          *) __seg="$__scan"; __scan="" ;;
+        esac
+        case "$__seg" in
+          "."|"..")
+            warn "destination contains '$__seg' inside a non-existent path segment (${DEST_DIR}) — refusing to install"
+            return 1 ;;
+        esac
+      done
+    fi
     if [ -n "$__dest_parent_real" ]; then
       __dest_virtual="$__dest_parent_real$__rest/${DEST_DIR##*/}"
       case "$__src_real/" in

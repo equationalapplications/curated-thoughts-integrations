@@ -46,19 +46,33 @@ class TestShippedSetEquivalence(unittest.TestCase):
             for ident, directory, data in ct_ci_manifest.discover_manifests(REPO)
         }
         source, package = packages["hermes"]
-        expected = {rel for _, rel in ct_ci_package._selected_files(source, package)}
+        # Expected is built from git ls-files + the package RULES — not from
+        # rglob (T3 delta r2 MINOR 2): rglob includes gitignored files, so a
+        # tree that "looks clean" via status --porcelain can still diverge.
+        # This catches the real pin-1a divergence: a tracked file that the
+        # package rules drop (or vice versa).
         out = subprocess.run(
             ["git", "-C", str(REPO), "ls-files", "--", "integrations/hermes"],
             capture_output=True, text=True, check=True,
         ).stdout.splitlines()
         prefix = "integrations/hermes/"
-        actual = {
-            line[len(prefix):] for line in out
-            if line.startswith(prefix)
-            and not ct_ci_package._is_tool_cache(Path(line[len(prefix):]).parts)
-        }
-        self.assertIn("plugin.yaml", expected)
-        self.assertEqual(actual, expected)
+        tracked = {line[len(prefix):] for line in out if line.startswith(prefix)}
+
+        import fnmatch
+
+        def _rules_apply(rel: str) -> bool:
+            if ct_ci_package._is_tool_cache(Path(rel).parts):
+                return False
+            exclude = package.get("exclude") or []
+            if any(fnmatch.fnmatch(rel, pat) for pat in exclude if pat):
+                return False
+            include = package.get("include") or ["**"]
+            return any(fnmatch.fnmatch(rel, pat) or pat == "**" for pat in include)
+
+        tracked_rules_applied = {rel for rel in tracked if _rules_apply(rel)}
+        rglob_set = {rel for _, rel in ct_ci_package._selected_files(source, package)}
+        self.assertIn("plugin.yaml", rglob_set)
+        self.assertEqual(tracked_rules_applied, rglob_set)
 
     def _run_install_and_compare(self, make_git_repo):
         with tempfile.TemporaryDirectory() as tmp:

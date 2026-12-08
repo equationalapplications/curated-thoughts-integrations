@@ -262,12 +262,28 @@ check "13: fresh HERMES_HOME inside the source is refused" test "$rc" -ne 0
 check "13: refusal is explained" grep -qF "refusing to install" "$OUT"
 check "13: source untouched (no plugins/ created)" absent "$H13/plugins"
 
-s13b="$TMP/plugins-src/cti-src/integrations/hermes"; make_src "$s13b"
+# 13b: delta r1 m1 regression guard — the source sits under $H/plugins/ but
+# OUTSIDE curated-thoughts/, and plugins/ EXISTS. The old parent/* match
+# wrongly refused exactly this layout; the full-path match accepts it.
 H="$TMP/home-13b"
+mkdir -p "$H/plugins"
+s13b="$H/plugins/cti-src/integrations/hermes"; make_src "$s13b"
 OUT="$TMP/13b.txt"
 HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s13b/scripts/install.sh" > "$OUT" 2>&1
 rc=$?
-check "13b: a source elsewhere under plugins/ installs fine" test "$rc" -eq 0
-check "13b: manifest written" test -f "$H/plugins/curated-thoughts/files.manifest"
+check "13b: a source under plugins/ but outside the plugin dir installs" test "$rc" -eq 0
+check "13b: manifest written to the real destination" test -f "$H/plugins/curated-thoughts/files.manifest"
+check "13b: the sibling source tree is untouched" test -f "$s13b/plugin.yaml"
+
+# 13c: delta r2 m3 — '..' inside a MISSING segment would dodge the prefix
+# match; the installer refuses instead of bypassing the guard.
+s13c="$TMP/checkout-13c"; make_src "$s13c"
+H13="$s13c/deeper/missing/../.hermes"
+OUT="$TMP/13c.txt"
+HOME="$TMP" HERMES_HOME="$H13" "$BASH_BIN" "$s13c/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "13c: '..' inside a missing segment is refused" test "$rc" -ne 0
+check "13c: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "13c: source untouched" test -f "$s13c/plugin.yaml"
 
 exit "$fail"
