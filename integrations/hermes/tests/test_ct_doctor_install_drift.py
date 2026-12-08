@@ -1,0 +1,195 @@
+"""Tests for the ct_doctor `install-drift` check (issue #134, spec items 8-13)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+
+import ct_doctor  # noqa: E402
+
+SHIPPED = ("plugin.yaml", "scripts/ct_doctor.py", "skills/usage/SKILL.md")
+SECRET = "SENTINEL-FILE-CONTENTS-do-not-print"
+
+
+def _put(root, rel, text=SECRET):
+    path = Path(root) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _output(result):
+    return f"{result.detail}\n{result.hint}"
+
+
+class _Base(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.home = Path(td.name).resolve()
+        self.pdir = self.home / "plugins" / "curated-thoughts"
+        old = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = str(self.home)
+        self.addCleanup(self._restore_home, old)
+
+    @staticmethod
+    def _restore_home(old):
+        if old is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = old
+
+    def install(self, manifest=True):
+        for rel in SHIPPED:
+            _put(self.pdir, rel)
+        if manifest:
+            _put(self.pdir, "files.manifest",
+                 "# cti-shipped-manifest 0.16.0\n"
+                 + "".join(f"{rel}\n" for rel in sorted(SHIPPED)))
+
+    def check(self):
+        result = ct_doctor.check_install_drift(
+            env={"HERMES_HOME": str(self.home)})
+        self.assertEqual(result.name, "install-drift")
+        self.assertNotIn(SECRET, _output(result))
+        return result
+
+
+class ManifestMissingTests(_Base):
+    def test_no_manifest_warns_and_names_installer(self):
+        self.install(manifest=False)
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("install.sh", result.hint)
+
+    def test_manifest_without_header_counts_as_missing(self):
+        self.install(manifest=False)
+        _put(self.pdir, "files.manifest", "\n".join(SHIPPED) + "\n")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("predates drift detection", _output(result))
+
+
+class DiffTests(_Base):
+    def test_clean_tree_passes(self):
+        self.install()
+        self.assertEqual(self.check().status, ct_doctor.PASS)
+
+    def test_extra_file_is_named(self):
+        self.install()
+        _put(self.pdir, "skills/usage/references/old.md")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("skills/usage/references/old.md", result.detail)
+        self.assertNotIn(str(self.pdir), _output(result))
+
+    def test_missing_file_is_named(self):
+        self.install()
+        (self.pdir / "skills/usage/SKILL.md").unlink()
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("skills/usage/SKILL.md", result.detail)
+
+    def test_extra_and_missing_are_both_named(self):
+        self.install()
+        (self.pdir / "plugin.yaml").unlink()
+        _put(self.pdir, "stale.bak")
+        result = self.check()
+        self.assertIn("plugin.yaml", result.detail)
+        self.assertIn("stale.bak", result.detail)
+
+
+class IgnoreTests(_Base):
+    def test_bytecode_is_ignored(self):
+        self.install()
+        _put(self.pdir, "scripts/__pycache__/x.pyc")
+        _put(self.pdir, "scripts/loose.pyc")
+        _put(self.pdir, "scripts/loose.pyo")
+        self.assertEqual(self.check().status, ct_doctor.PASS)
+
+    def test_dev_caches_are_drift(self):
+        for rel in (".ruff_cache/0/a", ".pytest_cache/v/b", ".mypy_cache/c"):
+            with self.subTest(rel=rel):
+                self.install()
+                _put(self.pdir, rel)
+                result = self.check()
+                self.assertEqual(result.status, ct_doctor.WARN)
+                self.assertIn(rel, result.detail)
+                (self.pdir / rel).unlink()
+
+    def test_manifest_never_reports_itself(self):
+        self.install()
+        _put(self.pdir, "stale.bak")
+        self.assertNotIn("files.manifest", self.check().detail)
+
+
+class ResolutionTests(_Base):
+    def test_inspects_installed_dir_under_hermes_home(self):
+        self.install()
+        _put(self.pdir, "marker-only-installed.txt")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("marker-only-installed.txt", result.detail)
+
+    def test_uninstalled_is_pass_note(self):
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.PASS)
+        self.assertIn("plugin not installed", result.detail)
+
+
+class ExitContractTests(_Base):
+    def test_exit_code_for(self):
+        ok = ct_doctor.CheckResult("a", ct_doctor.PASS, "")
+        warn = ct_doctor.CheckResult("install-drift", ct_doctor.WARN, "")
+        self.assertEqual(ct_doctor.exit_code_for([ok]), 0)
+        self.assertEqual(ct_doctor.exit_code_for([ok, warn]), 2)
+
+    def _stub_other_checks(self):
+        def passing(name):
+            return ct_doctor.CheckResult(name, ct_doctor.PASS, "stub")
+
+        stubs = {
+            "find_sidecar": (None, None, "stub"),
+            "_probe_sidecar": (passing("sidecar-mcp"), None),
+        }
+        for func in ("check_sidecar_binary", "check_sidecar_identity",
+                     "check_brain_dir", "check_vault", "check_embedding",
+                     "check_sidecar_env", "_check_registration",
+                     "check_config_credentials", "check_import_preflight",
+                     "check_version_compat", "check_registry_liveness"):
+            stubs[func] = passing(func)
+        for func, value in stubs.items():
+            patcher = mock.patch.object(ct_doctor, func, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(
+            ct_doctor.ct_env, "resolve_brain_paths", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_install_drift_warn_alone_exits_2_in_json(self):
+        self.install()
+        _put(self.pdir, "stale.bak")
+        self._stub_other_checks()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ct_doctor.cmd_check(json_output=True)
+        self.assertEqual(code, 2)
+        self.assertNotIn(SECRET, out.getvalue())
+        data = json.loads(out.getvalue())
+        self.assertEqual(
+            [c["name"] for c in data["checks"] if c["status"] != "PASS"],
+            ["install-drift"])
+
+
+if __name__ == "__main__":
+    unittest.main()
