@@ -231,6 +231,74 @@ write_manifest() {
   mv -f "$tmp" "${DEST_DIR}/files.manifest"
 }
 
+# First-install overlap check for the LOGICAL destination path: walk up to
+# the nearest EXISTING ancestor (a fresh HERMES_HOME has no plugins/ yet)
+# and re-append the missing segments (T3 delta r1 MINOR 2), compare against
+# the FULL destination path (parent + basename — a source elsewhere under
+# plugins/ is valid, T3 delta r1 MINOR 1), refuse on literal '.'/'..'
+# segments that were never normalised (they would dodge the prefix match,
+# T3 delta r2 MINOR 3), and refuse when either side contains the other.
+# Used when DEST_DIR does not exist yet AND — T4 Fable r1 MINOR 1 — when
+# DEST_DIR is a symlink about to be replaced: the resolved-target check
+# sees the link's TARGET, not the logical path the new directory will
+# occupy, so the logical path needs its own containment check before the
+# link is destroyed.
+dest_virtual_overlap_check() {
+  __dest_parent_real=""
+  __rest=""
+  __probe="$(dirname "$DEST_DIR")"
+  # Stop when dirname stops changing (relative paths converge to '.') so
+  # the walk can never spin (T3 delta r2 item 4); the failure branch at the
+  # end refuses rather than silently skipping the guard.
+  while :; do
+    if __p="$(cd "$__probe" 2>/dev/null && pwd -P)"; then
+      __dest_parent_real="$__p"
+      break
+    fi
+    # ${var##*/} instead of basename: the no-git PATH (case 10) does not
+    # carry basename, and set -e would abort the installer on it.
+    __rest="/${__probe##*/}$__rest"
+    __next="$(dirname "$__probe")"
+    [ "$__next" = "$__probe" ] && break
+    __probe="$__next"
+  done
+  if [ -z "$__dest_parent_real" ]; then
+    warn "cannot resolve any existing ancestor of ${DEST_DIR} — cannot verify source/destination overlap; refusing to install"
+    return 1
+  fi
+  if [ -n "$__rest" ]; then
+    # Missing segments keep literal '.'/'..' that were never normalised —
+    # __dest_virtual would then fail to prefix-match the real path and the
+    # guard would be bypassed (T3 delta r2 MINOR 3). Refuse instead.
+    __scan="${__rest#/}"
+    while [ -n "$__scan" ]; do
+      case "$__scan" in
+        */*) __seg="${__scan%%/*}"; __scan="${__scan#*/}" ;;
+        *) __seg="$__scan"; __scan="" ;;
+      esac
+      case "$__seg" in
+        "."|"..")
+          warn "destination contains '$__seg' inside a non-existent path segment (${DEST_DIR}) — refusing to install"
+          return 1 ;;
+      esac
+    done
+  fi
+  # __dest_parent_real is guaranteed non-empty here (the walk refuses when
+  # nothing resolves), so the containment checks run unconditionally.
+  __dest_virtual="$__dest_parent_real$__rest/${DEST_DIR##*/}"
+  case "$__src_real/" in
+    "$__dest_virtual"/*)
+      warn "source (${__src_real}) is inside the destination (${__dest_virtual}) — refusing to install"
+      return 1 ;;
+  esac
+  case "$__dest_virtual/" in
+    "$__src_real"/*)
+      warn "destination (${__dest_virtual}) is inside the source (${__src_real}) — refusing to install"
+      return 1 ;;
+  esac
+  return 0
+}
+
 install_plugin_files() {
   say "== Plugin files =="
   if [ ! -d "$SCRIPT_SRC" ]; then
@@ -261,66 +329,20 @@ install_plugin_files() {
         warn "destination (${__dest_real}) is inside the source (${__src_real}) — refusing to install"
         return 1 ;;
     esac
+    # T4 Fable r1 MINOR 1: a symlinked DEST_DIR resolved to its TARGET above,
+    # but it is replaced by a real directory at the LOGICAL path below, and
+    # that path can sit inside the source even when the target does not (the
+    # copy would then copy the source into itself and abort under set -e —
+    # after the link was already destroyed). Check the logical path too,
+    # BEFORE the link is removed.
+    if [ -L "$DEST_DIR" ]; then
+      dest_virtual_overlap_check || return 1
+    fi
   else
     # First install: DEST_DIR does not exist yet — guard via its parent so a
     # checkout-inside-source layout (e.g. HERMES_HOME=./.hermes) is refused
     # before mkdir/copy, not half-way through them (T3 review r1 MINOR 2).
-    # Walk up to the nearest EXISTING ancestor (a fresh HERMES_HOME has no
-    # plugins/ yet) and re-append the missing segments (T3 delta r1 MINOR 2),
-    # and compare against the FULL destination path (parent + basename) — a
-    # source elsewhere under plugins/ is valid (T3 delta r1 MINOR 1).
-    __dest_parent_real=""
-    __rest=""
-    __probe="$(dirname "$DEST_DIR")"
-    # Stop when dirname stops changing (relative paths converge to '.') so
-    # the walk can never spin (T3 delta r2 item 4); the failure branch at the
-    # end refuses rather than silently skipping the guard.
-    while :; do
-      if __p="$(cd "$__probe" 2>/dev/null && pwd -P)"; then
-        __dest_parent_real="$__p"
-        break
-      fi
-      # ${var##*/} instead of basename: the no-git PATH (case 10) does not
-      # carry basename, and set -e would abort the installer on it.
-      __rest="/${__probe##*/}$__rest"
-      __next="$(dirname "$__probe")"
-      [ "$__next" = "$__probe" ] && break
-      __probe="$__next"
-    done
-    if [ -z "$__dest_parent_real" ]; then
-      warn "cannot resolve any existing ancestor of ${DEST_DIR} — cannot verify source/destination overlap; refusing to install"
-      return 1
-    fi
-    if [ -n "$__rest" ]; then
-      # Missing segments keep literal '.'/'..' that were never normalised —
-      # __dest_virtual would then fail to prefix-match the real path and the
-      # guard would be bypassed (T3 delta r2 MINOR 3). Refuse instead.
-      __scan="${__rest#/}"
-      while [ -n "$__scan" ]; do
-        case "$__scan" in
-          */*) __seg="${__scan%%/*}"; __scan="${__scan#*/}" ;;
-          *) __seg="$__scan"; __scan="" ;;
-        esac
-        case "$__seg" in
-          "."|"..")
-            warn "destination contains '$__seg' inside a non-existent path segment (${DEST_DIR}) — refusing to install"
-            return 1 ;;
-        esac
-      done
-    fi
-    # __dest_parent_real is guaranteed non-empty here (the walk refuses when
-    # nothing resolves), so the containment checks run unconditionally.
-    __dest_virtual="$__dest_parent_real$__rest/${DEST_DIR##*/}"
-    case "$__src_real/" in
-      "$__dest_virtual"/*)
-        warn "source (${__src_real}) is inside the destination (${__dest_virtual}) — refusing to install"
-        return 1 ;;
-    esac
-    case "$__dest_virtual/" in
-      "$__src_real"/*)
-        warn "destination (${__dest_virtual}) is inside the source (${__src_real}) — refusing to install"
-        return 1 ;;
-    esac
+    dest_virtual_overlap_check || return 1
   fi
   # A symlinked destination would aim the prune at someone else's directory.
   if [ -L "$DEST_DIR" ]; then
@@ -375,7 +397,21 @@ install_plugin_files() {
   fi
   say "copied plugin contents from: ${SCRIPT_SRC}"
   SHIPPED=$'\n'
-  if ! shipped_from_git; then
+  if shipped_from_git; then
+    case "$SHIPPED" in
+      *$'\n'plugin.yaml$'\n'*) ;;
+      *)
+        # T4 Fable r1 MINOR 2: git ran but the set lacks plugin.yaml (e.g.
+        # the file is deleted from the working tree) — recording that as a
+        # manifest would make the doctor flag every installed file as
+        # "extra", and re-running the installer would reproduce the same
+        # state. Fall back to the walk, same as a failing git leg.
+        say "note: git file list did not include plugin.yaml; walking the source tree"
+        SHIPPED=$'\n'
+        shipped_from_walk
+        ;;
+    esac
+  else
     say "note: no git file list for this source; walking the source tree"
     SHIPPED=$'\n'
     shipped_from_walk

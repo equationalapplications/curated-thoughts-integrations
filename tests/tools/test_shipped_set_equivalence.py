@@ -163,6 +163,11 @@ class TestShippedSetEquivalence(unittest.TestCase):
             )
             shutil.unpack_archive(str(archive), str(pristine), "tar")
 
+            # The fixture is built from `git archive HEAD`: uncommitted edits
+            # to install.sh (or any shipped file) are NOT exercised by this
+            # suite locally — commit before relying on it (T4 Fable r1 MINOR
+            # 6). CI always runs on a clean checkout, so CI runs see HEAD.
+
             if make_git_repo:
                 # Turn the extracted tree into a real checkout (tracked files,
                 # working tree clean) so the installer takes the git path.

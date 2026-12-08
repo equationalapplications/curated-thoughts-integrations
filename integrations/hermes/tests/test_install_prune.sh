@@ -143,7 +143,17 @@ printf 'mine\n' > "$TMP/out8/dir/keep"
 printf 'mine\n' > "$TMP/out8/file"
 ln -s "$TMP/out8/dir" "$D/skills"
 ln -s "$TMP/out8/file" "$D/plugin.yaml"
-snap() { (cd "$1" && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k 2); }
+# T4 Fable r1 MINOR 4: sha256sum is GNU; BSD/macOS userland ships shasum.
+# A fallback keeps the suite runnable on macOS so the prune and overlap
+# cases are not silently Linux-only.
+sha_cmd() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+snap() { (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha_cmd "$f"; done); }
 before="$(snap "$TMP/out8")"
 run links "$TMP/s8"
 check "8: outside targets unchanged" test "$(snap "$TMP/out8")" = "$before"
@@ -175,8 +185,8 @@ done
 printf 'stale\n' > "$H9/plugins/curated-thoughts/stale"
 ln -s "$H9/skills" "$H9/plugins/curated-thoughts/alias"
 outside() {
-  (cd "$H9" && find . -path ./plugins/curated-thoughts -prune -o -type f -exec sha256sum {} + |
-    LC_ALL=C sort -k 2)
+  (cd "$H9" && find . -path ./plugins/curated-thoughts -prune -o -type f -print |
+    LC_ALL=C sort | while IFS= read -r f; do sha_cmd "$f"; done)
 }
 before="$(outside)"
 run outside "$TMP/s9"
@@ -214,13 +224,36 @@ for mode in empty broken; do
   run "$mode" "$TMP/s11"
   PATH="$oldpath"
   if [ "$mode" = empty ]; then
-    check "11: empty shipped set skips the prune" test -f "$DEST/stale"
-    check "11: empty shipped set warns" grep -qF 'prune skipped' "$OUT"
-    check "11: shipped files survive" test -f "$DEST/plugin.yaml"
+    # T4 Fable r1 MINOR 2: an empty git listing no longer skips the prune —
+    # the installer falls back to the walk so a partial/empty set can never
+    # be recorded as a manifest.
+    check "11: empty git listing falls back to the walk" grep -qF 'walking the source tree' "$OUT"
+    check "11: walk fallback prunes the stale file" exact_tree
   else
     check "11b: failing git ls-files falls back to the walk" exact_tree
   fi
 done
+
+# 12c: DEST_DIR symlinked to an UNRELATED target while the logical path
+# (HERMES_HOME inside the checkout) sits inside the source. The resolved
+# target passes the overlap guard, but the logical path the real directory
+# will occupy must be refused BEFORE the link is replaced (T4 Fable r1
+# MINOR 1) — otherwise the copy copies the source into itself and aborts
+# half-way, with the link already destroyed.
+s12c="$TMP/checkout-12c"; make_src "$s12c"
+H="$s12c/.hermes"; mkdir -p "$H/plugins" "$TMP/unrelated-12c"
+printf 'mine\n' > "$TMP/unrelated-12c/keep"
+DEST="$H/plugins/curated-thoughts"
+ln -s "$TMP/unrelated-12c" "$DEST"
+before="$(snap "$TMP/unrelated-12c")"
+OUT="$TMP/12c.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s12c/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "12c: refuses when the logical destination is inside the source" test "$rc" -ne 0
+check "12c: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "12c: destination stayed a symlink (nothing replaced)" test -L "$DEST"
+check "12c: unrelated target untouched" test "$(snap "$TMP/unrelated-12c")" = "$before"
+check "12c: source untouched" test -f "$s12c/plugin.yaml"
 
 # 12: overlap guard (T1.5 review r1 MINOR 1): the installer refuses when the
 # source and destination resolve into each other, before touching anything.

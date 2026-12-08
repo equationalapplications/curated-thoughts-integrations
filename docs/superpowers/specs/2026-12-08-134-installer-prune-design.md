@@ -82,6 +82,9 @@ already shipped; this lane is the original merge-copy pruning scope, which
   line goes in a NEW `install-drift` run region directly after
   `registry-liveness-run` (REGIONED tuple gains `"install-drift"` LAST —
   the parity test checks region ORDER, test_shared_script_parity.py:213-221).
+  **(SUPERSEDED by Option B, ruled 2026-12-08: no new run region, no
+  REGIONED change — the run line was appended inside the EXISTING
+  `registry-liveness-run` region instead.)**
   Owner note: an alternative (run line inside the existing
   `registry-liveness-run` region) needs NO REGIONED change, NO sibling-port
   edits and NO carrier bumps — flagged to the owner; default remains the
@@ -299,14 +302,30 @@ Placement in the parity layout (ground truth from origin/main e3823cf):
 
 ### Sibling-port survey (required by Kurt, recorded here)
 
-Re-verified at e3823cf: only `integrations/hermes` ships an installer
-(`scripts/install.sh`; the #133 spec's survey already established this and the
-#133 collision scan was shipped hermes-only for the same reason). claude-code
-and docker-agent have no installer and no plugin-owned destination directory —
-a drift check has no surface to guard. deepseek/openclaw/opencode (TS ports)
-have neither installer nor doctor parity obligation with py ports. With
-Option B ruled, sibling-port work in this lane is ZERO — not even carrier
-bumps: their shipped files are byte-identical before and after.
+Re-verified at 3534998 (T4 Fable r1 MAJOR 1 correction — the earlier survey
+here wrongly claimed only hermes ships an installer): **all six**
+integrations ship `scripts/install.sh`, but only hermes merge-copies plugin
+content into a persistent plugin-owned directory — the only shape that can
+accumulate upgrade drift:
+
+- hermes: `cp -R` merge-copy into `HERMES_HOME/plugins/curated-thoughts`
+  (persistent, plugin-owned) — the sole drift surface; Part A/B are
+  hermes-only for this reason.
+- claude-code: install.sh only shells out to `claude mcp add` (absolute
+  sidecar path in the config); it never copies plugin content.
+- docker-agent: install.sh writes one config drop-in file (`mv -f` of a
+  temp file into `DROPIN_DIR`); no plugin content copy.
+- opencode: install.sh writes the `mcp` config entry; no plugin content
+  copy.
+- deepseek: `cp -R` into a DISPOSABLE stage under `INSTALL_TMP` packaged as
+  an npm tarball (the script's own comment: "the stage is disposable; the
+  checkout is never modified") — nothing persistent to prune.
+- openclaw: `cp -R` into a disposable staging dir, then delegates to
+  `openclaw plugins install <stage> --force` — the openclaw CLI owns the
+  installed location and the stage is discarded.
+
+With Option B ruled, sibling-port work in this lane is ZERO — not even
+carrier bumps: their shipped files are byte-identical before and after.
 
 ### Version bumps and files
 

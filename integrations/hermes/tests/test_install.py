@@ -98,15 +98,19 @@ class InstallShTestCase(unittest.TestCase):
     def installed_paths(self) -> list[str]:
         return sorted(str(p.relative_to(self.dest)) for p in self.dest.rglob("*"))
 
-    def source_paths(self) -> list[str]:
-        # Outside a git checkout ls-files fails; the installer would take the
-        # walk fallback there, so an empty list is the honest expectation.
+    def source_paths(self):
+        # Outside a git checkout ls-files fails; the installer takes the walk
+        # fallback there, so tracked-file expectations are meaningless — the
+        # caller skips explicitly (T4 Fable r1 MINOR 5). Tracked files that
+        # are deleted from the working tree are filtered too: the installer
+        # never copies them (existence filter).
         try:
-            return subprocess.check_output(
+            out = subprocess.check_output(
                 ["git", "-C", str(PLUGIN_SRC), "ls-files"], text=True
-            ).splitlines()
+            )
         except (subprocess.CalledProcessError, FileNotFoundError):
-            return []
+            return None
+        return [rel for rel in out.splitlines() if (PLUGIN_SRC / rel).is_file()]
 
 
 @unittest.skipIf(IS_WINDOWS, BASH_SKIP)
@@ -118,7 +122,10 @@ class FreshInstallTests(InstallShTestCase):
         copied = self.installed_paths()
         # Every tracked source file lands in the destination (untracked and
         # ignored junk in the checkout is intentionally pruned from dest).
-        for rel in self.source_paths():
+        tracked = self.source_paths()
+        if tracked is None:
+            self.skipTest("PLUGIN_SRC is not a git checkout; the installer would walk")
+        for rel in tracked:
             self.assertIn(rel, copied)
         for sentinel in (
             "plugin.yaml",

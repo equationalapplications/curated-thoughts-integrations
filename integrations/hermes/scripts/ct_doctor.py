@@ -1494,13 +1494,24 @@ def check_install_drift(env=None, plugin_dir=None):
     pdir = Path(plugin_dir) if plugin_dir else home / "plugins" / PLUGIN_NAME
     if not pdir.is_dir():
         return CheckResult(nm, PASS, "plugin not installed — install-drift not applicable")
+    if pdir.is_symlink():
+        # T4 Fable r1 MINOR 3: a symlinked plugin dir is a dev checkout
+        # install; there is no manifest and re-running install.sh refuses
+        # that exact layout, so the re-install hint could never work.
+        return CheckResult(
+            nm, PASS,
+            "plugin dir is a symlink (dev checkout install) — install-drift "
+            "not applicable")
     text = _read_text_file(pdir / "files.manifest", limit=None)
     if text is None or not text.startswith("# cti-shipped-manifest"):
         return CheckResult(
             nm, WARN, "no shipped-file manifest in the installed plugin",
             "install predates drift detection; re-run install.sh to record the "
             "shipped-file manifest")
-    expected = {line.strip() for line in text.splitlines()[1:] if line.strip()}
+    # Manifest names are compared byte-exact — the installer writes names
+    # raw, so stripping here would turn a name with stray whitespace into
+    # permanent phantom drift (T4 Fable r1 nit).
+    expected = {line for line in text.splitlines()[1:] if line}
     on_disk = set()
     for root, dirs, files in os.walk(pdir):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
