@@ -22,9 +22,13 @@ SECRET = "SENTINEL-FILE-CONTENTS-do-not-print"
 
 
 def _put(root, rel, text=SECRET):
+    # newline="" (T3 closeout): a plain write_text translates \n to \r\n on
+    # Windows, silently poisoning every byte-exact manifest fixture here —
+    # the doctor compares names byte-for-byte (T4 delta r2/r3).
     path = Path(root) / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
 
 
 def _output(result):
@@ -222,6 +226,8 @@ class ManifestNameTests(_Base):
         self.assertEqual(result.status, ct_doctor.WARN)
         self.assertIn("missing", _output(result))
 
+    @unittest.skipIf(os.name == "nt",
+                     "Win32 forbids control characters in filenames")
     def test_cr_name_is_not_split_or_translated(self):
         # Discriminates split("\n") + newline="" from the old splitlines()
         # (T4 delta r3 MINOR 2 wording: byte-for-byte matching has TWO
@@ -258,8 +264,9 @@ class ManifestNameTests(_Base):
         self.pdir.mkdir(parents=True, exist_ok=True)
         try:
             _put(self.pdir, raw)
-        except OSError:
-            self.skipTest("filesystem rejects non-UTF-8 filenames (e.g. APFS)")
+        except (OSError, UnicodeDecodeError):
+            self.skipTest("filesystem rejects non-UTF-8 filenames "
+                          "(e.g. APFS, Win32)")
         with open(mpath, "wb") as fh:
             fh.write(b"# cti-shipped-manifest 0.16.0\nbad\xffname\n")
         result = self.check()
@@ -279,8 +286,9 @@ class ManifestNameTests(_Base):
             # branch, so the probe file is removed immediately after.
             _put(self.pdir, os.fsdecode(b"bad\xffname"))
             os.remove(self.pdir / os.fsdecode(b"bad\xffname"))
-        except OSError:
-            self.skipTest("filesystem rejects non-UTF-8 filenames (e.g. APFS)")
+        except (OSError, UnicodeDecodeError):
+            self.skipTest("filesystem rejects non-UTF-8 filenames "
+                          "(e.g. APFS, Win32)")
         with open(mpath, "wb") as fh:
             fh.write(b"# cti-shipped-manifest 0.16.0\nbad\xffname\n")
         result = self.check()
