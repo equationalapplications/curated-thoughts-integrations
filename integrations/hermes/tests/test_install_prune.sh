@@ -235,10 +235,11 @@ for mode in empty broken; do
 done
 
 # 11c: a source without plugin.yaml is refused before anything is touched
-# (T4 Fable delta r1 MINOR 1/2; delta r2 MINOR 4 rewords this header to claim
-# ONLY the refusal — the write_manifest guard it cited is reachable only via
-# degenerate git stubs and is covered by code inspection + the T4 delta
-# review, not by a bash case).
+# (T4 Fable delta r1 MINOR 1/2; delta r3 MINOR 5 rewords the reachability
+# claim: the write_manifest guard cited earlier is reachable only if the
+# source walk itself fails (a find error, or the source mutating mid-run) —
+# the regular-file refusal covers every real shape. Defence in depth,
+# covered by code inspection + the T4 delta review, not a bash case).
 s11c="$TMP/checkout-11c"; make_src "$s11c"
 rm -f "$s11c/plugin.yaml"
 H="$TMP/home-11c"; mkdir -p "$H/plugins/curated-thoughts"
@@ -249,7 +250,7 @@ rc=$?
 check "11c: source without plugin.yaml is refused" test "$rc" -ne 0
 check "11c: refusal is explained" grep -qF "refusing to install" "$OUT"
 check "11c: destination contents untouched" test -f "$H/plugins/curated-thoughts/stale"
-check "11c: no manifest written for an unverified set" test ! -f "$H/plugins/curated-thoughts/files.manifest"
+check "11c: no manifest written on refusal" test ! -f "$H/plugins/curated-thoughts/files.manifest"
 
 # 11d: a source whose plugin.yaml is NOT a regular file (symlink) is refused
 # too — find -type f in the walk silently drops links, so the shipped set

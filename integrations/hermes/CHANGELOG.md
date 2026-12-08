@@ -32,11 +32,10 @@ format below is load-bearing: `## <version> — <date>`.
   manifest and warn on every doctor run with the same hint. A symlinked
   plugin dir without a manifest (dev checkout install) passes as not
   applicable; with a manifest it is diffed like any other install. Only
-  runtime
-  bytecode (`__pycache__`, `*.pyc`, `*.pyo`) is ignored; the manifest itself
-  is never self-reported. The check resolves the plugin directory under
-  `HERMES_HOME` (never the source checkout) and passes silently on
-  machines with no plugin installed (issue #134).
+  runtime bytecode (`__pycache__`, `*.pyc`, `*.pyo`) is ignored; the
+  manifest itself is never self-reported. The check resolves the plugin
+  directory under `HERMES_HOME` (never the source checkout) and passes
+  silently on machines with no plugin installed (issue #134).
 
 ## 0.15.0 — 2026-12-06
 

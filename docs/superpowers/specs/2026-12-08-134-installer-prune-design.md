@@ -184,10 +184,11 @@ gains a **mirror prune** driven by the shipped set `S`:
      the installer cannot vouch for must never be recorded, or the doctor
      would flag every installed file as "extra" and the re-install hint
      would reproduce the same state. On an upgrade an existing manifest is
-     deliberately left as-is (T4 delta r2 MINOR 4); the guard is reachable
-     only via degenerate git stubs (regular-file refusal covers the real
-     shapes) and is covered by code inspection + the T4 delta review, not a
-     bash case.
+     deliberately left as-is (T4 delta r2 MINOR 4, delta r3 MINOR 5); the
+     guard is reachable only if the SOURCE WALK ITSELF FAILS (a `find`
+     error, or the source mutating mid-run) — the regular-file refusal
+     covers every real shape — so it stands as defence in depth, covered by
+     code inspection + the T4 delta review, not a bash case.
    - **Symlinked-destination logical-path check (T4 Fable r1 MINOR 1):**
      when `DEST_DIR` is a symlink, the resolved-target overlap check sees
      the link's TARGET; the LOGICAL path the new directory will occupy is
@@ -272,20 +273,27 @@ manifest:
   record the shipped-file manifest". This matches the registry-liveness
   rollout precedent: the doctor refuses a false all-green on installs whose
   generation it cannot vouch for, and names the one action that fixes it.
-  EXCEPTION (T4 Fable r1 MINOR 3, delta r1 MINOR 3, delta r2 MINOR 3): a
-  SYMLINKED plugin dir with NO manifest is a no-op PASS ("dev checkout
-  install") — there is nothing to diff. The PASS is gated on the manifest
-  being ABSENT (`text is None`): a symlinked dir WITH a manifest (stow/
-  dotfiles layout) is a real install and is diffed, and a manifest without
-  the installer's header warns even through a symlink (it is drift, not a
-  dev checkout).
+  EXCEPTION (T4 Fable r1 MINOR 3, delta r1-r3): a SYMLINKED plugin dir with
+  NO manifest is a no-op PASS ("dev checkout install") — there is nothing
+  to diff. T4 delta r3 MINOR 4: "no manifest" is gated on
+  `os.path.lexists(files.manifest)` being false, NOT on the read returning
+  None (which also covers EACCES/dangling links) — an UNREADABLE manifest
+  warns as "no usable shipped-file manifest" even through a symlink, never
+  a false-green PASS. A symlinked dir WITH a usable manifest (stow/dotfiles
+  layout) is a real install and is diffed; a manifest without the
+  installer's header warns regardless of symlinks (it is drift, not a dev
+  checkout).
 - **Manifest present:** diff the current plugin tree against the manifest,
-  with manifest names compared BYTE-EXACT: the manifest is read with
+  with manifest names matched BYTE-FOR-BYTE: the manifest is read with
   `newline=""` (no universal-newline translation) and
   `errors="surrogateescape"` (matching `os.walk`'s surrogate-escaped names)
-  and split on LF only — a name containing `\r`, `\x0c`, U+2028 or non-UTF-8
-  bytes is reported as drift, never silently normalized into phantom
-  agreement (T4 Fable r1 nit, delta r1 nit, delta r2 MINOR 1).
+  and split on LF only. Two directions (T4 delta r3 MINOR 2): a NAME
+  containing `\r`, `\x0c`, U+2028 or non-UTF-8 bytes matches itself — no
+  phantom drift; a MANIFEST differing from the tree only in such bytes
+  (e.g. CRLF line endings) is drift — no phantom agreement. Drift paths
+  are escaped with `isprintable()` (not just control chars) so a lone
+  surrogate can never raise UnicodeEncodeError at print time (T4 delta r3
+  MINOR 1).
   - Extra file (on disk, not in manifest) → WARN, path named.
   - Missing file (in manifest, not on disk) → WARN, path named.
   - `files.manifest` itself is EXCLUDED from the on-disk walk (owner pin 2a):

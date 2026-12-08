@@ -71,14 +71,19 @@ class ManifestMissingTests(_Base):
         self.assertEqual(result.status, ct_doctor.WARN)
         self.assertIn("install.sh", result.hint)
 
+
+class HeaderlessManifestTests(_Base):
+    # T4 delta r2 MINOR 3 / r3 nit: "missing" (no manifest) and "header-less"
+    # (present but not the installer's) are distinct shapes.
     def test_manifest_without_header_counts_as_missing(self):
         self.install(manifest=False)
         _put(self.pdir, "files.manifest", "\n".join(SHIPPED) + "\n")
         result = self.check()
         self.assertEqual(result.status, ct_doctor.WARN)
         # T4 delta r2 MINOR 3: a manifest WITHOUT the installer header is no
-        # longer worded as a pre-manifest install (that case is text is
-        # None); it is its own drift shape with the same re-install hint.
+        # longer worded as a pre-manifest install (that case is the lexists
+        # -false branch); it is its own drift shape with the same re-install
+        # hint.
         self.assertIn("no usable shipped-file manifest", _output(result))
         self.assertIn("re-run install.sh", _output(result))
 
@@ -218,15 +223,67 @@ class ManifestNameTests(_Base):
         self.assertIn("missing", _output(result))
 
     def test_cr_name_is_not_split_or_translated(self):
-        # Discriminates split("\n") + newline="" from the old splitlines():
-        # under universal newlines the \r below became a line break (and a
-        # CRLF manifest silently normalized into agreement).
+        # Discriminates split("\n") + newline="" from the old splitlines()
+        # (T4 delta r3 MINOR 2 wording: byte-for-byte matching has TWO
+        # directions — a name containing such bytes matches itself, no
+        # phantom drift; a manifest differing only in such bytes, e.g. CRLF
+        # line endings, is drift, no phantom agreement).
         name = "weird\rname"
         _put(self.pdir, name)
         _put(self.pdir, "files.manifest",
              "# cti-shipped-manifest 0.16.0\n" + name + "\n")
         result = self.check()
         self.assertEqual(result.status, ct_doctor.PASS)
+
+    def test_crlf_manifest_is_drift_not_phantom_agreement(self):
+        # T4 delta r3 MINOR 3: pins the second direction of the byte-for-byte
+        # rule — a CRLF-terminated manifest must NOT silently agree with
+        # LF-named files (universal newlines used to normalize it).
+        _put(self.pdir, "scripts/ct_doctor.py")
+        _put(self.pdir, "files.manifest",
+             "# cti-shipped-manifest 0.16.0\r\n" + "\r\n".join(SHIPPED) + "\r\n")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("missing", _output(result))
+
+    def test_non_utf8_name_matches_itself_and_prints(self):
+        # T4 delta r3 MINOR 1+3: pins errors="surrogateescape" (reverting it
+        # to "replace" fails this) and the isprintable() formatter escape —
+        # the detail must survive a UTF-8 encode (no UnicodeEncodeError at
+        # print time) and the name must not become phantom drift.
+        raw = os.fsdecode(b"bad\xffname")
+        mpath = self.pdir / "files.manifest"
+        self.pdir.mkdir(parents=True, exist_ok=True)
+        with open(mpath, "wb") as fh:
+            fh.write(b"# cti-shipped-manifest 0.16.0\nbad\xffname\n")
+        _put(self.pdir, raw)
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.PASS)
+        _output(result).encode("utf-8")
+
+    def test_non_utf8_missing_name_is_repr_escaped(self):
+        # T4 delta r3 MINOR 1: the same name in the manifest but ABSENT on
+        # disk lands in "missing:" — with errors="surrogateescape" it used
+        # to carry a lone surrogate past _has_control and crash the
+        # human-format print.
+        mpath = self.pdir / "files.manifest"
+        self.pdir.mkdir(parents=True, exist_ok=True)
+        with open(mpath, "wb") as fh:
+            fh.write(b"# cti-shipped-manifest 0.16.0\nbad\xffname\n")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        out = _output(result)
+        out.encode("utf-8")
+        self.assertIn("missing", out)
+
+    def test_unreadable_manifest_is_not_a_false_green(self):
+        # T4 delta r3 MINOR 4: text is None covers any OSError — an
+        # UNREADABLE manifest (EACCES) must warn, not pass.
+        self.install(manifest=True)
+        os.chmod(self.pdir / "files.manifest", 0o000)
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("no usable shipped-file manifest", _output(result))
 
 
 class ExitContractTests(_Base):

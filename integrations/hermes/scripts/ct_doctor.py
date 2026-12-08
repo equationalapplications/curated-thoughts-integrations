@@ -176,10 +176,9 @@ def _tier_for_tool_count(count):
     return None
 
 
-def _read_text_file(path, limit: int | None = 256 * 1024, *,
-                    newline: str | None = None, errors: str = "replace"):
+def _read_text_file(path, limit: int | None = 256 * 1024):
     try:
-        with open(path, encoding="utf-8", errors=errors, newline=newline) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             # Read at most `limit` characters — read_text() loaded the whole
             # file before slicing, so the limit bounded nothing (CodeRabbit
             # review r4 follow-up). A file over the limit truncates
@@ -1495,39 +1494,56 @@ def check_install_drift(env=None, plugin_dir=None):
     pdir = Path(plugin_dir) if plugin_dir else home / "plugins" / PLUGIN_NAME
     if not pdir.is_dir():
         return CheckResult(nm, PASS, "plugin not installed — install-drift not applicable")
-    # T4 delta r2 MINOR 1: newline="" (no universal-newline translation) and
-    # errors="surrogateescape" (matching os.walk's surrogate-escaped names)
-    # make the byte-exact manifest comparison below actually hold for names
-    # containing \r or non-UTF-8 bytes.
-    text = _read_text_file(pdir / "files.manifest", limit=None,
-                           newline="", errors="surrogateescape")
+    # T4 delta r2 MINOR 1, reworked per delta r3 + parity: newline="" (no
+    # universal-newline translation) and errors="surrogateescape" (matching
+    # os.walk's surrogate-escaped names) make the byte-exact manifest
+    # comparison below actually hold for names containing \r or non-UTF-8
+    # bytes. The read is INLINE here instead of going through
+    # _read_text_file: that helper lives in a SHARED region whose bytes must
+    # stay identical across the py ports (Option B — no sibling edits), and
+    # kwargs there broke test_shared_script_parity (CI policy gates, run
+    # 48043086856).
+    mpath = pdir / "files.manifest"
+    try:
+        with open(mpath, encoding="utf-8", newline="",
+                  errors="surrogateescape") as fh:
+            text = fh.read()
+    except OSError:
+        text = None
     if text is None:
-        if pdir.is_symlink():
-            # T4 Fable r1 MINOR 3 / delta r1 MINOR 3 / delta r2 MINOR 3: a
-            # symlinked plugin dir with NO manifest is a dev checkout
-            # install — there is no manifest, so there is nothing to diff
-            # and no honest re-install hint. A symlinked dir WITH a manifest
-            # (stow/dotfiles layout) is a real install and is diffed below;
-            # a manifest without the installer's header is drift and warns
-            # regardless of symlinks (delta r2 MINOR 3).
+        # T4 delta r3 MINOR 4: text is None covers any OSError, so "absent"
+        # is gated on lexists — an UNREADABLE manifest (EACCES, dangling
+        # link) must not get the false-green dev-checkout PASS.
+        if not os.path.lexists(mpath):
+            if pdir.is_symlink():
+                # T4 Fable r1 MINOR 3 / delta r1-r3: a symlinked plugin dir
+                # with NO manifest is a dev checkout install — there is
+                # nothing to diff. A symlinked dir WITH a manifest (stow/
+                # dotfiles layout) is a real install and is diffed below; a
+                # manifest without the installer's header warns regardless
+                # of symlinks (delta r2 MINOR 3).
+                return CheckResult(
+                    nm, PASS,
+                    "plugin dir is a symlink (dev checkout install) — no "
+                    "shipped-file manifest, install-drift not applicable")
             return CheckResult(
-                nm, PASS,
-                "plugin dir is a symlink (dev checkout install) — no "
-                "shipped-file manifest, install-drift not applicable")
+                nm, WARN, "no shipped-file manifest in the installed plugin",
+                "install predates drift detection; re-run install.sh to record the "
+                "shipped-file manifest")
         return CheckResult(
-            nm, WARN, "no shipped-file manifest in the installed plugin",
-            "install predates drift detection; re-run install.sh to record the "
-            "shipped-file manifest")
+            nm, WARN, "no usable shipped-file manifest in the installed plugin",
+            "re-run install.sh to record the shipped-file manifest")
     if not text.startswith("# cti-shipped-manifest"):
         return CheckResult(
             nm, WARN, "no usable shipped-file manifest in the installed plugin",
             "re-run install.sh to record the shipped-file manifest")
-    # Manifest names are compared byte-exact — the installer writes names
-    # raw, the reader above splits on LF only (no universal-newline or
-    # error-replace translation), so a name containing \r, \x0b, \x0c,
-    # \x1c-\x1e, \x85, U+2028/2029 or non-UTF-8 bytes is reported as drift,
-    # never silently normalized into phantom agreement (T4 Fable r1 nit,
-    # delta r1 nit, delta r2 MINOR 1).
+    # Manifest names are compared byte-for-byte: the reader above splits on
+    # LF only (no universal-newline or error-replace translation), so a name
+    # containing \r, \x0c, U+2028 or non-UTF-8 bytes matches ITSELF (no
+    # phantom drift), while a manifest that differs only in such bytes —
+    # e.g. CRLF line endings — IS drift (no phantom agreement). Wording per
+    # T4 delta r3 MINOR 2; mechanics T4 Fable r1 nit, delta r1 nit, delta r2
+    # MINOR 1.
     expected = {line for line in text.split("\n")[1:] if line}
     on_disk = set()
     for root, dirs, files in os.walk(pdir):
@@ -1540,7 +1556,10 @@ def check_install_drift(env=None, plugin_dir=None):
     on_disk.discard("files.manifest")
     drift = [
         f"{label}: " + ", ".join(
-            repr(p) if _has_control(p) else p for p in shown)
+            # T4 delta r3 MINOR 1: isprintable() catches lone surrogates and
+            # \x85/U+2028/2029 that _has_control misses — those would raise
+            # UnicodeEncodeError at print time on a UTF-8 stdout.
+            repr(p) if not p.isprintable() else p for p in shown)
         + (f" (+{len(paths) - DRIFT_MAX_PATHS} more)" if len(paths) > DRIFT_MAX_PATHS else "")
         for label, paths, shown in (
             ("extra", on_disk - expected, sorted(on_disk - expected)[:DRIFT_MAX_PATHS]),

@@ -323,7 +323,7 @@ install_plugin_files() {
   # install, a stale one on upgrade) and no honest manifest. Refuse before
   # touching anything.
   if [ ! -f "$SCRIPT_SRC/plugin.yaml" ] || [ -L "$SCRIPT_SRC/plugin.yaml" ]; then
-    warn "source has no regular plugin.yaml (${SCRIPT_SRC}) — refusing to install"
+    warn "source has no regular plugin.yaml (missing or a symlink): ${SCRIPT_SRC} — refusing to install"
     return 1
   fi
   # Overlap guard: resolve both paths and refuse to run when either contains
