@@ -1,0 +1,246 @@
+# Design: #134 — installer shipped-set prune + doctor install-drift check
+
+Status: Draft (awaiting owner review)
+Date: 2026-12-08
+Lane: kanban `t_f278b019` (board `curated-thoughts`, CTI session, thread 1576279384430481560)
+Issues: closes #134
+Base: origin/main @ e3823cf (post-#137). Tags cut at base: hermes-v0.15.0,
+claude-code-v0.11.0, docker-agent-v0.5.0, deepseek-v0.13.0, openclaw-v0.10.0,
+opencode-v0.11.0. This PR bumps hermes to 0.16.0 and patches claude-code to
+0.11.1 + docker-agent to 0.5.1 (see "Version bumps and files").
+
+## Problem
+
+`integrations/hermes/scripts/install.sh` is a merge-copy
+(`cp -R "${SCRIPT_SRC}/." "${DEST_DIR}/"`, install.sh install_plugin_files)
+that prunes only `__pycache__`, `.git`, the stale `plugin.json`, and
+`hooks/hooks.json`. Two consequences observed on a real dogfood machine that
+had upgraded in place since ~0.2.x (issue #134, filed from the
+cti-dogfood-install-2026-12-06 investigation):
+
+1. **Upgrade drift.** Files no longer shipped survive every upgrade. The
+   machine accumulated `skills/curated-thoughts-{ops,sidecar,usage}/references/`
+   folders (an older layout), a dev script `scripts/ct_wisdom_dev.py`
+   self-described as "LOCAL-ONLY … NOT part of curated-thoughts-integrations",
+   and a `ct_wisdom.py.bak-20261018`. Hermes' skill loader lists
+   `references/*.md` as linked files, so the upgraded machine's agent was
+   served stale vendor docs the shipped release never contained.
+2. **Clone installs carry gitignored files.** `cp -R` copies everything in a
+   repo checkout except the two pruned names (e.g. `.ruff_cache/` landed in
+   the plugin dir). The release tarball does NOT have this problem:
+   `tools/ct_ci_package.py::_selected_files` filters a closed cache list
+   (`__pycache__`, `.ruff_cache`, `.pytest_cache`, `.mypy_cache`, `.pyc`,
+   `.pyo`) and applies the integration's `package:` include/exclude rules —
+   the clone install path simply bypasses all of it.
+
+Tutorial step 5 promises the installer is "safe to run again any time"; on
+upgrades it silently accumulates drift instead.
+
+The #136 upgrade-liveness scope addendum (stale skill REGISTRY after upgrade)
+already shipped; this lane is the original merge-copy pruning scope, which
+#136 explicitly left tracked here (re-open receipt: #134 comment
+2026-12-06T22:32:48Z).
+
+## Root cause with evidence
+
+- The copy is a merge, not a mirror: `install.sh` keeps "existing extra files
+  in place" by design (`say "refreshing plugin files (existing extra files
+  are left in place)"`), with only the four named prunes.
+- The shipped-set definition already exists in the repo — the release
+  pipeline's `_selected_files` (tools/ct_ci_package.py:44-76, `CACHE_DIR_NAMES`
+  / `CACHE_SUFFIXES` closed lists) — but nothing consumes it at install time.
+- For a git checkout, the tracked-file set (`git ls-files`) is exactly what
+  the hermes release tarball contains: hermes `integration.yaml` `package:`
+  is `include: ["**"]` with only cache exclusions, and hermes ships no built
+  gitignored artifacts (python port; the vendored `lib/ct-wisdom-core` build
+  is a node-port-only step in release.yml).
+
+## Proposed change
+
+### Part A — installer shipped-set prune + manifest (hermes port only)
+
+After the merge-copy and the existing four prunes, `install_plugin_files`
+gains a **mirror prune** driven by the shipped set `S`:
+
+1. **Derive `S` from the source:**
+   - If `SCRIPT_SRC` is a git work tree (`git -C "$SCRIPT_SRC" rev-parse
+     --is-inside-work-tree` succeeds): `S` = `git -C "$SCRIPT_SRC" ls-files`
+     (tracked files only — this is the tarball set, and it excludes ALL
+     gitignored junk, the exact issue-2 class).
+   - Otherwise (release-tarball extract, no `.git`): `S` = recursive walk of
+     `SCRIPT_SRC` minus the closed cache filter mirrored from
+     `ct_ci_package.py` (`__pycache__`, `.ruff_cache`, `.pytest_cache`,
+     `.mypy_cache`, `.pyc`, `.pyo`) and minus `.git`.
+   - If `git` is absent or the rev-parse fails unexpectedly: fall back to the
+     walk path with a one-line `say` note. The installer never hard-fails
+     because drift detection degraded.
+2. **Prune:** any file or directory under `DEST_DIR` not in `S` is removed;
+   directories that lose their last entry are removed too. Hard safety rules:
+   - The prune operates ONLY inside `DEST_DIR` (plugin-owned; the existing
+     prunes already establish this contract).
+   - Never follow a symlink during the prune: a symlink entry inside
+     `DEST_DIR` is unlinked itself, never traversed (the `hooks/` symlink
+     unlink above the copy keeps this reachable).
+   - `files.manifest` (below) is written after the prune and never pruned by
+     the same run.
+3. **Write the manifest:** `DEST_DIR/files.manifest` — sorted relative paths,
+   one per line, LF endings, header line
+   `# cti-shipped-manifest <version>` with `<version>` read from the copied
+   `plugin.yaml` (omitted if unreadable). The manifest is plugin-owned data,
+   regenerated by every install.
+
+The post-install reload + verify block from #136 runs unchanged after the
+prune, so an upgrade that removes stale skills ends with the same
+"reload and prove liveness" step the stale files would otherwise poison.
+
+### Part B — doctor check `install-drift` (WARN-only, hermes port)
+
+New WARN-only doctor check comparing the installed plugin dir against the
+manifest:
+
+- **Manifest missing** (every install made before this release): WARN with a
+  remediation hint — "install predates drift detection; re-run install.sh to
+  record the shipped-file manifest". This matches the registry-liveness
+  rollout precedent: the doctor refuses a false all-green on installs whose
+  generation it cannot vouch for, and names the one action that fixes it.
+- **Manifest present:** diff the current plugin tree against the manifest.
+  - Extra file (on disk, not in manifest) → WARN, path named.
+  - Missing file (in manifest, not on disk) → WARN, path named.
+  - Cache-name paths (`__pycache__`, `.pyc`/`.pyo`, the same closed list) are
+    ignored on BOTH sides — regenerated bytecode is not drift.
+- Output carries plugin-relative paths only, never file contents.
+- Exit contract: identical to `config-credentials` — a WARN-only check;
+  WARN + 0 FAIL = exit 2, clean = 0 (py `exit_code_for`, ct_doctor.py
+  `exit_code_for` helper; same semantics verified across ports in the #132
+  lane).
+
+Placement in the parity layout (ground truth from origin/main e3823cf):
+
+- The check function and its run-wiring live in a NEW harness-specific region
+  `install-drift` in hermes `ct_doctor.py` (precedent: `check_registry_liveness`
+  + its `registry-liveness-run` wiring line sit inside hermes-only regions;
+  claude-code and docker-agent carry the same region markers empty).
+- claude-code and docker-agent `ct_doctor.py` gain the same
+  `# >>> harness-specific: install-drift` / `# <<<` markers at the same
+  positions, with empty bodies.
+- `tests/tools/test_shared_script_parity.py` `REGIONED` allowlist gains
+  `"install-drift"` for `ct_doctor.py` (the #133 lane's explicit-allowlist
+  step; no second constants-parsing test).
+- TS ports: no change. The plugin-dir installer does not exist outside hermes
+  (sibling-port survey below), so there is no TS surface to mirror.
+
+### Sibling-port survey (required by Kurt, recorded here)
+
+Re-verified at e3823cf: only `integrations/hermes` ships an installer
+(`scripts/install.sh`; the #133 spec's survey already established this and the
+#133 collision scan was shipped hermes-only for the same reason). claude-code
+and docker-agent have no installer and no plugin-owned destination directory —
+a drift check has no surface to guard. deepseek/openclaw/opencode (TS ports)
+have neither installer nor doctor parity obligation with py ports. Zero
+sibling-port work in this lane beyond the empty parity regions on the two
+sibling py ports.
+
+### Version bumps and files
+
+- `integrations/hermes`: 0.15.0 → **0.16.0** (minor: new installer behavior +
+  new doctor check). Files: `integration.yaml`, mirror `plugin.yaml`,
+  `CHANGELOG.md` (new `## 0.16.0 — 2026-12-08` section below the intro),
+  `scripts/install.sh`, `scripts/ct_doctor.py`, tests.
+- `integrations/claude-code`: 0.11.0 → **0.11.1** (patch: empty region
+  markers in shipped `ct_doctor.py`).
+- `integrations/docker-agent`: 0.5.0 → **0.5.1** (patch: same).
+- `python3 tools/ct_ci.py readme` regenerated + `readme --check` green.
+- Policy gate `python3 tools/ct_ci.py policy --base origin/main` run locally
+  before push — it fails the PR until every port whose shipped files changed
+  carries its bump (the two patch ports exist precisely for this gate).
+- EXPECTED_CHECKS: hermes tuple gains `"install-drift"` (12 → 13);
+  claude-code tuple unchanged; docker-agent's test asserts counts in its own
+  form (no `EXPECTED_CHECKS` tuple on origin/main) — sweep it during
+  implementation and keep its count assertion true. Sweep for check-count and
+  check-name pins in BOTH assertion and prose forms across the test tree and
+  `.github/` before adding the name (lane-start checklist).
+
+## Test plan
+
+Bash installer tests (new `integrations/hermes/tests/test_install_prune.sh`,
+modeled on the existing `test_install_collision_check.sh` PASS/FAIL harness;
+each case runs the real `install.sh` against a fake `HERMES_HOME`):
+
+1. Upgrade over a drifted destination: DEST pre-seeded with stale
+   `skills/x/references/old.md`, `scripts/ct_wisdom_dev.py`,
+   `ct_wisdom.py.bak`, and a now-unshipped script → after install none of
+   them exist; empty parent dirs removed; all shipped files present.
+2. Clone-install junk: source tree is a real `git init` clone with
+   `.ruff_cache/`, `__pycache__/`, `*.pyc`, and a gitignored scratch file →
+   none land in DEST; tracked files all land.
+3. Tarball-style source (no `.git`, clean tree) → everything lands, nothing
+   pruned.
+4. Tracked-but-locally-modified file → copied content matches the working
+   tree (content as-is, never regenerated).
+5. files.manifest exists, is sorted, header carries the plugin.yaml version,
+   and lists exactly the post-prune tree (cache names excluded).
+6. Byte-identity contract (inherited from the #133 lane): sha256 manifest of
+   the fake HERMES_HOME OUTSIDE DEST_DIR is identical before/after — the
+   prune never escapes the plugin dir. Includes a DEST symlink case: a
+   symlink inside DEST pointing outside is unlinked, its target untouched.
+
+Doctor tests (extend `integrations/hermes/tests/test_ct_doctor.py` + new
+`test_ct_doctor_install_drift.py`):
+
+7. Manifest missing → WARN, hint names re-running install.sh.
+8. Extra file → WARN naming the plugin-relative path; missing file → WARN;
+   clean tree → PASS.
+9. `__pycache__`/`.pyc` on either side → no WARN.
+10. Exit contract: WARN + 0 FAIL = exit 2; clean = 0; `--json` shape lists
+    the check with WARN status and no file contents anywhere in output.
+11. Count pins: hermes `EXPECTED_CHECKS` = 13 with `install-drift` last;
+    claude-code unchanged; docker-agent's own assertion still true.
+
+Parity gate:
+
+12. `tests/tools/test_shared_script_parity.py` green with `install-drift`
+    added to `REGIONED`; empty markers in claude-code/docker-agent at the
+    same positions as hermes's region.
+
+Local gates before push: per-port scoped suites for the three py ports +
+`ct_ci.py readme --check` + `ct_ci.py policy --base origin/main` + bash
+installer suites. Live dogfood receipt on this machine at the end of the
+lane: doctor run before reinstall shows the new WARN (pre-manifest install),
+install.sh upgrade runs, prune is a no-op on the already-clean tree (the
+2026-12-06 remediation hand-removed the drift), manifest recorded, doctor
+13 PASS exit 0.
+
+## Rejected alternatives
+
+- **Doctor-only (no installer prune).** Drift persists on disk and the agent
+  keeps loading stale references until a human re-installs; the doctor would
+  be reporting harm it could have removed. The issue names both mechanisms;
+  the installer prune is the one that fixes the state.
+- **Wipe-and-recopy (`rm -rf DEST_DIR` + fresh copy).** Destroys the
+  destination in a window where a failure leaves NO plugin installed, and
+  discards the merge-copy's gentle upgrade semantics the upgrade-liveness
+  block now leans on. A mirror prune reaches the same end state with no
+  window.
+- **`git clean`-based source cleaning before the copy.** Mutates the user's
+  checkout — violates the installer's never-touch-user-files contract.
+- **Package-time manifest shipped inside the tarball only.** Leaves clone
+  installs (the issue's second half) with no manifest and no prune set; the
+  installer-side derivation covers both source shapes with one rule.
+- **Prune by mtime/age heuristics.** Value-based discrimination on shared
+  state; identity (membership in the shipped set) is exact and cheap here.
+
+## Alignment with INTENT.md
+
+- **Rule 4 (failing quietly beats failing the session)** — cut both ways:
+  the installer must not fail a session over drift (git-less fallback, `say`
+  note, no hard fail), but the harm itself was quiet — stale vendor files
+  silently served to the agent. The doctor check makes that quiet failure
+  loud without breaking anything.
+- **Rule 6 (keep it small)** — one closed cache list, one derivation rule,
+  one manifest file; no new config surface.
+- **Rule 7 (integrations never write to the brain; only CT's commands)** —
+  unchanged; the manifest lives in the plugin's own directory, which is
+  integration-owned state, not brain state.
+- **Glossary "Dogfood"** — this lane exists because a real dogfood upgrade
+  (2026-12-06 investigation) shipped stale content to a working agent; the
+  fix makes the taught "safe to run again any time" promise true.
