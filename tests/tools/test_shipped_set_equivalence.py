@@ -50,8 +50,9 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # Python has run). Entries are -z fields: paths are exact, no
         # quoting, so use entry[3:]/line[3:] verbatim (T3 delta r7 MINOR 2).
         # Any other change means the tree cannot vouch for the tracked set
-        # and the test skips; a rename's second NUL field (the old path) is
-        # consumed and skipped.
+        # and the test skips locally (fails under CI, see the CI= check
+        # above); a rename's second NUL field (the old path) is consumed
+        # and skipped.
         dirty = []
         entries = [e for e in st.stdout.split("\0") if e]
         i = 0
