@@ -2,9 +2,11 @@
 # install.sh — idempotent installer for the Curated Thoughts Hermes plugin.
 #
 # Part of curated-thoughts-integrations (MIT). POSIX bash, stdlib only,
-# no sudo, never destructive: it never overwrites an existing config entry,
-# never moves/renames/deletes user files, and only writes inside
-# ~/.hermes/plugins/curated-thoughts/ (plus an opt-in config append).
+# no sudo: it never overwrites an existing config entry, never
+# moves/renames/deletes files outside the plugin dir, and only writes inside
+# ~/.hermes/plugins/curated-thoughts/ (plus an opt-in config append). That
+# directory is plugin-owned: it mirrors the shipped files, and anything else
+# in it is removed.
 #
 # Environment:
 #   CT_INSTALL_EDIT=1     opt-in: create ~/.hermes/config.yaml (if absent) or
@@ -139,16 +141,108 @@ config_is_appendable() {
   return 0
 }
 
+# The shipped set is a newline-delimited list of source-relative paths, held in
+# SHIPPED with a leading and trailing newline. Set choice: bash-native `case`
+# membership (no associative arrays, mapfile, comm -z or python), so it runs on
+# bash 3.2 with GNU or BSD userland. A name containing a newline cannot be
+# listed, so it is never treated as shipped.
+SHIPPED=$'\n'
+
+add_shipped() {
+  case "$1" in
+    *$'\n'* | files.manifest) return 0 ;;
+  esac
+  # The closed cache list of tools/ct_ci_package.py, plus .git.
+  case "/$1" in
+    */__pycache__/* | */.ruff_cache/* | */.pytest_cache/* | */.mypy_cache/*) return 0 ;;
+    *.pyc | *.pyo | */.git | */.git/*) return 0 ;;
+  esac
+  SHIPPED+="$1"$'\n'
+}
+
+# git leg: only when the enclosing repo actually TRACKS this plugin (any outer
+# repo would otherwise yield an empty list). Returns 1 to request the walk.
+shipped_from_git() {
+  local list p
+  git -C "$SCRIPT_SRC" ls-files --error-unmatch plugin.yaml >/dev/null 2>&1 || return 1
+  list="$(mktemp)" || return 1
+  if ! git -C "$SCRIPT_SRC" ls-files -z >"$list" 2>/dev/null; then
+    rm -f "$list"
+    return 1
+  fi
+  while IFS= read -r -d '' p; do
+    # The index also lists files deleted from the working tree.
+    if [ -f "${SCRIPT_SRC}/${p}" ]; then
+      add_shipped "$p"
+    fi
+  done <"$list"
+  rm -f "$list"
+}
+
+shipped_from_walk() {
+  local p
+  while IFS= read -r -d '' p; do
+    add_shipped "${p#"${SCRIPT_SRC}/"}"
+  done < <(find "$SCRIPT_SRC" -type f -print0)
+}
+
+# Remove everything under DEST_DIR that is not shipped. find does not follow
+# symlinks, and files.manifest is left for write_manifest to replace.
+prune_unshipped() {
+  local p rel
+  case "$SHIPPED" in
+    *$'\n'plugin.yaml$'\n'*) ;;
+    *)
+      warn "could not determine the shipped files; prune skipped"
+      return 0
+      ;;
+  esac
+  while IFS= read -r -d '' p; do
+    rel="${p#"${DEST_DIR}/"}"
+    [ "$rel" = "files.manifest" ] && continue
+    case "$SHIPPED" in
+      *$'\n'"$rel"$'\n'*) continue ;;
+    esac
+    say "removing (not shipped): ${rel}"
+    rm -f "$p"
+  done < <(find "$DEST_DIR" \( -type f -o -type l \) -print0)
+  find "$DEST_DIR" -mindepth 1 -depth -type d -exec rmdir {} \; 2>/dev/null || true
+}
+
+# Record the shipped files that are on disk (read by ct_doctor install-drift).
+write_manifest() {
+  local version tmp rel
+  version="$(awk -F': *' '/^version:/{print $2; exit}' "${DEST_DIR}/plugin.yaml" 2>/dev/null |
+    tr -d "\"' \r")" || version=""
+  tmp="$(mktemp "${DEST_DIR}/.files.manifest.XXXXXX")"
+  {
+    printf '# cti-shipped-manifest%s\n' "${version:+ $version}"
+    printf '%s' "$SHIPPED" | LC_ALL=C sort | while IFS= read -r rel; do
+      if [ -n "$rel" ] && [ -f "${DEST_DIR}/${rel}" ]; then
+        printf '%s\n' "$rel"
+      fi
+    done
+  } >"$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "${DEST_DIR}/files.manifest"
+}
+
 install_plugin_files() {
   say "== Plugin files =="
   if [ ! -d "$SCRIPT_SRC" ]; then
     warn "source directory not found: ${SCRIPT_SRC}"
     return 1
   fi
+  # A symlinked destination would aim the prune at someone else's directory.
+  if [ -L "$DEST_DIR" ]; then
+    warn "replacing symlinked directory with a real one: ${DEST_DIR}"
+    warn "(the symlink target and its contents are left untouched)"
+    rm -f "$DEST_DIR"
+  fi
   if [ -d "$DEST_DIR" ]; then
     UPGRADE=1
     say "destination exists: ${DEST_DIR}"
-    say "refreshing plugin files (existing extra files are left in place)"
+    say "refreshing plugin files (files that are not shipped are removed)"
   else
     say "creating: ${DEST_DIR}"
     mkdir -p "$DEST_DIR"
@@ -161,7 +255,10 @@ install_plugin_files() {
     warn "(the symlink target and its contents are left untouched)"
     rm -f "${DEST_DIR}/hooks"
   fi
-  # Merge-copy: overwrites plugin-owned files, never removes anything.
+  # cp writes through a destination symlink that has a shipped name, so
+  # unlink every link first (links only, never their targets).
+  find "$DEST_DIR" -type l -exec rm -f {} +
+  # Merge-copy: overwrites plugin-owned files; the mirror prune follows.
   cp -R "${SCRIPT_SRC}/." "${DEST_DIR}/"
   # Prune build junk that may exist in a source checkout (plugin-owned dir,
   # so pruning here never touches user files).
@@ -179,6 +276,14 @@ install_plugin_files() {
     rmdir "${DEST_DIR}/hooks" 2>/dev/null || true
   fi
   say "copied plugin contents from: ${SCRIPT_SRC}"
+  SHIPPED=$'\n'
+  if ! shipped_from_git; then
+    say "note: no git file list for this source; walking the source tree"
+    SHIPPED=$'\n'
+    shipped_from_walk
+  fi
+  prune_unshipped
+  write_manifest
 }
 
 check_mcp_registration() {
