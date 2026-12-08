@@ -165,9 +165,7 @@ Exit code 0 = all PASS, 1 = any FAIL, 2 = WARNs only (CI-usable).
   the shipped-set equivalence test fails if include/exclude rules ever drop
   a tracked non-cache file. That test enforces the agreement only on a clean
   checkout (CI); locally it skips on dirty trees or local gitignored files
-  rather than failing on them. If a future include/exclude rule drops a
-  tracked non-cache file, checkouts and tarballs diverge and CI catches it.
-  When
+  rather than failing on them. When
   installing from a checkout, stage (`git add`) any NEW file you want to
   keep — only tracked files are considered shipped.
 - Prunes build junk and stale Claude Code-era manifests (`plugin.json`,

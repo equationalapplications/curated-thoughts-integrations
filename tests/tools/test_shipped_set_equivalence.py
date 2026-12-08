@@ -34,6 +34,11 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # would drop from the tarball (or vice versa) breaks clone/tarball
         # equivalence; the fixture-based tests cannot see it.
         prefix = "integrations/hermes/"
+        # In CI the enforcement must not silently degrade to a skip: fail on
+        # a dirty or ignored non-cache tree instead (T3 delta r7 MINOR 1).
+        # Locally, skip. Entries are -z fields: paths are exact, no quoting,
+        # so use line[3:] verbatim (T3 delta r7 MINOR 2).
+        enforce = bool(os.environ.get("CI"))
         st = subprocess.run(
             ["git", "-C", str(REPO), "status", "--porcelain", "-z",
              "--", "integrations/hermes"],
@@ -50,7 +55,7 @@ class TestShippedSetEquivalence(unittest.TestCase):
         i = 0
         while i < len(entries):
             line = entries[i]
-            code, path = line[:2], line[3:].strip()
+            code, path = line[:2], line[3:]
             is_dir = path.endswith("/")
             rel = path.rstrip("/").removeprefix(prefix)
             parts = Path(rel).parts
@@ -64,6 +69,10 @@ class TestShippedSetEquivalence(unittest.TestCase):
                 i += 1  # consume the rename's old-path field
             i += 1
         if dirty:
+            if enforce:
+                self.fail(
+                    f"dirty checkout (non-cache changes): {dirty[:3]}; CI must "
+                    "enforce shipped-set equivalence on a clean tree")
             self.skipTest(
                 f"dirty checkout (non-cache changes): {dirty[:3]}; equivalence "
                 "is defined against a clean tree")
@@ -81,7 +90,6 @@ class TestShippedSetEquivalence(unittest.TestCase):
             ["git", "-C", str(REPO), "ls-files", "--", "integrations/hermes"],
             capture_output=True, text=True, check=True,
         ).stdout.splitlines()
-        prefix = "integrations/hermes/"
         tracked = {line[len(prefix):] for line in out if line.startswith(prefix)}
 
         # A gitignored non-cache file (a local .env, .venv/, build/) is in
@@ -100,7 +108,7 @@ class TestShippedSetEquivalence(unittest.TestCase):
         for entry in ignored_raw.split("\0"):
             if not entry.startswith("!! "):
                 continue
-            rel = entry[3:].strip()
+            rel = entry[3:]
             is_dir = rel.endswith("/")
             rel = rel.rstrip("/").removeprefix(prefix)
             if not rel:
@@ -111,6 +119,10 @@ class TestShippedSetEquivalence(unittest.TestCase):
             else:
                 cache = ct_ci_package._is_tool_cache(parts)
             if not cache:
+                if enforce:
+                    self.fail(
+                        f"gitignored non-cache entry present: {rel}; CI must "
+                        "enforce shipped-set equivalence on a clean tree")
                 self.skipTest(
                     f"gitignored non-cache entry present: {rel}; equivalence "
                     "is defined against a tree whose ignored entries are all caches")
