@@ -107,6 +107,19 @@ class DiffTests(_Base):
         self.assertIn("plugin.yaml", result.detail)
         self.assertIn("stale.bak", result.detail)
 
+    def test_drift_detail_is_capped(self):
+        # T1.5 review r1 MINOR 3: >DRIFT_MAX_PATHS extras summarize, not flood.
+        self.install()
+        for i in range(12):
+            _put(self.pdir, f"extra{i:02d}.txt")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        detail_before_cap = result.detail.split("(+")[0]
+        self.assertIn("+2 more", result.detail)
+        self.assertIn("extra00.txt", detail_before_cap)
+        self.assertNotIn("extra10.txt", detail_before_cap)
+        self.assertNotIn("extra11.txt", detail_before_cap)
+
 
 class IgnoreTests(_Base):
     def test_bytecode_is_ignored(self):

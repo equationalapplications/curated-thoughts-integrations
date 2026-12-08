@@ -222,4 +222,31 @@ for mode in empty broken; do
   fi
 done
 
+# 12: overlap guard (T1.5 review r1 MINOR 1): the installer refuses when the
+# source and destination resolve into each other, before touching anything.
+s12="$TMP/checkout-12"; make_src "$s12"
+H="$TMP/home-12"; mkdir -p "$H/plugins"
+DEST="$H/plugins/curated-thoughts"
+ln -s "$s12" "$DEST"
+OUT="$TMP/12.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s12/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "12: refuses when the destination resolves into the source" test "$rc" -ne 0
+check "12: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "12: destination stayed a symlink (nothing replaced)" test -L "$DEST"
+check "12: source untouched" test -f "$s12/plugin.yaml"
+
+# 12b: source living INSIDE the destination is refused the same way.
+H="$TMP/home-12b"; DEST="$H/plugins/curated-thoughts"
+mkdir -p "$DEST"
+printf 'stale\n' > "$DEST/stale"
+s12b="$DEST/checkout"; make_src "$s12b"
+OUT="$TMP/12b.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s12b/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "12b: refuses when the source is inside the destination" test "$rc" -ne 0
+check "12b: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "12b: destination contents untouched" test -f "$DEST/stale"
+check "12b: source untouched" test -f "$s12b/plugin.yaml"
+
 exit "$fail"

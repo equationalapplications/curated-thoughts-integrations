@@ -1477,6 +1477,11 @@ def check_registry_liveness(env=None, plugin_dir=None, linux=None):
                        "is not enabled; the hermes-registration check owns enablement")
 
 
+# T1.5 review r1 MINOR 3: cap per-label drift detail; excess paths are
+# summarized as "+N more" so one stray virtualenv cannot flood the line.
+DRIFT_MAX_PATHS = 10
+
+
 def check_install_drift(env=None, plugin_dir=None):
     """(13) the installed plugin tree matches the installer's shipped manifest.
 
@@ -1507,9 +1512,11 @@ def check_install_drift(env=None, plugin_dir=None):
     on_disk.discard("files.manifest")
     drift = [
         f"{label}: " + ", ".join(
-            repr(p) if _has_control(p) else p for p in sorted(paths))
-        for label, paths in (("extra", on_disk - expected),
-                             ("missing", expected - on_disk))
+            repr(p) if _has_control(p) else p for p in shown)
+        + (f" (+{len(paths) - DRIFT_MAX_PATHS} more)" if len(paths) > DRIFT_MAX_PATHS else "")
+        for label, paths, shown in (
+            ("extra", on_disk - expected, sorted(on_disk - expected)[:DRIFT_MAX_PATHS]),
+            ("missing", expected - on_disk, sorted(expected - on_disk)[:DRIFT_MAX_PATHS]))
         if paths
     ]
     if drift:

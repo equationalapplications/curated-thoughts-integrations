@@ -233,6 +233,28 @@ install_plugin_files() {
     warn "source directory not found: ${SCRIPT_SRC}"
     return 1
   fi
+  # Overlap guard: resolve both paths and refuse to run when either contains
+  # the other — e.g. the plugin dir is a symlink into the source checkout, or
+  # a checkout lives inside the destination. Copying/pruning in that shape
+  # would delete the source or install nothing (T1.5 review r1, MINOR 1).
+  __src_real="$(cd "$SCRIPT_SRC" && pwd -P)" || {
+    warn "cannot resolve source directory: ${SCRIPT_SRC}"
+    return 1
+  }
+  if [ -d "$DEST_DIR" ]; then
+    __dest_real="$(cd "$DEST_DIR" && pwd -P)" || __dest_real=""
+    [ -n "$__dest_real" ] || return 1
+    case "$__src_real/" in
+      "$__dest_real"/*)
+        warn "source (${__src_real}) is inside the destination (${__dest_real}) — refusing to install"
+        return 1 ;;
+    esac
+    case "$__dest_real/" in
+      "$__src_real"/*)
+        warn "destination (${__dest_real}) is inside the source (${__src_real}) — refusing to install"
+        return 1 ;;
+    esac
+  fi
   # A symlinked destination would aim the prune at someone else's directory.
   if [ -L "$DEST_DIR" ]; then
     warn "replacing symlinked directory with a real one: ${DEST_DIR}"
@@ -257,7 +279,13 @@ install_plugin_files() {
   fi
   # cp writes through a destination symlink that has a shipped name, so
   # unlink every link first (links only, never their targets).
-  find "$DEST_DIR" -type l -exec rm -f {} +
+  # Unlink any symlink inside the destination BEFORE the copy: cp -R would
+  # follow a link whose name matches a shipped file/dir and write through it.
+  # Each unlink is announced (T1.5 review r1, MINOR 2).
+  find "$DEST_DIR" -type l -print0 | while IFS= read -r -d '' __l; do
+    say "removing symlink (replaced by the shipped entry): ${__l#"$DEST_DIR"/}"
+    rm -f "$__l"
+  done
   # Merge-copy: overwrites plugin-owned files; the mirror prune follows.
   cp -R "${SCRIPT_SRC}/." "${DEST_DIR}/"
   # Prune build junk that may exist in a source checkout (plugin-owned dir,

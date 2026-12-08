@@ -11,8 +11,9 @@ Lane: kanban `t_f278b019` (board `curated-thoughts`, CTI session, thread 1576279
 Issues: closes #134
 Base: origin/main @ e3823cf (post-#137). Tags cut at base: hermes-v0.15.0,
 claude-code-v0.11.0, docker-agent-v0.5.0, deepseek-v0.13.0, openclaw-v0.10.0,
-opencode-v0.11.0. This PR bumps hermes to 0.16.0 and patches claude-code to
-0.11.1 + docker-agent to 0.5.1 (see "Version bumps and files").
+opencode-v0.11.0. **This PR bumps hermes ONLY (0.16.0)** — under Option B,
+claude-code, docker-agent and the TS ports are byte-identical before and
+after (no bumps; see "Version bumps and files").
 
 ## Problem
 
@@ -329,13 +330,9 @@ bumps: their shipped files are byte-identical before and after.
   form (no `EXPECTED_CHECKS` tuple on origin/main) — sweep it during
   implementation and keep its count assertion true. Sweep for check-count and
   check-name pins in BOTH assertion and prose forms across the test tree and
-  `.github/` before adding the name (lane-start checklist).
-- EXPECTED_CHECKS: hermes tuple gains `"install-drift"` (12 → 13);
-  claude-code tuple unchanged; docker-agent's test asserts counts in its own
-  form (no `EXPECTED_CHECKS` tuple on origin/main) — sweep it during
-  implementation and keep its count assertion true. Sweep for check-count and
-  check-name pins in BOTH assertion and prose forms across the test tree and
-  `.github/` before adding the name (lane-start checklist).
+  `.github/` before adding the name (lane-start checklist). (r1 M1 note: the
+  ci.yml clean-room name list is such a pin — it was swept and updated during
+  implementation.)
 
 ## Test plan
 
