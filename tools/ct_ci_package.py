@@ -57,23 +57,35 @@ def _is_tool_cache(rel_parts):
     )
 
 
-def _selected_files(directory, package):
+def _rules_accept(rel_parts, rel, package):
+    """Apply the package include/exclude rules to ONE relative path.
+
+    Single source of truth for rule application: `_selected_files` walks the
+    tree and calls this; the shipped-set equivalence test applies it to
+    `git ls-files` output so both sides share one implementation (issue #134,
+    T3 delta review r2 items 2-3).
+    """
     include = package.get("include") or ["**"]
     exclude = package.get("exclude") or []
+    if _is_tool_cache(rel_parts):
+        return False
+    if not any(fnmatch.fnmatch(rel, pattern) or pattern == "**" for pattern in include):
+        return False
+    if any(fnmatch.fnmatch(rel, pattern) or f"/{rel}".find(pattern.strip("*")) >= 0
+           for pattern in exclude if pattern):
+        return False
+    return True
+
+
+def _selected_files(directory, package):
     chosen = []
     for path in sorted(directory.rglob("*")):
         if not path.is_file():
             continue
         rel_path = path.relative_to(directory)
-        if _is_tool_cache(rel_path.parts):
-            continue
         rel = rel_path.as_posix()
-        if not any(fnmatch.fnmatch(rel, pattern) or pattern == "**" for pattern in include):
-            continue
-        if any(fnmatch.fnmatch(rel, pattern) or f"/{rel}".find(pattern.strip("*")) >= 0
-               for pattern in exclude if pattern):
-            continue
-        chosen.append((path, rel))
+        if _rules_accept(rel_path.parts, rel, package):
+            chosen.append((path, rel))
     return chosen
 
 

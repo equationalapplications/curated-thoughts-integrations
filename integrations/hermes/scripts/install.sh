@@ -262,15 +262,16 @@ install_plugin_files() {
     # checkout-inside-source layout (e.g. HERMES_HOME=./.hermes) is refused
     # before mkdir/copy, not half-way through them (T3 review r1 MINOR 2).
     # Walk up to the nearest EXISTING ancestor (a fresh HERMES_HOME has no
-    # plugins/ yet) and re-append the missing segments (T3 review r1 MINOR 2),
+    # plugins/ yet) and re-append the missing segments (T3 delta r1 MINOR 2),
     # and compare against the FULL destination path (parent + basename) — a
     # source elsewhere under plugins/ is valid (T3 delta r1 MINOR 1).
     __dest_parent_real=""
     __rest=""
     __probe="$(dirname "$DEST_DIR")"
-    # '/' always resolves, so the walk terminates; no fixed cap to silently
-    # skip the guard past (T3 delta r2 nit).
-    while [ "$__probe" != "/" ]; do
+    # Stop when dirname stops changing (relative paths converge to '.') so
+    # the walk can never spin (T3 delta r2 item 4); the failure branch at the
+    # end refuses rather than silently skipping the guard.
+    while :; do
       if __p="$(cd "$__probe" 2>/dev/null && pwd -P)"; then
         __dest_parent_real="$__p"
         break
@@ -278,8 +279,14 @@ install_plugin_files() {
       # ${var##*/} instead of basename: the no-git PATH (case 10) does not
       # carry basename, and set -e would abort the installer on it.
       __rest="/${__probe##*/}$__rest"
-      __probe="$(dirname "$__probe")"
+      __next="$(dirname "$__probe")"
+      [ "$__next" = "$__probe" ] && break
+      __probe="$__next"
     done
+    if [ -z "$__dest_parent_real" ]; then
+      warn "cannot resolve any existing ancestor of ${DEST_DIR} — refusing to install without drift checks"
+      return 1
+    fi
     if [ -n "$__rest" ]; then
       # Missing segments keep literal '.'/'..' that were never normalised —
       # __dest_virtual would then fail to prefix-match the real path and the

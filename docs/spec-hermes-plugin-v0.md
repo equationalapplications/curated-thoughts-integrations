@@ -157,7 +157,9 @@ Exit code 0 = all PASS, 1 = any FAIL, 2 = WARNs only (CI-usable).
   in the plugin dir (announced per file), and records the generation in
   `files.manifest` — which the `install-drift` doctor check diffs on every
   run. Runtime bytecode and the manifest itself are exempt. Refuses to run
-  when the source and destination overlap (one inside the other). When
+  when the source and destination overlap (one inside the other), and when
+  the destination contains `.` or `..` inside a path segment that does not
+  exist yet (those would dodge the overlap check). When
   installing from a checkout, stage (`git add`) any NEW file you want to
   keep — only tracked files are considered shipped.
 - Prunes build junk and stale Claude Code-era manifests (`plugin.json`,
