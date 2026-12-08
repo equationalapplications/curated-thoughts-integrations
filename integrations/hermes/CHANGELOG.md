@@ -21,15 +21,18 @@ format below is load-bearing: `## <version> — <date>`.
   names inside the destination are unlinked before the copy; a symlinked
   plugin dir is refused when it overlaps the source (via its resolved
   target or its logical path) and replaced by a real directory otherwise.
-  A source without `plugin.yaml` is refused outright, and a shipped set the
-  installer cannot vouch for skips the prune with a warning and writes no
-  manifest. Installing from a checkout installs only git-tracked
-  files — stage new files (`git add`) before re-installing.
+  A source whose `plugin.yaml` is missing or not a regular file (e.g. a
+  symlink) is refused outright, and a shipped set the installer cannot
+  vouch for skips the prune with a warning and writes no manifest.
+  Installing from a checkout installs only git-tracked files — stage new
+  files (`git add`) before re-installing.
 - Doctor check `install-drift` (WARN-only, 13th check): compares the
   installed plugin tree against `files.manifest` and warns on extra or
   missing files with a re-install hint. Installs made before 0.16.0 have no
   manifest and warn on every doctor run with the same hint. A symlinked
-  plugin dir (dev checkout install) passes as not applicable. Only runtime
+  plugin dir without a manifest (dev checkout install) passes as not
+  applicable; with a manifest it is diffed like any other install. Only
+  runtime
   bytecode (`__pycache__`, `*.pyc`, `*.pyo`) is ignored; the manifest itself
   is never self-reported. The check resolves the plugin directory under
   `HERMES_HOME` (never the source checkout) and passes silently on

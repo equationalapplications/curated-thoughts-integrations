@@ -221,8 +221,9 @@ write_manifest() {
       # T4 Fable delta r1 MINOR 1 (belt for the prune-skip guard): a set the
       # installer cannot vouch for must never be recorded as a manifest —
       # the doctor would flag every installed file as "extra" and the
-      # re-install hint would reproduce the same state.
-      warn "shipped set unverified (no plugin.yaml) — no manifest written"
+      # re-install hint would reproduce the same state. On an upgrade an
+      # existing manifest is deliberately left as-is (delta r2 MINOR 4).
+      warn "shipped set unverified (no plugin.yaml) — no manifest written (an existing manifest is left unchanged)"
       return 0 ;;
   esac
   local version tmp rel
@@ -308,24 +309,30 @@ dest_virtual_overlap_check() {
 }
 
 install_plugin_files() {
-  # T4 Fable delta r1 MINOR 1: a source without plugin.yaml is not a valid
-  # plugin source — installing it would leave a broken plugin (no
-  # plugin.yaml on a fresh install, a stale one on upgrade) and no honest
-  # manifest. Refuse before touching anything.
-  if [ ! -f "$SCRIPT_SRC/plugin.yaml" ]; then
-    warn "source has no plugin.yaml (${SCRIPT_SRC}) — refusing to install"
-    return 1
-  fi
-
   say "== Plugin files =="
   if [ ! -d "$SCRIPT_SRC" ]; then
     warn "source directory not found: ${SCRIPT_SRC}"
+    return 1
+  fi
+  # T4 Fable delta r1 MINOR 1 (placed BELOW the directory check per delta r2
+  # MINOR 5, so "source directory not found" still wins): a source whose
+  # plugin.yaml is missing — or not a regular file, e.g. a symlink (delta r2
+  # MINOR 4; find -type f in the walk would silently drop it, breaking both
+  # the shipped set and the manifest) — is not a valid plugin source.
+  # Installing it would leave a broken plugin (no plugin.yaml on a fresh
+  # install, a stale one on upgrade) and no honest manifest. Refuse before
+  # touching anything.
+  if [ ! -f "$SCRIPT_SRC/plugin.yaml" ] || [ -L "$SCRIPT_SRC/plugin.yaml" ]; then
+    warn "source has no regular plugin.yaml (${SCRIPT_SRC}) — refusing to install"
     return 1
   fi
   # Overlap guard: resolve both paths and refuse to run when either contains
   # the other — e.g. the plugin dir is a symlink into the source checkout, or
   # a checkout lives inside the destination. Copying/pruning in that shape
   # would delete the source or install nothing (T1.5 review r1, MINOR 1).
+  # T4 delta r2 nit: these stay local to the function like the helper's own
+  # variables.
+  local __src_real __dest_real
   __src_real="$(cd "$SCRIPT_SRC" && pwd -P)" || {
     warn "cannot resolve source directory: ${SCRIPT_SRC}"
     return 1

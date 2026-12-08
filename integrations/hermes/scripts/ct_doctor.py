@@ -176,9 +176,10 @@ def _tier_for_tool_count(count):
     return None
 
 
-def _read_text_file(path, limit: int | None = 256 * 1024):
+def _read_text_file(path, limit: int | None = 256 * 1024, *,
+                    newline: str | None = None, errors: str = "replace"):
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors=errors, newline=newline) as fh:
             # Read at most `limit` characters — read_text() loaded the whole
             # file before slicing, so the limit bounded nothing (CodeRabbit
             # review r4 follow-up). A file over the limit truncates
@@ -1494,27 +1495,39 @@ def check_install_drift(env=None, plugin_dir=None):
     pdir = Path(plugin_dir) if plugin_dir else home / "plugins" / PLUGIN_NAME
     if not pdir.is_dir():
         return CheckResult(nm, PASS, "plugin not installed — install-drift not applicable")
-    text = _read_text_file(pdir / "files.manifest", limit=None)
-    if text is None or not text.startswith("# cti-shipped-manifest"):
+    # T4 delta r2 MINOR 1: newline="" (no universal-newline translation) and
+    # errors="surrogateescape" (matching os.walk's surrogate-escaped names)
+    # make the byte-exact manifest comparison below actually hold for names
+    # containing \r or non-UTF-8 bytes.
+    text = _read_text_file(pdir / "files.manifest", limit=None,
+                           newline="", errors="surrogateescape")
+    if text is None:
         if pdir.is_symlink():
-            # T4 Fable r1 MINOR 3 / delta r1 MINOR 3: a symlinked plugin dir
-            # with NO manifest is a dev checkout install; there is no
-            # manifest and re-running install.sh refuses that exact layout,
-            # so the re-install hint could never work. A symlinked dir WITH
-            # a manifest (stow/dotfiles layout) is a real install and falls
-            # through to the drift diff.
+            # T4 Fable r1 MINOR 3 / delta r1 MINOR 3 / delta r2 MINOR 3: a
+            # symlinked plugin dir with NO manifest is a dev checkout
+            # install — there is no manifest, so there is nothing to diff
+            # and no honest re-install hint. A symlinked dir WITH a manifest
+            # (stow/dotfiles layout) is a real install and is diffed below;
+            # a manifest without the installer's header is drift and warns
+            # regardless of symlinks (delta r2 MINOR 3).
             return CheckResult(
                 nm, PASS,
-                "plugin dir is a symlink (dev checkout install) — install-drift "
-                "not applicable")
+                "plugin dir is a symlink (dev checkout install) — no "
+                "shipped-file manifest, install-drift not applicable")
         return CheckResult(
             nm, WARN, "no shipped-file manifest in the installed plugin",
             "install predates drift detection; re-run install.sh to record the "
             "shipped-file manifest")
+    if not text.startswith("# cti-shipped-manifest"):
+        return CheckResult(
+            nm, WARN, "no usable shipped-file manifest in the installed plugin",
+            "re-run install.sh to record the shipped-file manifest")
     # Manifest names are compared byte-exact — the installer writes names
-    # raw. split("\n") (not splitlines(), which also splits on \r, \x0b,
-    # \x0c, \x1c-\x1e, \x85, U+2028/2029) keeps a name containing such a
-    # byte from becoming phantom drift (T4 Fable delta r1 nit).
+    # raw, the reader above splits on LF only (no universal-newline or
+    # error-replace translation), so a name containing \r, \x0b, \x0c,
+    # \x1c-\x1e, \x85, U+2028/2029 or non-UTF-8 bytes is reported as drift,
+    # never silently normalized into phantom agreement (T4 Fable r1 nit,
+    # delta r1 nit, delta r2 MINOR 1).
     expected = {line for line in text.split("\n")[1:] if line}
     on_disk = set()
     for root, dirs, files in os.walk(pdir):

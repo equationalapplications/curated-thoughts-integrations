@@ -234,9 +234,11 @@ for mode in empty broken; do
   fi
 done
 
-# 11c: source without plugin.yaml is refused before anything is touched
-# (T4 Fable delta r1 MINOR 1/2: a broken source must never install, and the
-# prune-skip path must never record a manifest from it).
+# 11c: a source without plugin.yaml is refused before anything is touched
+# (T4 Fable delta r1 MINOR 1/2; delta r2 MINOR 4 rewords this header to claim
+# ONLY the refusal — the write_manifest guard it cited is reachable only via
+# degenerate git stubs and is covered by code inspection + the T4 delta
+# review, not by a bash case).
 s11c="$TMP/checkout-11c"; make_src "$s11c"
 rm -f "$s11c/plugin.yaml"
 H="$TMP/home-11c"; mkdir -p "$H/plugins/curated-thoughts"
@@ -248,6 +250,22 @@ check "11c: source without plugin.yaml is refused" test "$rc" -ne 0
 check "11c: refusal is explained" grep -qF "refusing to install" "$OUT"
 check "11c: destination contents untouched" test -f "$H/plugins/curated-thoughts/stale"
 check "11c: no manifest written for an unverified set" test ! -f "$H/plugins/curated-thoughts/files.manifest"
+
+# 11d: a source whose plugin.yaml is NOT a regular file (symlink) is refused
+# too — find -type f in the walk silently drops links, so the shipped set
+# and the manifest would both lose plugin.yaml (T4 delta r2 MINOR 4/5).
+s11d="$TMP/checkout-11d"; make_src "$s11d"
+mv "$s11d/plugin.yaml" "$s11d/real.yaml"
+ln -s real.yaml "$s11d/plugin.yaml"
+H="$TMP/home-11d"; mkdir -p "$H/plugins/curated-thoughts"
+printf 'stale\n' > "$H/plugins/curated-thoughts/stale"
+OUT="$TMP/11d.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s11d/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "11d: symlinked plugin.yaml source is refused" test "$rc" -ne 0
+check "11d: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "11d: destination contents untouched" test -f "$H/plugins/curated-thoughts/stale"
+check "11d: source untouched" test -L "$s11d/plugin.yaml"
 
 # 12: overlap guard (T1.5 review r1 MINOR 1): the installer refuses when the
 # source and destination resolve into each other, before touching anything.
@@ -296,7 +314,6 @@ check "12c: refusal is explained" grep -qF "refusing to install" "$OUT"
 check "12c: destination stayed a symlink (nothing replaced)" test -L "$DEST"
 check "12c: unrelated target untouched" test "$(snap "$TMP/unrelated-12c")" = "$before"
 check "12c: source untouched" test -f "$s12c/plugin.yaml"
-
 
 # 13: first-install overlap guard, delta r1 m1/m2: a fresh HERMES_HOME
 # inside the source is refused (plugins/ does not exist yet — the walk-up

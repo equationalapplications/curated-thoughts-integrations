@@ -76,7 +76,11 @@ class ManifestMissingTests(_Base):
         _put(self.pdir, "files.manifest", "\n".join(SHIPPED) + "\n")
         result = self.check()
         self.assertEqual(result.status, ct_doctor.WARN)
-        self.assertIn("predates drift detection", _output(result))
+        # T4 delta r2 MINOR 3: a manifest WITHOUT the installer header is no
+        # longer worded as a pre-manifest install (that case is text is
+        # None); it is its own drift shape with the same re-install hint.
+        self.assertIn("no usable shipped-file manifest", _output(result))
+        self.assertIn("re-run install.sh", _output(result))
 
 
 class DiffTests(_Base):
@@ -187,11 +191,24 @@ class SymlinkTests(_Base):
         self.assertEqual(result.status, ct_doctor.WARN)
         self.assertIn("extra", _output(result))
 
+    def test_symlinked_headerless_manifest_warns(self):
+        # T4 delta r2 MINOR 3: a manifest file without the installer header
+        # is drift even through a symlink — it is not a dev checkout shape.
+        target = self.home / "checkout" / "curated-thoughts"
+        target.mkdir(parents=True)
+        _put(target, "files.manifest", "not-a-manifest\n")
+        self.pdir.parent.mkdir(parents=True, exist_ok=True)
+        self.pdir.symlink_to(target)
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("usable", _output(result))
+
 
 class ManifestNameTests(_Base):
-    # T4 Fable r1 nit / delta r1 nit: manifest names are compared byte-exact
-    # (split("\n"), no strip) — a name with stray leading whitespace must be
-    # reported as drift, not silently normalized away.
+    # T4 Fable r1 nit / delta r1 nit / delta r2 MINOR 1+6: manifest names are
+    # compared byte-exact — the reader uses newline="" (no universal-newline
+    # translation) and errors="surrogateescape", so a name containing \r (or
+    # \x0c, U+2028, ...) is reported as drift, never split or normalized.
     def test_whitespace_name_is_not_normalized(self):
         _put(self.pdir, "padded")
         _put(self.pdir, "files.manifest",
@@ -199,6 +216,17 @@ class ManifestNameTests(_Base):
         result = self.check()
         self.assertEqual(result.status, ct_doctor.WARN)
         self.assertIn("missing", _output(result))
+
+    def test_cr_name_is_not_split_or_translated(self):
+        # Discriminates split("\n") + newline="" from the old splitlines():
+        # under universal newlines the \r below became a line break (and a
+        # CRLF manifest silently normalized into agreement).
+        name = "weird\rname"
+        _put(self.pdir, name)
+        _put(self.pdir, "files.manifest",
+             "# cti-shipped-manifest 0.16.0\n" + name + "\n")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.PASS)
 
 
 class ExitContractTests(_Base):

@@ -172,16 +172,22 @@ gains a **mirror prune** driven by the shipped set `S`:
    - **Empty-`S` hard guard (B1):** if `S` is empty or does not contain
      `plugin.yaml`, SKIP the prune entirely with a `warn` (never delete on a
      derivation the installer cannot vouch for).
-   - **No-`plugin.yaml` source refusal (T4 delta r1 MINOR 1):** a source
-     whose `SCRIPT_SRC/plugin.yaml` is not a file is refused BEFORE anything
-     is touched — installing it would leave a broken plugin (no
-     `plugin.yaml` on a fresh install, a stale one on upgrade) and no honest
-     manifest.
+   - **No-regular-`plugin.yaml` source refusal (T4 delta r1 MINOR 1, delta
+     r2 MINOR 4/5):** a source whose `SCRIPT_SRC/plugin.yaml` is missing —
+     or not a regular file (e.g. a symlink, which the walk's `find -type f`
+     would silently drop) — is refused BEFORE anything is touched, BELOW the
+     source-directory check so "source directory not found" still wins.
+     Installing such a source would leave a broken plugin (no `plugin.yaml`
+     on a fresh install, a stale one on upgrade) and no honest manifest.
    - **Manifest requires a vouched set (T4 delta r1 MINOR 1):**
      `write_manifest` refuses to write when `S` lacks `plugin.yaml` — a set
      the installer cannot vouch for must never be recorded, or the doctor
      would flag every installed file as "extra" and the re-install hint
-     would reproduce the same state.
+     would reproduce the same state. On an upgrade an existing manifest is
+     deliberately left as-is (T4 delta r2 MINOR 4); the guard is reachable
+     only via degenerate git stubs (regular-file refusal covers the real
+     shapes) and is covered by code inspection + the T4 delta review, not a
+     bash case.
    - **Symlinked-destination logical-path check (T4 Fable r1 MINOR 1):**
      when `DEST_DIR` is a symlink, the resolved-target overlap check sees
      the link's TARGET; the LOGICAL path the new directory will occupy is
@@ -266,15 +272,20 @@ manifest:
   record the shipped-file manifest". This matches the registry-liveness
   rollout precedent: the doctor refuses a false all-green on installs whose
   generation it cannot vouch for, and names the one action that fixes it.
-  EXCEPTION (T4 Fable r1 MINOR 3, delta r1 MINOR 3): a SYMLINKED plugin dir
-  with no manifest is a no-op PASS ("dev checkout install") — the re-install
-  hint could never work there (install.sh refuses that layout). A symlinked
-  dir WITH a manifest (stow/dotfiles layout) is a real install and falls
-  through to the drift diff.
+  EXCEPTION (T4 Fable r1 MINOR 3, delta r1 MINOR 3, delta r2 MINOR 3): a
+  SYMLINKED plugin dir with NO manifest is a no-op PASS ("dev checkout
+  install") — there is nothing to diff. The PASS is gated on the manifest
+  being ABSENT (`text is None`): a symlinked dir WITH a manifest (stow/
+  dotfiles layout) is a real install and is diffed, and a manifest without
+  the installer's header warns even through a symlink (it is drift, not a
+  dev checkout).
 - **Manifest present:** diff the current plugin tree against the manifest,
-  with manifest names compared BYTE-EXACT (split on LF, no stripping — T4
-  Fable r1 nit): a name with stray whitespace is reported as drift, never
-  silently normalized into phantom agreement.
+  with manifest names compared BYTE-EXACT: the manifest is read with
+  `newline=""` (no universal-newline translation) and
+  `errors="surrogateescape"` (matching `os.walk`'s surrogate-escaped names)
+  and split on LF only — a name containing `\r`, `\x0c`, U+2028 or non-UTF-8
+  bytes is reported as drift, never silently normalized into phantom
+  agreement (T4 Fable r1 nit, delta r1 nit, delta r2 MINOR 1).
   - Extra file (on disk, not in manifest) → WARN, path named.
   - Missing file (in manifest, not on disk) → WARN, path named.
   - `files.manifest` itself is EXCLUDED from the on-disk walk (owner pin 2a):

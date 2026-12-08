@@ -179,7 +179,8 @@ Exit code 0 = all PASS, 1 = any FAIL, 2 = WARNs only (CI-usable).
   symlink inside the destination is likewise unlinked (announced) and
   replaced by the shipped real entry; a symlinked destination directory is
   refused when it overlaps the source — via its resolved target OR its
-  logical path — and replaced by a real directory otherwise.
+  logical path — and replaced by a real directory otherwise. A source whose
+  `plugin.yaml` is missing or not a regular file is refused outright.
 - Merges `mcp_servers.curated-thoughts` block into ~/.hermes/config.yaml only
   if absent; NEVER overwrites an existing entry (prints it for review).
 - Refuses to touch existing loose ~/.hermes/skills/curated-thoughts* copies —
