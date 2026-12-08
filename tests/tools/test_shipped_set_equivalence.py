@@ -35,7 +35,7 @@ class TestShippedSetEquivalence(unittest.TestCase):
         # equivalence; the fixture-based tests cannot see it.
         prefix = "integrations/hermes/"
         st = subprocess.run(
-            ["git", "-C", str(REPO), "status", "--porcelain",
+            ["git", "-C", str(REPO), "status", "--porcelain", "-z",
              "--", "integrations/hermes"],
             capture_output=True, text=True, check=True,
         )
@@ -132,7 +132,7 @@ class TestShippedSetEquivalence(unittest.TestCase):
         }
         self.assertEqual(
             tracked_cache_filtered, tracked_rules_applied,
-            "a package.exclude rule dropped a tracked non-cache file — "
+            "package include/exclude rules dropped a tracked non-cache file — "
             "checkout and tarball installs would diverge (see §6)")
 
     def _run_install_and_compare(self, make_git_repo):
