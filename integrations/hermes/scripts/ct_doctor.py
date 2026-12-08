@@ -1494,24 +1494,28 @@ def check_install_drift(env=None, plugin_dir=None):
     pdir = Path(plugin_dir) if plugin_dir else home / "plugins" / PLUGIN_NAME
     if not pdir.is_dir():
         return CheckResult(nm, PASS, "plugin not installed — install-drift not applicable")
-    if pdir.is_symlink():
-        # T4 Fable r1 MINOR 3: a symlinked plugin dir is a dev checkout
-        # install; there is no manifest and re-running install.sh refuses
-        # that exact layout, so the re-install hint could never work.
-        return CheckResult(
-            nm, PASS,
-            "plugin dir is a symlink (dev checkout install) — install-drift "
-            "not applicable")
     text = _read_text_file(pdir / "files.manifest", limit=None)
     if text is None or not text.startswith("# cti-shipped-manifest"):
+        if pdir.is_symlink():
+            # T4 Fable r1 MINOR 3 / delta r1 MINOR 3: a symlinked plugin dir
+            # with NO manifest is a dev checkout install; there is no
+            # manifest and re-running install.sh refuses that exact layout,
+            # so the re-install hint could never work. A symlinked dir WITH
+            # a manifest (stow/dotfiles layout) is a real install and falls
+            # through to the drift diff.
+            return CheckResult(
+                nm, PASS,
+                "plugin dir is a symlink (dev checkout install) — install-drift "
+                "not applicable")
         return CheckResult(
             nm, WARN, "no shipped-file manifest in the installed plugin",
             "install predates drift detection; re-run install.sh to record the "
             "shipped-file manifest")
     # Manifest names are compared byte-exact — the installer writes names
-    # raw, so stripping here would turn a name with stray whitespace into
-    # permanent phantom drift (T4 Fable r1 nit).
-    expected = {line for line in text.splitlines()[1:] if line}
+    # raw. split("\n") (not splitlines(), which also splits on \r, \x0b,
+    # \x0c, \x1c-\x1e, \x85, U+2028/2029) keeps a name containing such a
+    # byte from becoming phantom drift (T4 Fable delta r1 nit).
+    expected = {line for line in text.split("\n")[1:] if line}
     on_disk = set()
     for root, dirs, files in os.walk(pdir):
         dirs[:] = [d for d in dirs if d != "__pycache__"]

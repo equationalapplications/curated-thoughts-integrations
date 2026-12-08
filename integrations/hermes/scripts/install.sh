@@ -215,6 +215,16 @@ prune_unshipped() {
 
 # Record the shipped files that are on disk (read by ct_doctor install-drift).
 write_manifest() {
+  case "$SHIPPED" in
+    *$'\n'plugin.yaml$'\n'*) ;;
+    *)
+      # T4 Fable delta r1 MINOR 1 (belt for the prune-skip guard): a set the
+      # installer cannot vouch for must never be recorded as a manifest —
+      # the doctor would flag every installed file as "extra" and the
+      # re-install hint would reproduce the same state.
+      warn "shipped set unverified (no plugin.yaml) — no manifest written"
+      return 0 ;;
+  esac
   local version tmp rel
   version="$(awk -F': *' '/^version:/{print $2; exit}' "${DEST_DIR}/plugin.yaml" 2>/dev/null |
     sed 's/[#].*$//' | tr -d "\"' \r")" || version=""
@@ -231,21 +241,19 @@ write_manifest() {
   mv -f "$tmp" "${DEST_DIR}/files.manifest"
 }
 
-# First-install overlap check for the LOGICAL destination path: walk up to
-# the nearest EXISTING ancestor (a fresh HERMES_HOME has no plugins/ yet)
-# and re-append the missing segments (T3 delta r1 MINOR 2), compare against
-# the FULL destination path (parent + basename — a source elsewhere under
-# plugins/ is valid, T3 delta r1 MINOR 1), refuse on literal '.'/'..'
-# segments that were never normalised (they would dodge the prefix match,
-# T3 delta r2 MINOR 3), and refuse when either side contains the other.
-# Used when DEST_DIR does not exist yet AND — T4 Fable r1 MINOR 1 — when
-# DEST_DIR is a symlink about to be replaced: the resolved-target check
-# sees the link's TARGET, not the logical path the new directory will
-# occupy, so the logical path needs its own containment check before the
-# link is destroyed.
+# Logical-path overlap check: walk up to the nearest EXISTING ancestor (a
+# fresh HERMES_HOME has no plugins/ yet) and re-append the missing segments
+# (T3 delta r1 MINOR 2), compare against the FULL destination path (parent +
+# basename — a source elsewhere under plugins/ is valid, T3 delta r1 MINOR 1),
+# refuse on literal '.'/'..' segments that were never normalised (they would
+# dodge the prefix match, T3 delta r2 MINOR 3), and refuse when either side
+# contains the other. Takes the resolved source path as $1. Used when
+# DEST_DIR does not exist yet AND — T4 Fable r1 MINOR 1 — when DEST_DIR is a
+# symlink about to be replaced: the resolved-target check sees the link's
+# TARGET, not the logical path the new directory will occupy, so the logical
+# path needs its own containment check before the link is destroyed.
 dest_virtual_overlap_check() {
-  __dest_parent_real=""
-  __rest=""
+  local __src_real="$1" __dest_parent_real="" __rest="" __probe __p __next __scan __seg __dest_virtual
   __probe="$(dirname "$DEST_DIR")"
   # Stop when dirname stops changing (relative paths converge to '.') so
   # the walk can never spin (T3 delta r2 item 4); the failure branch at the
@@ -300,6 +308,15 @@ dest_virtual_overlap_check() {
 }
 
 install_plugin_files() {
+  # T4 Fable delta r1 MINOR 1: a source without plugin.yaml is not a valid
+  # plugin source — installing it would leave a broken plugin (no
+  # plugin.yaml on a fresh install, a stale one on upgrade) and no honest
+  # manifest. Refuse before touching anything.
+  if [ ! -f "$SCRIPT_SRC/plugin.yaml" ]; then
+    warn "source has no plugin.yaml (${SCRIPT_SRC}) — refusing to install"
+    return 1
+  fi
+
   say "== Plugin files =="
   if [ ! -d "$SCRIPT_SRC" ]; then
     warn "source directory not found: ${SCRIPT_SRC}"
@@ -336,13 +353,13 @@ install_plugin_files() {
     # after the link was already destroyed). Check the logical path too,
     # BEFORE the link is removed.
     if [ -L "$DEST_DIR" ]; then
-      dest_virtual_overlap_check || return 1
+      dest_virtual_overlap_check "$__src_real" || return 1
     fi
   else
     # First install: DEST_DIR does not exist yet — guard via its parent so a
     # checkout-inside-source layout (e.g. HERMES_HOME=./.hermes) is refused
     # before mkdir/copy, not half-way through them (T3 review r1 MINOR 2).
-    dest_virtual_overlap_check || return 1
+    dest_virtual_overlap_check "$__src_real" || return 1
   fi
   # A symlinked destination would aim the prune at someone else's directory.
   if [ -L "$DEST_DIR" ]; then

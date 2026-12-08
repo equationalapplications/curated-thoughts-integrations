@@ -18,9 +18,12 @@ format below is load-bearing: `## <version> — <date>`.
   caches. The prune is irreversible: any file under the plugin dir that is
   not in the shipped set — including files you added yourself — is deleted,
   so keep personal additions outside the plugin dir. Symlinks at shipped
-  names inside the destination are unlinked before the copy, and a
-  symlinked plugin dir itself (dev checkout install) is refused rather
-  than replaced. Installing from a checkout installs only git-tracked
+  names inside the destination are unlinked before the copy; a symlinked
+  plugin dir is refused when it overlaps the source (via its resolved
+  target or its logical path) and replaced by a real directory otherwise.
+  A source without `plugin.yaml` is refused outright, and a shipped set the
+  installer cannot vouch for skips the prune with a warning and writes no
+  manifest. Installing from a checkout installs only git-tracked
   files — stage new files (`git add`) before re-installing.
 - Doctor check `install-drift` (WARN-only, 13th check): compares the
   installed plugin tree against `files.manifest` and warns on extra or

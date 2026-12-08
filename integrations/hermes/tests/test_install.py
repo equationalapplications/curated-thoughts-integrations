@@ -98,18 +98,22 @@ class InstallShTestCase(unittest.TestCase):
     def installed_paths(self) -> list[str]:
         return sorted(str(p.relative_to(self.dest)) for p in self.dest.rglob("*"))
 
-    def source_paths(self):
-        # Outside a git checkout ls-files fails; the installer takes the walk
-        # fallback there, so tracked-file expectations are meaningless — the
-        # caller skips explicitly (T4 Fable r1 MINOR 5). Tracked files that
-        # are deleted from the working tree are filtered too: the installer
-        # never copies them (existence filter).
+    def source_paths(self) -> list[str] | None:
+        # Mirror the installer's own git gate (`ls-files --error-unmatch
+        # plugin.yaml`): outside a repo that TRACKS the plugin the installer
+        # takes the walk fallback, so tracked-file expectations are
+        # meaningless — the caller skips the tracked loop then (T4 Fable r1
+        # MINOR 5; delta r1 MINOR 7). Tracked files deleted from the working
+        # tree are filtered too: the installer never copies them.
         try:
-            out = subprocess.check_output(
-                ["git", "-C", str(PLUGIN_SRC), "ls-files"], text=True
+            subprocess.check_output(
+                ["git", "-C", str(PLUGIN_SRC), "ls-files", "--error-unmatch",
+                 "plugin.yaml"], stderr=subprocess.DEVNULL
             )
         except (subprocess.CalledProcessError, FileNotFoundError):
             return None
+        out = subprocess.check_output(
+            ["git", "-C", str(PLUGIN_SRC), "ls-files"], text=True)
         return [rel for rel in out.splitlines() if (PLUGIN_SRC / rel).is_file()]
 
 
@@ -122,11 +126,12 @@ class FreshInstallTests(InstallShTestCase):
         copied = self.installed_paths()
         # Every tracked source file lands in the destination (untracked and
         # ignored junk in the checkout is intentionally pruned from dest).
+        # T4 delta r1 MINOR 7: only the tracked loop is gated — the sentinel
+        # and skills assertions below hold on the walk path too.
         tracked = self.source_paths()
-        if tracked is None:
-            self.skipTest("PLUGIN_SRC is not a git checkout; the installer would walk")
-        for rel in tracked:
-            self.assertIn(rel, copied)
+        if tracked is not None:
+            for rel in tracked:
+                self.assertIn(rel, copied)
         for sentinel in (
             "plugin.yaml",
             "__init__.py",

@@ -159,6 +159,48 @@ class ResolutionTests(_Base):
         self.assertIn("plugin not installed", result.detail)
 
 
+class SymlinkTests(_Base):
+    # T4 Fable delta r1 MINOR 3/4: a symlinked plugin dir with no manifest
+    # is a dev checkout install (PASS); with a manifest it is a real install
+    # reached through a link (stow/dotfiles) and the drift diff must run.
+    def test_symlinked_without_manifest_passes(self):
+        target = self.home / "checkout" / "curated-thoughts"
+        target.mkdir(parents=True)
+        _put(target, "plugin.yaml")
+        self.pdir.parent.mkdir(parents=True, exist_ok=True)
+        self.pdir.symlink_to(target)
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.PASS)
+
+    def test_symlinked_with_manifest_diff_runs(self):
+        target = self.home / "checkout" / "curated-thoughts"
+        target.mkdir(parents=True)
+        for rel in SHIPPED:
+            _put(target, rel)
+        _put(target, "files.manifest",
+             "# cti-shipped-manifest 0.16.0\n"
+             + "".join(f"{rel}\n" for rel in sorted(SHIPPED)))
+        _put(target, "extra.txt")
+        self.pdir.parent.mkdir(parents=True, exist_ok=True)
+        self.pdir.symlink_to(target)
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("extra", _output(result))
+
+
+class ManifestNameTests(_Base):
+    # T4 Fable r1 nit / delta r1 nit: manifest names are compared byte-exact
+    # (split("\n"), no strip) — a name with stray leading whitespace must be
+    # reported as drift, not silently normalized away.
+    def test_whitespace_name_is_not_normalized(self):
+        _put(self.pdir, "padded")
+        _put(self.pdir, "files.manifest",
+             "# cti-shipped-manifest 0.16.0\n padded\n")
+        result = self.check()
+        self.assertEqual(result.status, ct_doctor.WARN)
+        self.assertIn("missing", _output(result))
+
+
 class ExitContractTests(_Base):
     def test_exit_code_for(self):
         ok = ct_doctor.CheckResult("a", ct_doctor.PASS, "")

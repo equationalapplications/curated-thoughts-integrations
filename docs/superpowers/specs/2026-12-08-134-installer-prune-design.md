@@ -87,8 +87,8 @@ already shipped; this lane is the original merge-copy pruning scope, which
   `registry-liveness-run` region instead.)**
   Owner note: an alternative (run line inside the existing
   `registry-liveness-run` region) needs NO REGIONED change, NO sibling-port
-  edits and NO carrier bumps — flagged to the owner; default remains the
-  spec'd two-region shape pending the ruling.
+  edits and NO carrier bumps — flagged to the owner; ruled Option B the
+  same day (see the SUPERSEDED marker above).
 - **M2:** symlink unlink moves BEFORE the copy — `cp -R` follows a DEST
   symlink whose name matches a shipped file/dir (`DEST/skills`,
   `DEST/plugin.yaml`) and writes through it before the prune could unlink
@@ -150,7 +150,10 @@ gains a **mirror prune** driven by the shipped set `S`:
      `.mypy_cache`, `.pyc`, `.pyo`) and minus `.git`.
    - If `git` is absent or the rev-parse fails unexpectedly: fall back to the
      walk path with a one-line `say` note. The installer never hard-fails
-     because drift detection degraded.
+     because drift detection degraded. The same walk fallback covers a git
+     listing that comes back WITHOUT `plugin.yaml` (T4 Fable r1 MINOR 2):
+     the installer announces it and walks, so a partial/empty set can never
+     be recorded as a manifest.
    - **Existence filter (owner pin 1b, 2026-12-08 msg 1579706932321591357):**
      `S` = (`git ls-files` output) ∩ (files actually present in
      `SCRIPT_SRC`). `git ls-files` reads the INDEX: a working-tree `rm`
@@ -169,6 +172,23 @@ gains a **mirror prune** driven by the shipped set `S`:
    - **Empty-`S` hard guard (B1):** if `S` is empty or does not contain
      `plugin.yaml`, SKIP the prune entirely with a `warn` (never delete on a
      derivation the installer cannot vouch for).
+   - **No-`plugin.yaml` source refusal (T4 delta r1 MINOR 1):** a source
+     whose `SCRIPT_SRC/plugin.yaml` is not a file is refused BEFORE anything
+     is touched — installing it would leave a broken plugin (no
+     `plugin.yaml` on a fresh install, a stale one on upgrade) and no honest
+     manifest.
+   - **Manifest requires a vouched set (T4 delta r1 MINOR 1):**
+     `write_manifest` refuses to write when `S` lacks `plugin.yaml` — a set
+     the installer cannot vouch for must never be recorded, or the doctor
+     would flag every installed file as "extra" and the re-install hint
+     would reproduce the same state.
+   - **Symlinked-destination logical-path check (T4 Fable r1 MINOR 1):**
+     when `DEST_DIR` is a symlink, the resolved-target overlap check sees
+     the link's TARGET; the LOGICAL path the new directory will occupy is
+     additionally checked against the source BEFORE the link is replaced
+     (`dest_virtual_overlap_check`, shared with the first-install branch),
+     so a layout like `HERMES_HOME=<checkout>/.hermes` with a symlinked
+     plugin dir pointing elsewhere is refused while the link still exists.
    - **Symlinks unlinked BEFORE the copy (M2):** `cp -R` follows a DEST
      symlink whose name matches a shipped file or directory (`DEST/skills`,
      `DEST/plugin.yaml`) and writes through it — generalize the existing
@@ -246,7 +266,15 @@ manifest:
   record the shipped-file manifest". This matches the registry-liveness
   rollout precedent: the doctor refuses a false all-green on installs whose
   generation it cannot vouch for, and names the one action that fixes it.
-- **Manifest present:** diff the current plugin tree against the manifest.
+  EXCEPTION (T4 Fable r1 MINOR 3, delta r1 MINOR 3): a SYMLINKED plugin dir
+  with no manifest is a no-op PASS ("dev checkout install") — the re-install
+  hint could never work there (install.sh refuses that layout). A symlinked
+  dir WITH a manifest (stow/dotfiles layout) is a real install and falls
+  through to the drift diff.
+- **Manifest present:** diff the current plugin tree against the manifest,
+  with manifest names compared BYTE-EXACT (split on LF, no stripping — T4
+  Fable r1 nit): a name with stray whitespace is reported as drift, never
+  silently normalized into phantom agreement.
   - Extra file (on disk, not in manifest) → WARN, path named.
   - Missing file (in manifest, not on disk) → WARN, path named.
   - `files.manifest` itself is EXCLUDED from the on-disk walk (owner pin 2a):

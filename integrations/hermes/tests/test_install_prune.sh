@@ -227,33 +227,27 @@ for mode in empty broken; do
     # T4 Fable r1 MINOR 2: an empty git listing no longer skips the prune —
     # the installer falls back to the walk so a partial/empty set can never
     # be recorded as a manifest.
-    check "11: empty git listing falls back to the walk" grep -qF 'walking the source tree' "$OUT"
+    check "11: empty git listing falls back to the walk" grep -qF 'did not include plugin.yaml' "$OUT"
     check "11: walk fallback prunes the stale file" exact_tree
   else
     check "11b: failing git ls-files falls back to the walk" exact_tree
   fi
 done
 
-# 12c: DEST_DIR symlinked to an UNRELATED target while the logical path
-# (HERMES_HOME inside the checkout) sits inside the source. The resolved
-# target passes the overlap guard, but the logical path the real directory
-# will occupy must be refused BEFORE the link is replaced (T4 Fable r1
-# MINOR 1) — otherwise the copy copies the source into itself and aborts
-# half-way, with the link already destroyed.
-s12c="$TMP/checkout-12c"; make_src "$s12c"
-H="$s12c/.hermes"; mkdir -p "$H/plugins" "$TMP/unrelated-12c"
-printf 'mine\n' > "$TMP/unrelated-12c/keep"
-DEST="$H/plugins/curated-thoughts"
-ln -s "$TMP/unrelated-12c" "$DEST"
-before="$(snap "$TMP/unrelated-12c")"
-OUT="$TMP/12c.txt"
-HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s12c/scripts/install.sh" > "$OUT" 2>&1
+# 11c: source without plugin.yaml is refused before anything is touched
+# (T4 Fable delta r1 MINOR 1/2: a broken source must never install, and the
+# prune-skip path must never record a manifest from it).
+s11c="$TMP/checkout-11c"; make_src "$s11c"
+rm -f "$s11c/plugin.yaml"
+H="$TMP/home-11c"; mkdir -p "$H/plugins/curated-thoughts"
+printf 'stale\n' > "$H/plugins/curated-thoughts/stale"
+OUT="$TMP/11c.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s11c/scripts/install.sh" > "$OUT" 2>&1
 rc=$?
-check "12c: refuses when the logical destination is inside the source" test "$rc" -ne 0
-check "12c: refusal is explained" grep -qF "refusing to install" "$OUT"
-check "12c: destination stayed a symlink (nothing replaced)" test -L "$DEST"
-check "12c: unrelated target untouched" test "$(snap "$TMP/unrelated-12c")" = "$before"
-check "12c: source untouched" test -f "$s12c/plugin.yaml"
+check "11c: source without plugin.yaml is refused" test "$rc" -ne 0
+check "11c: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "11c: destination contents untouched" test -f "$H/plugins/curated-thoughts/stale"
+check "11c: no manifest written for an unverified set" test ! -f "$H/plugins/curated-thoughts/files.manifest"
 
 # 12: overlap guard (T1.5 review r1 MINOR 1): the installer refuses when the
 # source and destination resolve into each other, before touching anything.
@@ -281,6 +275,28 @@ check "12b: refuses when the source is inside the destination" test "$rc" -ne 0
 check "12b: refusal is explained" grep -qF "refusing to install" "$OUT"
 check "12b: destination contents untouched" test -f "$DEST/stale"
 check "12b: source untouched" test -f "$s12b/plugin.yaml"
+
+# 12c: DEST_DIR symlinked to an UNRELATED target while the logical path
+# (HERMES_HOME inside the checkout) sits inside the source. The resolved
+# target passes the overlap guard, but the logical path the real directory
+# will occupy must be refused BEFORE the link is replaced (T4 Fable r1
+# MINOR 1) — otherwise the copy copies the source into itself and aborts
+# half-way, with the link already destroyed.
+s12c="$TMP/checkout-12c"; make_src "$s12c"
+H="$s12c/.hermes"; mkdir -p "$H/plugins" "$TMP/unrelated-12c"
+printf 'mine\n' > "$TMP/unrelated-12c/keep"
+DEST="$H/plugins/curated-thoughts"
+ln -s "$TMP/unrelated-12c" "$DEST"
+before="$(snap "$TMP/unrelated-12c")"
+OUT="$TMP/12c.txt"
+HOME="$TMP" HERMES_HOME="$H" "$BASH_BIN" "$s12c/scripts/install.sh" > "$OUT" 2>&1
+rc=$?
+check "12c: refuses when the logical destination is inside the source" test "$rc" -ne 0
+check "12c: refusal is explained" grep -qF "refusing to install" "$OUT"
+check "12c: destination stayed a symlink (nothing replaced)" test -L "$DEST"
+check "12c: unrelated target untouched" test "$(snap "$TMP/unrelated-12c")" = "$before"
+check "12c: source untouched" test -f "$s12c/plugin.yaml"
+
 
 # 13: first-install overlap guard, delta r1 m1/m2: a fresh HERMES_HOME
 # inside the source is refused (plugins/ does not exist yet — the walk-up
