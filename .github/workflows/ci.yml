@@ -222,6 +222,15 @@ jobs:
         if: matrix.entry.id == 'hermes' && runner.os == 'Linux'
         run: bash tests/test_install_collision_check.sh
 
+      - name: Installer prune safety suite (test_install_prune.sh)
+        # The shipped-set prune + files.manifest safeguards (symlinks at
+        # shipped names, no changes outside DEST_DIR, empty-set guard,
+        # unrelated-repo source, missing/failing git) must run in CI —
+        # not only on the author's machine (T1.5 Sonnet review r1, MAJOR 1).
+        # Linux-only: the suite pins sha256sum.
+        if: matrix.entry.id == 'hermes' && runner.os == 'Linux'
+        run: bash tests/test_install_prune.sh
+
       - name: Doctor runs clean-room without crashing
         # No sidecar, no brain: every check must still resolve to a verdict and
         # the process must exit 1 (FAILs), never traceback.
@@ -237,7 +246,7 @@ jobs:
           import json
           d = json.load(open('out.json'))
           names = [c['name'] for c in d['checks']]
-          assert names == ['sidecar-binary', 'sidecar-identity', 'sidecar-mcp', 'brain-dir', 'vault', 'embedding-backend', 'sidecar-env', 'hermes-registration', 'config-credentials', 'import-preflight', 'version-compat', 'registry-liveness'], names
+          assert names == ['sidecar-binary', 'sidecar-identity', 'sidecar-mcp', 'brain-dir', 'vault', 'embedding-backend', 'sidecar-env', 'hermes-registration', 'config-credentials', 'import-preflight', 'version-compat', 'registry-liveness', 'install-drift'], names
           assert d['exit_code'] == 1, d['exit_code']
           print('checks:', ', '.join(names))
           "

@@ -98,8 +98,23 @@ class InstallShTestCase(unittest.TestCase):
     def installed_paths(self) -> list[str]:
         return sorted(str(p.relative_to(self.dest)) for p in self.dest.rglob("*"))
 
-    def source_paths(self) -> list[str]:
-        return sorted(str(p.relative_to(PLUGIN_SRC)) for p in PLUGIN_SRC.rglob("*"))
+    def source_paths(self) -> list[str] | None:
+        # Mirror the installer's own git gate (`ls-files --error-unmatch
+        # plugin.yaml`): outside a repo that TRACKS the plugin the installer
+        # takes the walk fallback, so tracked-file expectations are
+        # meaningless — the caller skips the tracked loop then (T4 Fable r1
+        # MINOR 5; delta r1 MINOR 7). Tracked files deleted from the working
+        # tree are filtered too: the installer never copies them.
+        try:
+            subprocess.check_output(
+                ["git", "-C", str(PLUGIN_SRC), "ls-files", "--error-unmatch",
+                 "plugin.yaml"], stderr=subprocess.DEVNULL
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return None
+        out = subprocess.check_output(
+            ["git", "-C", str(PLUGIN_SRC), "ls-files"], text=True)
+        return [rel for rel in out.splitlines() if (PLUGIN_SRC / rel).is_file()]
 
 
 @unittest.skipIf(IS_WINDOWS, BASH_SKIP)
@@ -109,12 +124,14 @@ class FreshInstallTests(InstallShTestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(self.dest.is_dir())
         copied = self.installed_paths()
-        # Every tracked source file lands in the destination (junk dirs are
-        # intentionally pruned from dest, so exclude them from the expectation).
-        for rel in self.source_paths():
-            if "__pycache__" in rel.split("/") or rel.split("/")[0] == ".git":
-                continue
-            self.assertIn(rel, copied)
+        # Every tracked source file lands in the destination (untracked and
+        # ignored junk in the checkout is intentionally pruned from dest).
+        # T4 delta r1 MINOR 7: only the tracked loop is gated — the sentinel
+        # and skills assertions below hold on the walk path too.
+        tracked = self.source_paths()
+        if tracked is not None:
+            for rel in tracked:
+                self.assertIn(rel, copied)
         for sentinel in (
             "plugin.yaml",
             "__init__.py",
@@ -146,17 +163,16 @@ class IdempotencyTests(InstallShTestCase):
     def test_rerun_exits_zero_and_refreshes_files(self):
         first = run_install(self.home)
         self.assertEqual(first.returncode, 0, first.stderr)
-        # Drop a marker file the way a user's extra file would persist.
+        # The plugin dir mirrors the shipped files (issue #134).
         marker = self.dest / "scripts" / "user-extra.txt"
-        marker.write_text("keep me\n")
+        marker.write_text("stale\n")
         second = run_install(self.home)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("destination exists", second.stdout)
         self.assertIn("refreshing plugin files", second.stdout)
         self.assertTrue(self.dest.is_dir())
         self.assertTrue((self.dest / "plugin.yaml").is_file())
-        # Merge-copy semantics: pre-existing extra files are left in place.
-        self.assertTrue(marker.is_file())
+        self.assertFalse(marker.exists())
 
     def test_rerun_does_not_duplicate_config_append(self):
         first = run_install(self.home, extra_env={"CT_INSTALL_EDIT": "1"})

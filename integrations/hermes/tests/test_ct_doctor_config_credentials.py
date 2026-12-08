@@ -290,6 +290,7 @@ class CliTestCase(ConfigCredentialsTestCase):
             "check_import_preflight": "import-preflight",
             "check_version_compat": "version-compat",
             "check_registry_liveness": "registry-liveness",
+            "check_install_drift": "install-drift",
         }
         for func, name in stubs.items():
             patcher = mock.patch.object(

@@ -4,6 +4,40 @@ All notable changes to `integrations/hermes/` are recorded here. This file is
 the source of the GitHub Release body for every `hermes-v*` tag, so the heading
 format below is load-bearing: `## <version> — <date>`.
 
+## 0.16.0 — 2026-12-08
+
+### Added
+
+- Installer shipped-set prune: `install.sh` now derives the shipped file set
+  from its source (git-tracked files when the source repo tracks the plugin;
+  cache-filtered walk otherwise — including when a git listing comes back
+  without `plugin.yaml`), removes files under the plugin dir that are no
+  longer shipped, and records the installed generation in `files.manifest`.
+  Fixes upgrade drift — files removed from the release no longer survive
+  re-installs (issue #134) — and clone installs no longer copy gitignored
+  caches. The prune is irreversible: any file under the plugin dir that is
+  not in the shipped set — including files you added yourself — is deleted,
+  so keep personal additions outside the plugin dir. Symlinks at shipped
+  names inside the destination are unlinked before the copy; a symlinked
+  plugin dir is refused when it overlaps the source (via its resolved
+  target or its logical path) and replaced by a real directory otherwise.
+  A source whose `plugin.yaml` is missing or not a regular file is refused
+  outright, and a git listing that comes back without `plugin.yaml` — a
+  broken or faked git, defence in depth — falls back to the cache-filtered
+  walk so no unvouched set is ever recorded as a manifest.
+  Installing from a checkout installs only git-tracked files — stage new
+  files (`git add`) before re-installing.
+- Doctor check `install-drift` (WARN-only, 13th check): compares the
+  installed plugin tree against `files.manifest` and warns on extra or
+  missing files with a re-install hint. Installs made before 0.16.0 have no
+  manifest and warn on every doctor run with the same hint. A symlinked
+  plugin dir without a manifest (dev checkout install) passes as not
+  applicable; with a manifest it is diffed like any other install. Only
+  runtime bytecode (`__pycache__`, `*.pyc`, `*.pyo`) is ignored; the
+  manifest itself is never self-reported. The check resolves the plugin
+  directory under `HERMES_HOME` (never the source checkout) and passes
+  silently on machines with no plugin installed (issue #134).
+
 ## 0.15.0 — 2026-12-06
 
 ### Added

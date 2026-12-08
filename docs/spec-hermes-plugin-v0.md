@@ -151,13 +151,36 @@ Exit code 0 = all PASS, 1 = any FAIL, 2 = WARNs only (CI-usable).
 ## 6. `install.sh` (idempotent, no sudo)
 
 - Copies plugin into ~/.hermes/plugins/curated-thoughts/ (or registers path).
+- Since 0.16.0 the destination MIRRORS the shipped set: the installer derives
+  the shipped files from its source (git-tracked files when the source repo
+  tracks the plugin; a cache-filtered walk otherwise), deletes anything else
+  in the plugin dir (announced per file), and records the generation in
+  `files.manifest` — which the `install-drift` doctor check diffs on every
+  run. Runtime bytecode and the manifest itself are exempt. Refuses to run
+  when the source and destination overlap (one inside the other), and when
+  the destination contains `.` or `..` inside a path segment that does not
+  exist yet (those would dodge the overlap check). Installing from a checkout
+  ships every tracked non-cache file. Today the `package.exclude` rules only
+  drop caches — which the checkout leg also drops — so the two legs agree;
+  the shipped-set equivalence test fails if include/exclude rules ever drop
+  a tracked non-cache file. The dirty-tree/gitignored guard on that test
+  fails under CI and skips locally (the exact truthiness rule lives with
+  the test), so the shipped-set agreement is enforced only in CI, on a
+  clean checkout.
+  When installing from a checkout, stage (`git add`) any NEW file you want
+  to keep — only tracked files are considered shipped.
 - Prunes build junk and stale Claude Code-era manifests (`plugin.json`,
   `hooks/hooks.json`) left by pre-0.2 installs — Hermes never read them;
   a stale copy at the destination masks the real `plugin.yaml`.
 - Neither the copy nor the prune ever follows a symlink out of the
   plugin-owned destination: a symlinked `hooks/` is unlinked first (the link
   only — its target's contents are left untouched) and replaced by the real
-  directory, so no write or delete can escape the destination.
+  directory, so no write or delete can escape the destination. Any other
+  symlink inside the destination is likewise unlinked (announced) and
+  replaced by the shipped real entry; a symlinked destination directory is
+  refused when it overlaps the source — via its resolved target OR its
+  logical path — and replaced by a real directory otherwise. A source whose
+  `plugin.yaml` is missing or not a regular file is refused outright.
 - Merges `mcp_servers.curated-thoughts` block into ~/.hermes/config.yaml only
   if absent; NEVER overwrites an existing entry (prints it for review).
 - Refuses to touch existing loose ~/.hermes/skills/curated-thoughts* copies —

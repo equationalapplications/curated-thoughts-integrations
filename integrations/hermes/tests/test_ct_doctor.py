@@ -103,6 +103,7 @@ EXPECTED_CHECKS = (
     "import-preflight",
     "version-compat",
     "registry-liveness",
+    "install-drift",
 )
 
 # 8-tool read-only tier names (shared/compat.yaml v2.4-read)

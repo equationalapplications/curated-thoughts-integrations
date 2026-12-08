@@ -1477,6 +1477,102 @@ def check_registry_liveness(env=None, plugin_dir=None, linux=None):
                        "is not enabled; the hermes-registration check owns enablement")
 
 
+# T1.5 review r1 MINOR 3: cap per-label drift detail; excess paths are
+# summarized as "+N more" so one stray virtualenv cannot flood the line.
+DRIFT_MAX_PATHS = 10
+
+
+def check_install_drift(env=None, plugin_dir=None):
+    """(13) the installed plugin tree matches the installer's shipped manifest.
+
+    Spec: #134 Part B. WARN-only and read-only. `plugin_dir` is a test seam;
+    there is deliberately no `__file__` fallback, so a run from a source
+    checkout still assesses the installed plugin. Only paths are reported.
+    """
+    nm = "install-drift"
+    home = _resolved_home((env or {}).get("HERMES_HOME"))
+    pdir = Path(plugin_dir) if plugin_dir else home / "plugins" / PLUGIN_NAME
+    if not pdir.is_dir():
+        return CheckResult(nm, PASS, "plugin not installed — install-drift not applicable")
+    # T4 delta r2 MINOR 1, reworked per delta r3 + parity: newline="" (no
+    # universal-newline translation) and errors="surrogateescape" (matching
+    # os.walk's surrogate-escaped names) make the byte-exact manifest
+    # comparison below actually hold for names containing \r or non-UTF-8
+    # bytes. The read is INLINE here instead of going through
+    # _read_text_file: that helper lives in a SHARED region whose bytes must
+    # stay identical across the py ports (Option B — no sibling edits), and
+    # kwargs there broke test_shared_script_parity (CI policy gates, run
+    # 48043086856).
+    mpath = pdir / "files.manifest"
+    try:
+        with open(mpath, encoding="utf-8", newline="",
+                  errors="surrogateescape") as fh:
+            text = fh.read()
+    except OSError:
+        text = None
+    if text is None:
+        # T4 delta r3 MINOR 4: text is None covers any OSError, so "absent"
+        # is gated on lexists — an UNREADABLE manifest (EACCES, dangling
+        # link) must not get the false-green dev-checkout PASS.
+        if not os.path.lexists(mpath):
+            if pdir.is_symlink():
+                # T4 Fable r1 MINOR 3 / delta r1-r3: a symlinked plugin dir
+                # with NO manifest is a dev checkout install — there is
+                # nothing to diff. A symlinked dir WITH a manifest (stow/
+                # dotfiles layout) is a real install and is diffed below; a
+                # manifest without the installer's header warns regardless
+                # of symlinks (delta r2 MINOR 3).
+                return CheckResult(
+                    nm, PASS,
+                    "plugin dir is a symlink (dev checkout install) — no "
+                    "shipped-file manifest, install-drift not applicable")
+            return CheckResult(
+                nm, WARN, "no shipped-file manifest in the installed plugin",
+                "install predates drift detection; re-run install.sh to record the "
+                "shipped-file manifest")
+        return CheckResult(
+            nm, WARN, "no usable shipped-file manifest in the installed plugin",
+            "re-run install.sh to record the shipped-file manifest")
+    if not text.startswith("# cti-shipped-manifest"):
+        return CheckResult(
+            nm, WARN, "no usable shipped-file manifest in the installed plugin",
+            "re-run install.sh to record the shipped-file manifest")
+    # Manifest names are compared byte-for-byte: the reader above splits on
+    # LF only (no universal-newline or error-replace translation), so a name
+    # containing \r, \x0c, U+2028 or non-UTF-8 bytes matches ITSELF (no
+    # phantom drift), while a manifest that differs only in such bytes —
+    # e.g. CRLF line endings — IS drift (no phantom agreement). Wording per
+    # T4 delta r3 MINOR 2; mechanics T4 Fable r1 nit, delta r1 nit, delta r2
+    # MINOR 1.
+    expected = {line for line in text.split("\n")[1:] if line}
+    on_disk = set()
+    for root, dirs, files in os.walk(pdir):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        # os.walk lists a symlinked directory but never descends into it.
+        links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+        for name in files + links:
+            if not name.endswith((".pyc", ".pyo")):
+                on_disk.add((Path(root) / name).relative_to(pdir).as_posix())
+    on_disk.discard("files.manifest")
+    drift = [
+        f"{label}: " + ", ".join(
+            # T4 delta r3 MINOR 1: isprintable() catches lone surrogates and
+            # \x85/U+2028/2029 that _has_control misses — those would raise
+            # UnicodeEncodeError at print time on a UTF-8 stdout.
+            repr(p) if not p.isprintable() else p for p in shown)
+        + (f" (+{len(paths) - DRIFT_MAX_PATHS} more)" if len(paths) > DRIFT_MAX_PATHS else "")
+        for label, paths, shown in (
+            ("extra", on_disk - expected, sorted(on_disk - expected)[:DRIFT_MAX_PATHS]),
+            ("missing", expected - on_disk, sorted(expected - on_disk)[:DRIFT_MAX_PATHS]))
+        if paths
+    ]
+    if drift:
+        return CheckResult(
+            nm, WARN, "; ".join(drift),
+            "re-run install.sh to restore the shipped file set")
+    return CheckResult(nm, PASS, f"{len(expected)} shipped files match the manifest")
+
+
 def check_hermes_registration():
     """(7) curated-thoughts registered under mcp_servers, and the plugin
     enabled under plugins. String scan — no yaml dependency."""
@@ -2198,6 +2294,7 @@ def run_checks(timeout=MCP_TIMEOUT, env=None, cwd=None):
     results.append(check_version_compat(None if gated else path, tool_count=tool_count, gated=gated))
 # >>> harness-specific: registry-liveness-run
     results.append(check_registry_liveness(env=merged))
+    results.append(check_install_drift(env=merged))
 # <<< harness-specific: registry-liveness-run
     return results
 
