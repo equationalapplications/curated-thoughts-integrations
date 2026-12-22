@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.1 — 2026-12-22
+
+- Security: `vite` bumped 6.4.5 → 6.4.6 (exact pin), clearing Dependabot
+  alerts #112 (manifest) and #113 (lockfile) (critical; GHSA-p4f5-76q4-ffq7,
+  network-exposed dev server permits RCE, vulnerable range >= 4.0.0 < 6.4.6).
+  Dev-scope reach only — vite runs in the integration's build/dev tooling, not
+  in shipped runtime code. vite 6.4.6 published 2026-11-09 (43 days at
+  cut time) — past the 14-day gate; no cooldown exemption needed.
+  Lockfile regenerated; manifest+lockfile-only change.
+
 ## 0.13.0 — 2026-12-06
 
 ### Added
